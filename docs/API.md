@@ -1,0 +1,422 @@
+# Goaliath API contract
+
+The source of truth for the server (`apps/server`) and the web app (`apps/web`). `docs/SPEC.md` describes the product, and this file defines the wire format and the derived logic. The schema lives in `apps/server/migrations/0001_init.sql`.
+
+## Conventions
+
+- Everything is under `/api`. JSON in and out, `snake_case` keys. There is no auth.
+- Paths below use `:id` for readability. In Axum 0.8, write them as `{id}`.
+- **Dates** are `"YYYY-MM-DD"` strings. **Timestamps** are RFC3339 UTC strings with second precision (`"2026-12-07T09:12:00Z"`). The frontend formats timestamps in the browser's local time.
+- **Today** is the server's local date (`chrono::Local::now().date_naive()`, driven by the `TZ` env var). Every page response that needs it includes `today`, and the frontend must use that value, not the browser's clock, for "overdue", "today", "Tue 8" and similar labels.
+- **Create** (`POST`) returns the created entity with `201`. **Update** (`PATCH`) returns the updated entity with `200`. **Delete** returns `204` and cascades to children (see the schema).
+- **PATCH semantics**: an absent key leaves the field unchanged, and `null` clears a nullable field. (In Rust, use `Option<Option<T>>` with `#[serde(default, with = "::serde_with::rust::double_option")]` or an equivalent.)
+- **Pinning**: send `pinned: true|false`. The server sets `pinned_at = now` when the value goes from false to true and sets it to `null` when it goes to false. Clients never send `pinned_at`.
+- `updated_at` is bumped by the server on every PATCH of that row.
+- **Parent** is written and read as `ParentRef = {kind: "goal" | "project", id}`. The server validates that the parent exists and rejects a project becoming its own ancestor (`400`).
+- **Errors** use the HTTP status code (`400` for validation, `404` for unknown ids, `500` for everything else) and the body `{"error": "human readable message"}`.
+- **Parsing** of `@env` and `today` / `tomorrow` / weekday names in step input happens only in the frontend. The API takes structured fields.
+
+## Types
+
+Copy this block verbatim into `apps/web/src/lib/api-types.ts`.
+
+```ts
+// ---------- primitives ----------
+export type Id = number;
+export type DateStr = string;      // "YYYY-MM-DD"
+export type Timestamp = string;    // RFC3339 UTC, "2026-12-07T09:12:00Z"
+
+export type GoalStatus = 'draft' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type ProjectStatus = 'draft' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type TaskStatus = 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type StepStatus = 'todo' | 'wip' | 'done' | 'skip';
+export type RoutineStatus = 'draft' | 'paused' | 'building' | 'accomplished' | 'failed';
+export type GoalColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'pink';
+
+/** Stored tick values. */
+export type TickValue = 'check' | 'failed' | 'skipped';
+/** Effective value of a day. 'missed' = scheduled, past, not ticked (counts as a failure; drawn as a dashed red outline). */
+export type EffectiveTick = 'check' | 'failed' | 'missed' | 'skipped' | 'pending' | 'future';
+
+/** ISO weekday: 1 = Mon ... 7 = Sun. */
+export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export type CommentableKind = 'goals' | 'projects' | 'tasks' | 'routines';
+
+export interface ParentRef { kind: 'goal' | 'project'; id: Id }
+
+/** Ancestors only, root goal first, the item itself excluded. `color` is set only on goal crumbs. */
+export interface Crumb { kind: 'goal' | 'project'; id: Id; name: string; color?: GoalColor }
+export type Breadcrumb = Crumb[];
+
+export interface Progress { done: number; total: number }
+
+export interface ApiError { error: string }
+
+// ---------- entities (returned by create / update) ----------
+export interface Goal {
+  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor;
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Project {
+  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef;
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Task {
+  id: Id; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
+  deadline: DateStr | null;
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Step {
+  id: Id; task_id: Id; text: string; status: StepStatus; due: DateStr | null;
+  environment_id: Id | null; position: number;
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Routine {
+  id: Id; name: string; description: string; status: RoutineStatus; parent: ParentRef;
+  weekdays: Weekday[];          // sorted ascending
+  every_n_weeks: number;        // >= 1
+  anchor_date: DateStr;
+  time: string | null;          // "HH:MM", display only
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Comment { id: Id; body: string; created_at: Timestamp; updated_at: Timestamp }
+export interface Environment { id: Id; name: string; emoji: string }
+export interface BacklogList { id: Id; name: string; position: number }
+
+/** One day of a routine. `manual`/`ticked_at` come from the stored tick (false/null when none). */
+export interface DayTick { date: DateStr; value: EffectiveTick; manual: boolean; ticked_at: Timestamp | null }
+
+// ---------- request bodies ----------
+export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean }
+export type UpdateGoal = Partial<CreateGoal>;
+
+export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean }
+export type UpdateProject = Partial<CreateProject>;
+
+export interface CreateTask {
+  name: string; parent?: ParentRef | null; description?: string; status?: TaskStatus;
+  deadline?: DateStr | null; pinned?: boolean;
+  backlog_list_id?: Id | null;   // create only: drop the new task into a backlog list (appended at the end)
+}
+export type UpdateTask = Partial<Omit<CreateTask, 'backlog_list_id'>>;
+
+export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_id?: Id | null; pinned?: boolean }
+export type UpdateStep = Partial<CreateStep>;
+export interface ReorderSteps { step_ids: Id[] }   // every step of the task, in the new order
+
+export interface CreateRoutine {
+  name: string; parent: ParentRef; description?: string; status?: RoutineStatus; pinned?: boolean;
+  weekdays?: Weekday[]; every_n_weeks?: number; anchor_date?: DateStr; time?: string | null;
+}
+export type UpdateRoutine = Partial<CreateRoutine>;
+
+export interface SetTick { value: TickValue }
+
+export interface CreateComment { body: string }
+export type UpdateComment = CreateComment;
+
+export interface CreateEnvironment { name: string; emoji: string }
+export type UpdateEnvironment = Partial<CreateEnvironment>;
+
+export interface CreateBacklogList { name: string }
+export type UpdateBacklogList = Partial<{ name: string; position: number }>;
+export interface BacklogMove {
+  kind: 'project' | 'task'; id: Id;
+  list_id: Id | null;   // null = the general Backlog
+  index: number;        // 0-based index among the target list's visible items, after removing the moved item
+}
+
+// ---------- shared summaries ----------
+export interface TaskSummary {
+  id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null;
+  progress: Progress;              // steps done+skip / all steps
+  step_statuses: StepStatus[];     // in step order, for the segment bar
+  environment_ids: Id[];           // distinct, from the task's steps (any status), ascending
+  comment_count: number;
+  pinned_step_count: number;       // pinned steps with status todo|wip
+  updated_at: Timestamp;
+}
+export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; progress: Progress }
+export interface RoutineSummary {
+  id: Id; name: string; status: RoutineStatus; pinned: boolean;
+  schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
+  time: string | null;
+  scheduled_today: boolean;
+  today: DayTick;
+  streak: number;
+}
+
+export type TreeNode =
+  | ({ kind: 'project'; children: TreeNode[] } & ProjectSummary)
+  | ({ kind: 'task' } & TaskSummary)
+  | ({ kind: 'routine' } & RoutineSummary);
+
+/** For pickers. */
+export interface ProjectOption { id: Id; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
+export interface TaskOption { id: Id; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
+
+// ---------- GET /api/sidebar ----------
+export interface Sidebar {
+  today: DateStr;
+  counts: { focus: number; board: number; goals: number; routines: number; backlog: number };
+  pinned: Array<{
+    goal: { id: Id; name: string; color: GoalColor; pinned: boolean; progress: Progress };
+    projects: Array<{ id: Id; name: string; progress: Progress }>;
+  }>;
+  environments: Array<Environment & { count: number }>;
+}
+
+// ---------- GET /api/focus ----------
+export interface FocusStep extends Step { pin_age_days: number | null }   // null when not pinned
+export interface FocusTaskGroup { task: TaskSummary; breadcrumb: Breadcrumb; steps: FocusStep[] }
+export interface FocusRoutineGroup {
+  parent: Crumb & { status: GoalStatus | ProjectStatus };
+  breadcrumb: Breadcrumb;          // ancestors of the parent (empty for a goal)
+  routines: RoutineSummary[];
+}
+export interface Focus {
+  today: DateStr;
+  counts: { overdue: number; due_today: number; routines: number; pinned: number };
+  due: FocusTaskGroup[];
+  routines: FocusRoutineGroup[];
+  pinned: FocusTaskGroup[];
+  rail: {
+    routines: Array<{ id: Id; name: string; week: DayTick[] }>;   // week = Mon..Sun of the current week (7)
+    coming_up: Array<Step & { task: { id: Id; name: string } }>;
+  };
+}
+
+// ---------- GET /api/board ----------
+export type BoardColumnId = 'todo' | 'in_progress' | 'paused_blocked' | 'done_cancelled';
+export type BoardItem =
+  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
+  | { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb };
+export interface Board {
+  today: DateStr;
+  columns: Array<{ id: BoardColumnId; task_count: number; items: BoardItem[] }>;   // always 4, in this order
+}
+
+// ---------- GET /api/backlog ----------
+export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb }
+export interface Backlog {
+  general: BacklogItem[];
+  lists: Array<BacklogList & { items: BacklogItem[] }>;
+}
+
+// ---------- goals ----------
+export interface GoalRow {
+  id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean;
+  progress: Progress;
+  contents: { projects: number; routines: number; tasks: number };
+  pinned_projects: Array<{ id: Id; name: string }>;
+  last_activity: Timestamp;
+}
+export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }> }
+export interface GoalDetail extends Goal { progress: Progress; children: TreeNode[] }
+
+// ---------- projects / tasks ----------
+export interface ProjectDetail extends Project {
+  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[];
+}
+export interface TaskDetail extends Task {
+  breadcrumb: Breadcrumb; progress: Progress; environment_ids: Id[]; pinned_step_count: number; steps: Step[];
+}
+
+// ---------- routines ----------
+export interface RoutineRow extends RoutineSummary { breadcrumb: Breadcrumb; week: DayTick[] }
+export interface RoutinesPage { today: DateStr; groups: Array<{ status: RoutineStatus; routines: RoutineRow[] }> }
+export interface RoutineDetail extends Routine {
+  breadcrumb: Breadcrumb;
+  schedule_text: string;
+  streak: number;
+  success_rate: number | null;     // 0..1, null when there were no checks or failures
+  done_5w: Progress;               // checks / (checks + failed + missed) over the 35-day window
+  today: DayTick;
+  days: DayTick[];                 // 35 days: Monday 4 weeks ago .. Sunday of this week
+}
+```
+
+## Endpoints
+
+### Page reads
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/api/sidebar` | `Sidebar` |
+| GET | `/api/focus?env=<id>&show_done=<bool>` | `Focus` (both params optional, `show_done` defaults to `false`) |
+| GET | `/api/board?goal=<id>` | `Board` (`goal` optional) |
+| GET | `/api/backlog` | `Backlog` |
+| GET | `/api/goals` | `GoalsPage` |
+| GET | `/api/goals/:id` | `GoalDetail` |
+| GET | `/api/projects` | `ProjectOption[]` (all projects, for the parent picker, ordered by breadcrumb then name) |
+| GET | `/api/projects/:id` | `ProjectDetail` |
+| GET | `/api/tasks/search?q=<text>` | `TaskOption[]` |
+| GET | `/api/tasks/:id` | `TaskDetail` |
+| GET | `/api/routines` | `RoutinesPage` |
+| GET | `/api/routines/:id` | `RoutineDetail` |
+| GET | `/api/environments` | `Environment[]` (by id) |
+| GET | `/api/:kind/:id/comments` | `Comment[]`, newest first. `:kind` is a `CommentableKind` |
+
+`/api/tasks/search`: open tasks (not done or cancelled) whose name contains `q` (case-insensitive `LIKE`). An empty `q` returns the most recently updated open tasks. The limit is 20, ordered by `updated_at` desc. Register it before `/api/tasks/:id`; Axum prefers the static segment anyway.
+
+### Writes
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| POST | `/api/goals` | `CreateGoal` | `Goal` |
+| PATCH | `/api/goals/:id` | `UpdateGoal` | `Goal` |
+| DELETE | `/api/goals/:id` | | 204 |
+| POST | `/api/projects` | `CreateProject` | `Project` |
+| PATCH | `/api/projects/:id` | `UpdateProject` | `Project` |
+| DELETE | `/api/projects/:id` | | 204 |
+| POST | `/api/tasks` | `CreateTask` | `Task` |
+| PATCH | `/api/tasks/:id` | `UpdateTask` | `Task` |
+| DELETE | `/api/tasks/:id` | | 204 |
+| POST | `/api/tasks/:id/steps` | `CreateStep` | `Step` (appended: `position = max + 1`) |
+| PUT | `/api/tasks/:id/steps/order` | `ReorderSteps` | 204 (sets `position` 0..n-1; 400 unless the ids are exactly the task's steps) |
+| PATCH | `/api/steps/:id` | `UpdateStep` | `Step` |
+| DELETE | `/api/steps/:id` | | 204 |
+| POST | `/api/routines` | `CreateRoutine` | `Routine` |
+| PATCH | `/api/routines/:id` | `UpdateRoutine` | `Routine` |
+| DELETE | `/api/routines/:id` | | 204 |
+| PUT | `/api/routines/:id/ticks/:date` | `SetTick` | `DayTick` (upsert, see below) |
+| DELETE | `/api/routines/:id/ticks/:date` | | `DayTick` (the effective value after clearing) |
+| POST | `/api/:kind/:id/comments` | `CreateComment` | `Comment` |
+| PATCH | `/api/comments/:id` | `UpdateComment` | `Comment` |
+| DELETE | `/api/comments/:id` | | 204 |
+| POST | `/api/environments` | `CreateEnvironment` | `Environment` |
+| PATCH | `/api/environments/:id` | `UpdateEnvironment` | `Environment` |
+| DELETE | `/api/environments/:id` | | 204 (steps keep existing with `environment_id = null`) |
+| POST | `/api/backlog/lists` | `CreateBacklogList` | `BacklogList` (`position = max + 1`) |
+| PATCH | `/api/backlog/lists/:id` | `UpdateBacklogList` | `BacklogList` |
+| DELETE | `/api/backlog/lists/:id` | | 204 (see below) |
+| POST | `/api/backlog/move` | `BacklogMove` | 204 |
+
+Create defaults: goal `draft`/`violet`, project `todo`, task `todo` with no parent, step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
+
+**Ticks.** `PUT` stores `(value, manual = date < today, ticked_at = now)`. A date after today returns `400`. Any date up to today may be ticked, including unscheduled days (a make-up workout). Focus "undo" is a `DELETE` of today's tick. The routine page's click cycle (check → failed → skipped → clear) is client-side and maps to `PUT`, `PUT`, `PUT`, `DELETE`.
+
+**Backlog move.** In one transaction: set the item's `backlog_list_id = list_id`, take the target list's visible items (see the membership rule) in display order without the moved item, insert the item at `index` (clamped), and rewrite `backlog_position = 0..n-1` for all of them. Undo is another move back to the old list and index, which the client remembers.
+
+**Delete list.** In one transaction: set `backlog_list_id = NULL, backlog_position = NULL` on its projects and tasks (they move to the end of the general list), then delete the list.
+
+**Frontend notes.** After any write, invalidate the TanStack Query cache broadly (`sidebar`, the current page, the detail). There's no need to patch caches by hand. The last task used by the New step dialog lives in `localStorage`.
+
+## Derived logic
+
+Data is small. The simplest correct implementation loads the relevant rows, such as all goals and projects for breadcrumbs, and computes in Rust. There's no need for clever SQL.
+
+### Basics
+
+- **Open**: goal or project or task status not in (`done`, `cancelled`). An open step has status `todo` or `wip`.
+- **Breadcrumb** of an item: walk the parents up to the root goal and list them root first, excluding the item. A task with no parent has `[]`.
+- **Root goal** of a project, task or routine is `breadcrumb[0]` when it is a goal crumb. A parentless task has none.
+- **Descendants** of a goal or project: everything reachable through `parent_*` links, including nested projects at any depth.
+
+### Progress
+
+- **Task progress**: `done` = steps with status `done` or `skip`, and `total` = all steps.
+- **Goal / project progress**: over descendant tasks with status ≠ `cancelled`: `done` = those with status `done`, and `total` = their count. With no tasks it is `{0, 0}`.
+- **Goal contents**: counts of descendant projects, routines and tasks at any depth, with every status.
+- **Goal last activity**: the max of `updated_at` over the goal and its descendant projects, tasks, steps and routines, and `ticked_at` of its descendant routines' ticks.
+- **pinned_step_count**: pinned open steps of the task, or of all descendant tasks for a project.
+
+### Pin age
+
+`pin_age_days = today − local_date(pinned_at)` in whole days, where `local_date` converts the UTC timestamp to the server's local date. `0` renders as "new". A value greater than `10` renders red. Only steps carry it in responses.
+
+### Routine schedule
+
+- `scheduled(r, d)` is true when `weekday(d) ∈ r.weekdays` **and** `weeks_between(monday(r.anchor_date), monday(d)).rem_euclid(r.every_n_weeks) == 0`.
+- **schedule_text**: no weekdays gives `"not scheduled"`. All 7 days with n = 1 gives `"every day"`. Otherwise the day list is the short names in Mon..Sun order, joined with `", "` (e.g. `"Mon, Wed, Sat"`). n = 1 gives the day list, n = 2 gives `"every other " + days`, and n > 2 gives `"every {n} weeks on " + days`. `time` is not part of it.
+
+### Effective tick for routine `r` on date `d`
+
+Take the first rule that matches:
+1. A stored tick exists: its value (`check`, `failed`, `skipped`), with `manual` and `ticked_at` from the row.
+2. `d > today`: `future`.
+3. Not `scheduled(r, d)`: `skipped`.
+4. `d < local_date(r.created_at)`, or `r.status ≠ building`: `skipped` (no misses before the routine existed, or while it isn't being built).
+5. `d < today`: `missed`.
+6. `d == today`: `pending`.
+
+`missed` is the SPEC's "failed, shown as not ticked". It counts as a failure everywhere, and the separate name lets the UI draw it differently from an explicit `failed`.
+
+### Streak
+
+Start at today. If today is `pending`, start at yesterday instead. Walk backwards one day at a time: `check` adds 1, `skipped` (or `future`) continues without adding, and `failed` or `missed` stops. Also stop once the day is before both `local_date(created_at)` and the earliest stored tick.
+
+### 5-week window, success rate, done
+
+- The **window** is the 35 days from the Monday 4 weeks before this week's Monday through this week's Sunday. `RoutineDetail.days` is exactly this window.
+- `done_5w = {done: #check, total: #check + #failed + #missed}` over the window. `future`, `pending` and `skipped` don't count.
+- `success_rate = done / total`, or `null` when `total == 0`.
+- The **week** (`RoutineRow.week`, `rail.routines[].week`) is Mon..Sun of the current week (7 days).
+
+### Focus
+
+Before applying the env filter, drop steps whose task is `done` or `cancelled`.
+`env` filter: when given, only steps with that `environment_id` take part (routines are unaffected).
+
+- **Due**: open steps with `due <= today`.
+- **Pinned**: open pinned steps that are not in Due.
+- **show_done=true** additionally includes steps with status `done` or `skip` whose `local_date(updated_at) == today` and that would otherwise qualify (`due <= today` goes to Due, pinned goes to Pinned, Due taking precedence).
+- Both sections are grouped by task (`FocusTaskGroup`), with steps in `position` order. Due groups are ordered by their earliest `due`. Pinned groups are ordered by their oldest `pinned_at`.
+- **Routines today**: routines with `status = building`, `pinned`, and `scheduled(r, today)`, whatever their tick (a ticked one shows "undo"). Order them by `time` (nulls last), then by id. Group them by direct parent in order of first appearance.
+- **counts** (after the env filter, ignoring `show_done`): `overdue` = open Due steps with `due < today`, `due_today` = open Due steps with `due == today`, `routines` = the number of routines today, and `pinned` = open steps in Pinned.
+- **rail.routines**: routines with `status = building` and `pinned`, ordered by `time` (nulls last), then by id, each with the current week.
+- **rail.coming_up**: open steps with `today < due <= today + 30`, after the env filter, ordered by `due` then by id.
+
+### Sidebar
+
+- `counts.focus` = open Due steps + open Pinned steps (no env filter) + routines today whose today value is `pending`.
+- `counts.board` = pinned open tasks. `counts.goals` = open goals. `counts.routines` = routines with status `building`. `counts.backlog` = all backlog items (general plus lists).
+- **pinned**: every goal that is pinned **or** has a pinned descendant project. `goal.pinned` tells the UI whether to mute it. `projects` is the pinned descendant projects of that goal, flat, ordered by `pinned_at`. Goals are ordered by id.
+- **environments[].count**: the number of steps in Due ∪ Pinned (open, no env filter) with that environment.
+
+### Board
+
+- Only **pinned** tasks. With `goal`, keep only tasks whose root goal is that id.
+- Columns: `todo` ← todo, `in_progress` ← in_progress, `paused_blocked` ← paused + blocked, and `done_cancelled` ← done + cancelled with `local_date(updated_at) >= today − 6` (the last 7 days, today included).
+- A task whose **direct** parent is a project goes into a `project` item for that project. A project shows up in every column where it has at least one task, and a project with no pinned tasks doesn't appear. Its `breadcrumb` is the project's own breadcrumb. Every other task is a `task` item with the task's breadcrumb.
+- Ordering: tasks by `pinned_at` ascending. A project item sits where its first task would sit.
+- `task_count` counts tasks, not items.
+- Dropping a card on a column is a client-side `PATCH /api/tasks/:id {status}` using the column's first status (`todo`, `in_progress`, `paused`, `done`).
+
+### Backlog membership
+
+- Members are open projects and open tasks (any parent, or none). Only the item's own status matters.
+- An item with `backlog_list_id = NULL` is in `general`. Otherwise it is in that list.
+- Order within a list: `backlog_position` ascending, with `NULL` last, then `created_at` ascending. Projects and tasks share one ordering.
+- Lists are ordered by `position`, then by id. A newly created project or task lands at the end of the general list (or of `backlog_list_id` for a task created from a list).
+
+### Goals and routines pages
+
+- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, draft, paused, blocked, done, cancelled`, with goals by id inside each group.
+- `RoutinesPage.groups` has only non-empty groups, in the order `building, draft, paused, accomplished, failed`, with routines by id inside each group.
+- `TreeNode` children, as on the goal and project detail pages, are ordered projects first, then tasks, then routines, each by id. A project node includes its full subtree.
+
+## MCP tools
+
+The rmcp server uses streamable HTTP at `/mcp`. Tools call the same Rust functions as the REST handlers, and each tool returns the JSON of the REST response type as text content. Errors come back as a tool error (`is_error: true`) carrying the message. Delete, reorder and backlog moves are deliberately not exposed.
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `get_focus` | `env_id?: number, show_done?: boolean` | `Focus` |
+| `get_backlog` | | `Backlog` |
+| `list_goals` | | `GoalsPage` |
+| `list_routines` | | `RoutinesPage` |
+| `list_environments` | | `Environment[]` |
+| `get_item` | `kind: "goal"\|"project"\|"task"\|"routine", id: number` | the matching `*Detail` |
+| `search_tasks` | `q: string` | `TaskOption[]` |
+| `create_goal` | `CreateGoal` | `Goal` |
+| `create_project` | `CreateProject` | `Project` |
+| `create_task` | `CreateTask` | `Task` |
+| `create_routine` | `CreateRoutine` | `Routine` |
+| `add_step` | `task_id: number` + `CreateStep` | `Step` |
+| `update_item` | `kind: "goal"\|"project"\|"task"\|"step"\|"routine", id: number, changes: Update*` for that kind | the updated entity |
+| `add_comment` | `kind: "goal"\|"project"\|"task"\|"routine", id: number, body: string` | `Comment` |
+| `tick_routine` | `routine_id: number, date?: DateStr (default today), value: "check"\|"failed"\|"skipped"\|"clear"` | `DayTick` |
+
+Tool descriptions should mention the hierarchy (Goal > Project > Task > Step, routines under a goal or project), that pinning a step puts it in Focus, and that pinning a task puts it on the Board.
