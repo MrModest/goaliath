@@ -186,14 +186,25 @@ function TaskCard({
       </div>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
         {statuses.length > 1 && (
+          <span className="max-md:hidden">
+            <StatusSelect
+              kind="task"
+              status={task.status}
+              options={statuses}
+              disabled={busy}
+              onChange={(status) => changeStatus(status, task.id)}
+            />
+          </span>
+        )}
+        {/* No drag on mobile, so every card gets the full status list there. */}
+        <span className="md:hidden">
           <StatusSelect
             kind="task"
             status={task.status}
-            options={statuses}
             disabled={busy}
             onChange={(status) => changeStatus(status, task.id)}
           />
-        )}
+        </span>
         <StepSegments statuses={task.step_statuses} />
         <span title="Steps complete">
           {task.progress.done}/{task.progress.total}

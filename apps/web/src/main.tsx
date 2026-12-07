@@ -8,6 +8,14 @@ import "@workspace/ui/globals.css"
 import "./shell.css"
 import "./shared.css"
 
+// After a redeploy, an open tab's lazy route chunks are gone: reload to get the new build (at most every 10s, so no loop).
+window.addEventListener("vite:preloadError", () => {
+  const last = Number(sessionStorage.getItem("goaliath:chunk-reload"))
+  if (Date.now() - last < 10_000) return
+  sessionStorage.setItem("goaliath:chunk-reload", String(Date.now()))
+  window.location.reload()
+})
+
 const router = createRouter({ routeTree })
 const queryClient = new QueryClient()
 

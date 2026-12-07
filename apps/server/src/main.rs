@@ -310,7 +310,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/mcp/{*path}", any(missing))
         .with_state(pool);
     if let Some(dir) = env::var_os("GOALIATH_STATIC_DIR").map(PathBuf::from) {
+        // Missing hashed assets must 404, not fall back to index.html (stale tabs after a redeploy).
         app = app
+            .nest_service("/assets", ServeDir::new(dir.join("assets")))
             .fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html"))));
     }
     let listener = tokio::net::TcpListener::bind(&addr).await?;

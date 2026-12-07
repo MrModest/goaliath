@@ -25,7 +25,9 @@ function CommentRow({ comment }: { comment: Comment }) {
           className="text-action"
           type="button"
           disabled={remove.isPending || update.isPending}
-          onClick={() => remove.mutate()}
+          onClick={() => {
+            if (window.confirm("Delete this comment?")) remove.mutate()
+          }}
         >
           Delete
         </button>
