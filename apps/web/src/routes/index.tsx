@@ -1,4 +1,10 @@
-import { createFileRoute } from "@tanstack/react-router"
+import { useEffect, useState } from "react"
+import { createFileRoute, Link } from "@tanstack/react-router"
+import { CalendarDays, Pin, RefreshCw } from "lucide-react"
+import { useFocus, useSidebar } from "@/lib/api"
+import { FocusRoutineCard, FocusTaskCard } from "@/components/focus/cards"
+import { FocusRail } from "@/components/focus/rail"
+import "@/components/focus/focus.css"
 
 export const Route = createFileRoute("/")({
   validateSearch: (search: Record<string, unknown>): { env?: number } => {
@@ -7,5 +13,182 @@ export const Route = createFileRoute("/")({
       ? { env }
       : {}
   },
-  component: () => <h1>Focus</h1>,
+  component: FocusPage,
 })
+
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  weekday: "long",
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+})
+
+function pinHoveredStep(event: KeyboardEvent) {
+  if (
+    event.key.toLowerCase() !== "p" ||
+    event.repeat ||
+    event.isComposing ||
+    event.defaultPrevented ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey
+  ) return
+
+  const target = event.target
+  if (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.closest("input, textarea, select"))
+  ) return
+  if (document.querySelector("dialog[open], [role='dialog'][aria-modal='true']")) return
+
+  const pin = document.querySelector<HTMLButtonElement>(".focus-step:hover .pin-button")
+  if (pin) {
+    event.preventDefault()
+    pin.click()
+  }
+}
+
+function FocusPage() {
+  const { env } = Route.useSearch()
+  const [showDone, setShowDone] = useState(false)
+  const [writeError, setWriteError] = useState<string>()
+  const { data: sidebar } = useSidebar()
+  const { data, error, isPending, refetch } = useFocus({ env, show_done: true })
+  const environments = sidebar?.environments ?? []
+
+  useEffect(() => {
+    window.addEventListener("keydown", pinHoveredStep)
+    return () => window.removeEventListener("keydown", pinHoveredStep)
+  }, [])
+
+  const open = (step: { status: string }) =>
+    step.status === "todo" || step.status === "wip"
+  const due = data?.due.flatMap((group) => group.steps).filter(open) ?? []
+  const overdue = due.filter((step) => step.due && step.due < data!.today).length
+  const pinned = data?.pinned.flatMap((group) => group.steps).filter(open).length ?? 0
+
+  function reportError(error: Error) {
+    setWriteError(error.message)
+  }
+
+  return (
+    <div className="focus-page">
+      <div className="focus-main">
+        <header className="focus-header">
+          <h1>Focus</h1>
+          {data && (
+            <p className="focus-summary">
+              <time dateTime={data.today}>{dateFormat.format(new Date(data.today))}</time>
+              <span data-overdue={overdue > 0}>{overdue} overdue</span>
+              <span>{due.length - overdue} due today</span>
+              <span>{data.counts.routines} routines</span>
+              <span>{pinned} pinned</span>
+            </p>
+          )}
+        </header>
+
+        <div className="focus-toolbar">
+          <nav className="focus-filters" aria-label="Task environment">
+            <Link to="/" search={{}} aria-current={env === undefined ? "true" : undefined}>
+              Anywhere
+            </Link>
+            {environments.map((environment) => (
+              <Link
+                key={environment.id}
+                to="/"
+                search={{ env: environment.id }}
+                aria-current={env === environment.id ? "true" : undefined}
+              >
+                <span aria-hidden="true">{environment.emoji}</span> {environment.name}
+              </Link>
+            ))}
+          </nav>
+          <div className="focus-visibility">
+            Done steps {showDone ? "visible" : "hidden"} ·{" "}
+            <button type="button" className="text-action" onClick={() => setShowDone(!showDone)}>
+              {showDone ? "Hide" : "Show"}
+            </button>
+          </div>
+        </div>
+
+        {writeError && (
+          <div className="focus-error" role="alert">
+            <span>{writeError}</span>
+            <button type="button" className="text-action" onClick={() => setWriteError(undefined)}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {isPending && <p className="focus-empty" role="status">Loading Focus…</p>}
+        {error && (
+          <div className="focus-error" role="alert">
+            <span>{error.message}</span>
+            <button type="button" className="text-action" onClick={() => void refetch()}>
+              Retry
+            </button>
+          </div>
+        )}
+        {data && (
+          <div className="focus-sections">
+            <section aria-labelledby="focus-due">
+              <h2 id="focus-due" className="focus-section-heading">
+                <CalendarDays size={14} aria-hidden="true" /> Due
+                <span>{due.length}</span>
+              </h2>
+              <div className="focus-cards">
+                {data.due.map((group) => (
+                  <FocusTaskCard
+                    key={group.task.id}
+                    group={group}
+                    today={data.today}
+                    environments={environments}
+                    showDone={showDone}
+                    onError={reportError}
+                  />
+                ))}
+                {!due.length && (!showDone || !data.due.length) && (
+                  <p className="focus-empty">No steps due.</p>
+                )}
+              </div>
+            </section>
+            <section aria-labelledby="focus-routines">
+              <h2 id="focus-routines" className="focus-section-heading">
+                <RefreshCw size={14} aria-hidden="true" /> Routines today
+                <span>{data.counts.routines}</span>
+              </h2>
+              <div className="focus-cards">
+                {data.routines.map((group) => (
+                  <FocusRoutineCard key={`${group.parent.kind}:${group.parent.id}`} group={group} onError={reportError} />
+                ))}
+                {!data.routines.length && <p className="focus-empty">No routines scheduled.</p>}
+              </div>
+            </section>
+            <section aria-labelledby="focus-pinned">
+              <h2 id="focus-pinned" className="focus-section-heading">
+                <Pin size={14} aria-hidden="true" /> Pinned
+                <span>{pinned}</span>
+              </h2>
+              <div className="focus-cards">
+                {data.pinned.map((group) => (
+                  <FocusTaskCard
+                    key={group.task.id}
+                    group={group}
+                    today={data.today}
+                    environments={environments}
+                    showDone={showDone}
+                    showPinAge
+                    onError={reportError}
+                  />
+                ))}
+                {!pinned && (!showDone || !data.pinned.length) && (
+                  <p className="focus-empty">No pinned steps.</p>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
+      </div>
+      {data && <FocusRail rail={data.rail} today={data.today} />}
+    </div>
+  )
+}

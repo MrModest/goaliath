@@ -69,11 +69,13 @@ export function StatusSelect<K extends keyof ByKind>({
   status,
   onChange,
   disabled,
+  options,
 }: {
   kind: K
   status: NoInfer<ByKind[K]>
   onChange: (status: NoInfer<ByKind[K]>) => void
   disabled?: boolean
+  options?: readonly NoInfer<ByKind[K]>[]
 }) {
   return (
     <span className="status-select">
@@ -87,7 +89,7 @@ export function StatusSelect<K extends keyof ByKind>({
         disabled={disabled}
         onChange={(event) => onChange(event.target.value as ByKind[K])}
       >
-        {statuses[kind].map((option) => (
+        {(options ?? statuses[kind]).map((option) => (
           <option key={option} value={option}>
             {statusLabels[option]}
           </option>

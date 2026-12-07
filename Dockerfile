@@ -14,10 +14,9 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-# The server manifest is not yet available; assume its binary is goaliath-server.
-COPY --from=server /app/apps/server/target/release/goaliath-server /app/goaliath-server
+COPY --from=server /app/apps/server/target/release/goaliath /app/goaliath
 COPY --from=web /app/apps/web/dist /app/web
 ENV GOALIATH_STATIC_DIR=/app/web GOALIATH_DB=/data/goaliath.db GOALIATH_ADDR=0.0.0.0:3000
 EXPOSE 3000
 VOLUME /data
-CMD ["/app/goaliath-server"]
+CMD ["/app/goaliath"]
