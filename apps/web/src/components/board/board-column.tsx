@@ -29,20 +29,30 @@ export const columnStatuses = {
 
 export const columnLabels: Record<BoardColumnId, string> = {
   todo: "To do",
-  in_progress: "In progress",
-  paused_blocked: "Paused / Blocked",
-  done_cancelled: "Done / Cancelled",
+  in_progress: "WIP",
+  paused_blocked: "Waiting",
+  done_cancelled: "Resolved",
+}
+
+export function ColumnCount({ count }: { count: number }) {
+  return (
+    <span className="shrink-0 rounded-full bg-muted px-1.5 text-xs text-muted-foreground tabular-nums">
+      {count}
+    </span>
+  )
 }
 
 export function BoardColumn({
   column,
-  selected,
+  mobile,
+  inactive,
   today,
   changeStatus,
   hiddenTask,
 }: {
   column: Board["columns"][number]
-  selected: boolean
+  mobile: boolean
+  inactive: boolean
   today: DateStr
   changeStatus: (status: TaskStatus, taskId: number) => void
   /** A card just dropped elsewhere: hidden here until the move lands, so it doesn't snap back and fade out. */
@@ -62,17 +72,15 @@ export function BoardColumn({
     <section
       id={`board-panel-${column.id}`}
       ref={ref}
-      aria-label={columnLabels[column.id]}
-      className={`${selected ? "" : "hidden"} min-h-32 min-w-0 space-y-2 rounded-xl md:block md:bg-sunken md:p-2 ${isOver ? "ring-2 ring-primary" : ""}`}
+      role={mobile ? "tabpanel" : undefined}
+      aria-labelledby={mobile ? `board-tab-${column.id}` : undefined}
+      aria-label={mobile ? undefined : columnLabels[column.id]}
+      inert={inactive}
+      className={`min-h-32 w-full min-w-0 shrink-0 snap-start space-y-2 rounded-xl md:bg-sunken md:p-2 ${isOver ? "ring-2 ring-primary" : ""}`}
     >
-      <h2 className="hidden flex-wrap items-center gap-1 px-1 py-1 md:flex">
-        {statuses.map((status) => (
-          <StatusBadge key={status} status={status} />
-        ))}
-        <span className="ml-auto text-xs text-muted-foreground">
-          {column.task_count}
-          {column.id === "done_cancelled" && " this week"}
-        </span>
+      <h2 className="hidden items-center gap-2 px-1 py-1 text-sm font-semibold whitespace-nowrap md:flex">
+        {columnLabels[column.id]}
+        <ColumnCount count={column.task_count} />
       </h2>
       {column.items.map((item) =>
         item.kind === "task" ? (

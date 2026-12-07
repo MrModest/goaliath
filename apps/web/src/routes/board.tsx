@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   DndContext,
   KeyboardSensor,
@@ -9,37 +9,108 @@ import {
   useSensors,
 } from "@dnd-kit/core"
 import { createFileRoute } from "@tanstack/react-router"
+import { Button } from "@workspace/ui/components/button"
+import { Pin } from "lucide-react"
 import {
   BoardColumn,
+  ColumnCount,
   columnLabels,
   columnStatuses,
 } from "@/components/board/board-column"
-import { KindIcon } from "@/components"
-import { OptionSelect } from "@/components/pickers"
-import { useBoard, useGoals, useUpdateTaskStatus } from "@/lib/api"
+import { BoardGoalPicker } from "@/components/board/board-goal-picker"
+import { useBoard, useUpdateTaskStatus } from "@/lib/api"
 import type { BoardColumnId } from "@/lib/api-types"
+import { reducedMotion } from "@/lib/motion"
+
+const desktopQuery = "(min-width: 48rem)"
+
+function goalIds(value: unknown) {
+  if (typeof value !== "string" && typeof value !== "number") return []
+  return [
+    ...new Set(
+      String(value)
+        .split(",")
+        .filter((id) => /^\d+$/.test(id))
+        .map(Number)
+        .filter((id) => Number.isSafeInteger(id) && id > 0)
+    ),
+  ]
+}
+
+function goalParam(ids: number[]) {
+  if (ids.length <= 1) return ids[0]
+  return ids.toSorted((a, b) => a - b).join(",")
+}
 
 export const Route = createFileRoute("/board")({
-  validateSearch: (search: Record<string, unknown>): { goal?: number } => {
-    const { goal } = search
-    return typeof goal === "number" && Number.isSafeInteger(goal) && goal > 0
-      ? { goal }
-      : {}
+  validateSearch: (
+    search: Record<string, unknown>
+  ): { pinned?: 0 | 1; goals?: number | string; column?: BoardColumnId } => {
+    const { pinned, goals, column } = search
+    return {
+      pinned: pinned === 0 || pinned === 1 ? pinned : undefined,
+      goals: goalParam(goalIds(goals)),
+      column:
+        typeof column === "string" && Object.hasOwn(columnLabels, column)
+          ? (column as BoardColumnId)
+          : undefined,
+    }
   },
   component: BoardPage,
 })
 
 function BoardPage() {
-  const { goal } = Route.useSearch()
+  const { pinned, goals, column: searchColumn } = Route.useSearch()
   const navigate = Route.useNavigate()
-  const board = useBoard({ goal })
-  const goals = useGoals()
-  const goalOptions = goals.data?.groups.flatMap((group) => group.goals) ?? []
-  const [selected, setSelected] = useState<BoardColumnId>("todo")
+  const pinnedOnly = pinned !== 0
+  const selectedGoals = goalIds(goals)
+  const board = useBoard({ pinned: pinnedOnly ? undefined : false, goals })
+  const [selected, setSelected] = useState(0)
+  const [desktop, setDesktop] = useState(() => matchMedia(desktopQuery).matches)
+  const scroller = useRef<HTMLDivElement>(null)
+  const indicator = useRef<HTMLSpanElement>(null)
   const [landing, setLanding] = useState<{ id: number; to: BoardColumnId }>()
   const move = useUpdateTaskStatus()
   const columns = board.data?.columns ?? []
   const today = board.data?.today
+  const restoreIndex = Math.max(
+    0,
+    columns.findIndex(({ id }) => id === searchColumn)
+  )
+
+  useEffect(() => {
+    const media = matchMedia(desktopQuery)
+    const update = () => setDesktop(media.matches)
+    media.addEventListener("change", update)
+    return () => media.removeEventListener("change", update)
+  }, [])
+
+  useLayoutEffect(() => {
+    const track = scroller.current
+    const underline = indicator.current
+    if (!today || desktop || !track || !underline) return
+    const update = () => {
+      const progress = track.scrollLeft / track.clientWidth
+      underline.style.transform = `translateX(${progress * 100}%)`
+      setSelected(Math.round(progress))
+    }
+    const left = restoreIndex * track.clientWidth
+    if (Math.abs(track.scrollLeft - left) > 1) {
+      track.scrollTo({ left, behavior: "instant" })
+    }
+    update()
+    track.addEventListener("scroll", update, { passive: true })
+    return () => track.removeEventListener("scroll", update)
+  }, [desktop, restoreIndex, today])
+
+  function scrollToColumn(index: number) {
+    const track = scroller.current
+    track?.scrollTo({
+      left: index * track.clientWidth,
+      behavior: reducedMotion() ? "instant" : "smooth",
+    })
+  }
+
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, {
@@ -66,32 +137,51 @@ function BoardPage() {
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1>Board</h1>
-          <p className="text-sm text-muted-foreground">Pinned tasks</p>
+          <p className="text-sm text-muted-foreground">
+            {pinnedOnly ? "Pinned tasks" : "All tasks"}
+            {selectedGoals.length > 0 &&
+              ` · ${selectedGoals.length} ${selectedGoals.length === 1 ? "goal" : "goals"}`}
+          </p>
         </div>
-        <OptionSelect
-          label="Filter by goal"
-          heading="Goal"
-          className="w-52"
-          value={goal === undefined ? "" : String(goal)}
-          onChange={(value) =>
-            void navigate({ search: value ? { goal: Number(value) } : {} })
-          }
-          options={[
-            { value: "", label: "Any goal" },
-            ...goalOptions.map(({ id, name }) => ({
-              value: String(id),
-              label: name,
-              icon: <KindIcon kind="goal" size={14} />,
-            })),
-          ]}
-          placeholder={goal === undefined ? "Any goal" : `Goal ${goal}`}
-        />
+        <div className="flex w-full items-center gap-2 md:w-auto">
+          <Button
+            type="button"
+            size="lg"
+            variant="outline"
+            className="aria-pressed:border-primary/40 aria-pressed:text-primary max-md:w-8"
+            aria-label="Pinned only"
+            aria-pressed={pinnedOnly}
+            onClick={() =>
+              void navigate({
+                resetScroll: false,
+                viewTransition: false,
+                search: (previous) => ({
+                  ...previous,
+                  pinned: pinnedOnly ? 0 : undefined,
+                }),
+              })
+            }
+          >
+            <Pin
+              fill={pinnedOnly ? "currentColor" : "none"}
+              aria-hidden="true"
+            />
+            <span className="hidden md:inline">Pinned only</span>
+          </Button>
+          <BoardGoalPicker
+            ids={selectedGoals}
+            onChange={(ids) =>
+              void navigate({
+                resetScroll: false,
+                viewTransition: false,
+                search: (previous) => ({ ...previous, goals: goalParam(ids) }),
+              })
+            }
+          />
+        </div>
       </header>
       {board.isPending && <p role="status">Loading board…</p>}
       {board.error && <p role="alert">{board.error.message}</p>}
-      {goals.error && (
-        <p role="alert">Could not load goal filters. {goals.error.message}</p>
-      )}
       {move.error && <p role="alert">{move.error.message}</p>}
       {today && (
         <>
@@ -106,11 +196,11 @@ function BoardPage() {
                 role="tab"
                 key={id}
                 id={`board-tab-${id}`}
-                aria-selected={selected === id}
+                aria-selected={selected === index}
                 aria-controls={`board-panel-${id}`}
-                tabIndex={selected === id ? 0 : -1}
-                className="flex min-w-0 flex-col items-center justify-center gap-0.5 px-0.5 py-2 text-center text-xs font-medium text-muted-foreground aria-selected:text-primary"
-                onClick={() => setSelected(id)}
+                tabIndex={selected === index ? 0 : -1}
+                className="flex min-w-0 items-center justify-center gap-1 px-0.5 py-2 text-xs font-medium whitespace-nowrap text-muted-foreground aria-selected:text-primary"
+                onClick={() => scrollToColumn(index)}
                 onKeyDown={(event) => {
                   const offset =
                     event.key === "ArrowRight"
@@ -121,22 +211,20 @@ function BoardPage() {
                   if (!offset) return
                   event.preventDefault()
                   const next =
-                    columns[(index + offset + columns.length) % columns.length]
-                      .id
-                  setSelected(next)
-                  document.getElementById(`board-tab-${next}`)?.focus()
+                    (index + offset + columns.length) % columns.length
+                  scrollToColumn(next)
+                  document
+                    .getElementById(`board-tab-${columns[next].id}`)
+                    ?.focus()
                 }}
               >
-                {columnLabels[id]}{" "}
-                <span className="text-muted-foreground">{task_count}</span>
+                {columnLabels[id]} <ColumnCount count={task_count} />
               </button>
             ))}
             <span
               aria-hidden="true"
-              className="absolute -bottom-px left-0 h-0.5 w-1/4 bg-primary transition-transform duration-200 ease-out"
-              style={{
-                transform: `translateX(${Math.max(0, columns.findIndex(({ id }) => id === selected)) * 100}%)`,
-              }}
+              ref={indicator}
+              className="pointer-events-none absolute -bottom-px left-0 h-0.5 w-1/4 bg-primary"
             />
           </div>
           <DndContext
@@ -163,12 +251,31 @@ function BoardPage() {
               )
             }}
           >
-            <div className="md:grid md:grid-cols-4 md:items-stretch md:gap-2">
-              {columns.map((column) => (
+            <div
+              ref={scroller}
+              className="flex items-start max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:overscroll-x-contain max-md:[scrollbar-width:none] md:grid md:grid-cols-4 md:items-stretch md:gap-2"
+              onScrollEnd={({ currentTarget }) => {
+                if (desktop) return
+                const index = Math.round(
+                  currentTarget.scrollLeft / currentTarget.clientWidth
+                )
+                const id = columns[index]?.id
+                if (id && id !== (searchColumn ?? "todo")) {
+                  void navigate({
+                    replace: true,
+                    resetScroll: false,
+                    viewTransition: false,
+                    search: (previous) => ({ ...previous, column: id }),
+                  })
+                }
+              }}
+            >
+              {columns.map((column, index) => (
                 <BoardColumn
                   key={column.id}
                   column={column}
-                  selected={selected === column.id}
+                  mobile={!desktop}
+                  inactive={!desktop && selected !== index}
                   today={today}
                   changeStatus={(status, taskId) =>
                     move.mutate({ status, id: taskId })

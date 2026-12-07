@@ -65,7 +65,10 @@ function ComboboxContent({
   )
 }
 
-function ComboboxSearch({ className, ...props }: ComboboxPrimitive.Input.Props) {
+function ComboboxSearch({
+  className,
+  ...props
+}: ComboboxPrimitive.Input.Props) {
   return (
     <div className="border-b border-border p-2">
       <ComboboxPrimitive.Input
@@ -93,18 +96,27 @@ function ComboboxList({ className, ...props }: ComboboxPrimitive.List.Props) {
 function ComboboxItem({
   className,
   children,
+  indicator = "check",
   ...props
-}: ComboboxPrimitive.Item.Props) {
+}: ComboboxPrimitive.Item.Props & { indicator?: "check" | "checkbox" }) {
   return (
     <ComboboxPrimitive.Item
       data-slot="combobox-item"
+      data-variant={indicator}
       className={cn("ui-menu-item", className)}
       {...props}
     >
+      {indicator === "checkbox" && (
+        <span className="ui-checkbox" aria-hidden="true">
+          <CheckIcon className="size-3" strokeWidth={3} />
+        </span>
+      )}
       {children}
-      <ComboboxPrimitive.ItemIndicator className="ui-check">
-        <CheckIcon className="size-3.5" />
-      </ComboboxPrimitive.ItemIndicator>
+      {indicator === "check" && (
+        <ComboboxPrimitive.ItemIndicator className="ui-check">
+          <CheckIcon className="size-3.5" />
+        </ComboboxPrimitive.ItemIndicator>
+      )}
     </ComboboxPrimitive.Item>
   )
 }

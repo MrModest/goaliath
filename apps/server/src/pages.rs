@@ -669,27 +669,26 @@ fn focus_groups<K: Ord>(
     }).collect()
 }
 
-pub async fn board(pool: &SqlitePool, goal: Option<i64>) -> Result<Value> {
+pub async fn board(pool: &SqlitePool, pinned: bool, goals: &BTreeSet<i64>) -> Result<Value> {
     let data = snapshot(pool).await?;
     let mut tasks = data
         .tasks
         .values()
         .filter(|task| {
-            task.item.pin.pinned
-                && goal.is_none_or(|id| {
-                    data.under(
-                        task.parent.get(),
-                        ParentRef {
-                            kind: Kind::Goal,
-                            id,
-                        },
-                    )
-                })
+            (!pinned || task.item.pin.pinned)
+                && (goals.is_empty()
+                    || data
+                        .breadcrumb(task.parent.get())
+                        .first()
+                        .is_some_and(|crumb| {
+                            crumb.reference.kind == Kind::Goal
+                                && goals.contains(&crumb.reference.id)
+                        }))
                 && (open(&task.item.status)
                     || local_date(&task.item.updated_at) >= data.today - Days::new(6))
         })
         .collect::<Vec<_>>();
-    tasks.sort_by_key(|task| &task.item.pin.pinned_at);
+    tasks.sort_by_key(|task| (&task.item.pin.pinned_at, task.item.id));
     let columns = [
         ("todo", &["todo"][..]), ("in_progress", &["in_progress"][..]),
         ("paused_blocked", &["paused", "blocked"][..]), ("done_cancelled", &["done", "cancelled"][..]),

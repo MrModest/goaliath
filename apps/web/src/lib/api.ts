@@ -266,14 +266,16 @@ function optimisticUpdate<T extends object>(kind: EntityKind, id: Api.Id) {
 export function useSidebar() {
   return useRead<Api.Sidebar>("/sidebar")
 }
-export function useBoard(filters: { goal?: Api.Id } = {}) {
+export function useBoard(
+  filters: { pinned?: boolean; goals?: string | number } = {}
+) {
   return useRead<Api.Board>(withSearch("/board", filters))
 }
 export function useBacklog() {
   return useRead<Api.Backlog>("/backlog")
 }
-export function useGoals() {
-  return useRead<Api.GoalsPage>("/goals")
+export function useGoals(enabled = true) {
+  return useRead<Api.GoalsPage>("/goals", enabled)
 }
 export function useGoal(id: Api.Id) {
   return useRead<Api.GoalDetail>(`/goals/${id}`)
@@ -465,11 +467,11 @@ export function useDeleteBacklogList(id: Api.Id) {
 }
 export function useParents(
   q: string,
-  options: { excludeProject?: Api.Id; enabled?: boolean } = {}
+  options: { kinds?: "goal"; excludeProject?: Api.Id; enabled?: boolean } = {}
 ) {
   const path = withSearch("/parents", {
     q,
-    kinds: "goal,project",
+    kinds: options.kinds ?? "goal,project",
     exclude_project: options.excludeProject,
     limit: 20,
   })

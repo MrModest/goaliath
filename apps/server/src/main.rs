@@ -6,7 +6,12 @@ mod pages;
 mod seed;
 mod writes;
 
-use std::{collections::HashMap, env, path::PathBuf, str::FromStr};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    path::PathBuf,
+    str::FromStr,
+};
 
 use axum::{
     Json, Router,
@@ -67,6 +72,29 @@ fn query_field<T: FromStr>(
         .transpose()
 }
 
+fn board_goals(value: &str) -> Result<BTreeSet<i64>> {
+    if value.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    value
+        .split(',')
+        .map(|id| {
+            id.parse::<i64>().ok().filter(|&id| id > 0).ok_or_else(|| {
+                Error::expected("goals", "a comma-separated list of positive integers")
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn board_goal_query_accepts_unique_positive_ids() {
+    assert!(board_goals("").unwrap().is_empty());
+    assert_eq!(board_goals("4,1,4").unwrap(), BTreeSet::from([1, 4]));
+    for invalid in ["1,", "1,x", "0", "-1"] {
+        assert!(board_goals(invalid).is_err());
+    }
+}
+
 fn comment_kind(kind: &str) -> Result<Kind> {
     match kind {
         "goals" => Ok(Kind::Goal),
@@ -105,9 +133,11 @@ fn api() -> Router<SqlitePool> {
         .route(
             "/board",
             get(async |State(pool): State<SqlitePool>, params: Params| {
-                pages::board(&pool, query_field(&query(params)?, "goal", "an integer")?)
-                    .await
-                    .map(Json)
+                let params = query(params)?;
+                let pinned = query_field(&params, "pinned", "a boolean")?.unwrap_or(true);
+                let goals =
+                    board_goals(params.get("goals").map(String::as_str).unwrap_or_default())?;
+                pages::board(&pool, pinned, &goals).await.map(Json)
             }),
         )
         .route(
