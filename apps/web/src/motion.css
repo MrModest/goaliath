@@ -74,7 +74,7 @@ dialog[open]::backdrop {
 }
 .focus-step[data-status="done"] .focus-step-text,
 .focus-step[data-status="skip"] .focus-step-text,
-.focus-routine[data-tick="check"] .focus-routine-name {
+.focus-routine[data-tick="success"] .focus-routine-name {
   text-decoration-color: currentColor;
 }
 

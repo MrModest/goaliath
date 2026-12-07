@@ -1,6 +1,7 @@
 import { useRef } from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
+import { toast } from "sonner"
 import type { useDeleteGoal } from "@/lib/api"
 import type { ParentRef } from "@/lib/api-types"
 import type { ItemKind } from "@/components/kind-icon"
@@ -13,8 +14,8 @@ export type DetailDeletion = {
 }
 
 const contents = {
-  goal: "everything inside",
-  project: "everything inside",
+  goal: null,
+  project: null,
   task: "its steps and comments",
   routine: "its tick history and comments",
 }
@@ -24,9 +25,16 @@ export function DeleteMenu({ kind, name, parent, mutation }: DetailDeletion) {
   const navigate = useNavigate()
 
   function remove() {
-    if (!window.confirm(`Delete “${name}” and ${contents[kind]}?`)) return
+    const contained = contents[kind]
+    if (
+      !window.confirm(
+        `Delete “${name}”${contained ? ` and ${contained}` : ""}?`
+      )
+    )
+      return
     if (menu.current) menu.current.open = false
     mutation.mutate(undefined, {
+      onError: (error) => toast.error(error.message),
       onSuccess: () => {
         if (parent?.kind === "goal")
           return navigate({

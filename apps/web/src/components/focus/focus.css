@@ -199,7 +199,7 @@
 
 .focus-step[data-status="done"] .focus-step-text,
 .focus-step[data-status="skip"] .focus-step-text,
-.focus-routine[data-tick="check"] .focus-routine-name {
+.focus-routine[data-tick="success"] .focus-routine-name {
   color: var(--muted-foreground);
   text-decoration: line-through;
 }
@@ -238,7 +238,7 @@
   font-size: 12px;
 }
 
-.focus-routine[data-tick="failed"] :is(.step-circle, .focus-routine-meta) {
+.focus-routine[data-tick="fail"] :is(.step-circle, .focus-routine-meta) {
   color: var(--meta-red);
   border-color: currentColor;
 }
@@ -351,26 +351,19 @@
   background: var(--muted);
 }
 
-.focus-tick[data-value="check"] {
+.focus-tick[data-value="success"] {
   color: var(--meta-green);
   background: color-mix(in srgb, var(--meta-green) 28%, var(--card));
 }
 
-.focus-tick:is([data-value="failed"], [data-value="missed"]) {
+.focus-tick[data-value="fail"] {
   color: var(--meta-red);
-}
-
-.focus-tick[data-value="failed"] {
   background: color-mix(in srgb, var(--meta-red) 22%, var(--card));
 }
 
-.focus-tick:is([data-value="missed"], [data-value="skipped"]) {
-  border: 1px dashed;
+.focus-tick[data-value="skip"] {
+  border: 1px dashed var(--muted-foreground);
   background: transparent;
-}
-
-.focus-tick[data-value="skipped"] {
-  border-color: var(--muted-foreground);
 }
 .focus-tick[data-value="future"] {
   opacity: 0.48;

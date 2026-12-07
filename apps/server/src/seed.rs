@@ -378,10 +378,9 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
                 continue;
             }
             let value = match (age + i as u64) % 13 {
-                5 => "failed",
-                7 => "skipped",
-                9 => continue,
-                _ => "check",
+                5 => "fail",
+                7 | 9 => continue,
+                _ => "success",
             };
             sqlx::query("INSERT INTO routine_ticks (routine_id, date, value, manual, ticked_at) VALUES (?, ?, ?, ?, ?)")
                 .bind(id).bind(day).bind(value).bind(age > 0 && age % 5 == 0).bind(stamp(age as i64))

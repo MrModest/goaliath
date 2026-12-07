@@ -13,10 +13,9 @@ const weekdays = [
   "Sunday",
 ]
 const tickLabels: Record<EffectiveTick, string> = {
-  check: "Checked",
-  failed: "Failed",
-  missed: "Missed",
-  skipped: "Skipped",
+  success: "Success",
+  fail: "Fail",
+  skip: "Skip",
   pending: "Pending",
   future: "Future",
 }
@@ -61,14 +60,14 @@ export function FocusRail({
                           title={label}
                         >
                           <span className="sr-only">{label}</span>
-                          {value === "check" && (
+                          {value === "success" && (
                             <Check
                               size={12}
                               strokeWidth={3}
                               aria-hidden="true"
                             />
                           )}
-                          {(value === "failed" || value === "missed") && (
+                          {value === "fail" && (
                             <X size={12} aria-hidden="true" />
                           )}
                         </li>

@@ -3,6 +3,7 @@ mod db;
 mod logic;
 mod mcp;
 mod pages;
+mod routine_job;
 mod seed;
 mod writes;
 
@@ -243,7 +244,7 @@ fn api() -> Router<SqlitePool> {
             .delete(
                 async |State(pool): State<SqlitePool>, params: RoutePath<(i64, String)>| {
                     let (id, date) = path(params)?;
-                    writes::tick(&pool, id, Some(writes::date("date", &date)?), "clear")
+                    writes::tick(&pool, id, Some(writes::date("date", &date)?), "skip")
                         .await
                         .map(|result| Json(result.tick))
                 },
@@ -338,6 +339,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .await
             .map_err(|error| std::io::Error::other(error.1))?;
     }
+
+    routine_job::process_ended_days(&pool, logic::today())
+        .await
+        .map_err(|error| std::io::Error::other(error.1))?;
+    tokio::spawn(routine_job::run(pool.clone()));
 
     let mcp = mcp::service(pool.clone());
     let mut app = Router::new()

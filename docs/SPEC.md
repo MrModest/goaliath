@@ -35,18 +35,14 @@ Common fields: `name`, `description` (Markdown), `status`, `pinned` + `pinned_at
 - A Routine also has a schedule: `weekdays` (a set of Mon to Sun), `every_n_weeks` (default 1, an anchor date for "every other Sat") and an optional `time` (shown only). It also has ticks.
 - A Backlog list has a `name`, a `position`, and ordered items, each a project or a task. An item belongs to at most one list. An item in no list sits in the general Backlog, ordered by a `backlog_position`.
 
-## Routine ticks (computed on read, no cron)
+## Routine history and end-of-day job
 
-You store only explicit ticks: `(routine_id, date, value: check|failed|skipped, manual: bool, ticked_at)`. The **effective** value for a date is:
-1. the stored tick, if there is one;
-2. otherwise, if the date is not scheduled: `skipped`;
-3. otherwise, if the date is before today: `failed` (it shows as "not ticked", a dashed red outline, which is different from an explicit failure);
-4. otherwise, for today: `pending`.
+Routine history stores `success` and `fail` with a date, a `manual` flag and a timestamp. Setting `skip` removes the record. Past dates without a record are skipped. Schedule changes leave history intact. An unticked scheduled today is pending.
 
-- `manual` is recorded when a user sets a past day by hand, but it isn't shown in the UI.
-- The **streak** counts consecutive `check` days going back from today, or from yesterday if today is pending. `skipped` days don't break it.
-- The **success rate** is checks / (checks + fails) over the last 5 weeks.
-- "Today" means the server's local date (the `TZ` env var).
+At server-local midnight the job records a `fail` for every building routine that was scheduled, existed that day and has no record for the day. Job-created failures have `manual = false`. On first startup the job records yesterday as processed. Later startups catch up through yesterday using the current schedule and resume from the last processed date. The server uses its local date and honors `TZ`.
+
+- The streak counts successive `success` records backwards from today, or yesterday when today is pending. Gaps are skipped and a `fail` breaks the streak.
+- The success rate is successes divided by successes plus failures over the last five weeks.
 
 ## Pages
 
@@ -79,7 +75,7 @@ The shared layout: a breadcrumb, an icon and an editable title, a status dropdow
 - **Goal** (`/goals/$id`): a tree of its projects (expandable), tasks and routines, with status, progress and pin columns. "+ Add task, project or routine".
 - **Project** (`/projects/$id`): a progress bar, then contents (tasks and sub-projects) as a list. The properties panel shows the parent and goal (both changeable).
 - **Task** (`/tasks/$id`): a step checklist edited in place: a status circle, inline-editable text, an environment, a due date, a pin and drag-to-reorder. An "Add a step" input parses `@env` and `today` / `tomorrow` / a weekday name into fields, e.g. "call Lena tomorrow @phone". The properties panel shows the status, the Board pin, the parent (changeable, including none), the deadline and the environments (derived).
-- **Routine** (`/routines/$id`): the schedule line, stat cards (streak, done over the last 5 weeks, success rate), and a 5-week Mon–Sun calendar. Clicking a day cycles check → failed → skipped → clear. A legend sits under the calendar. The properties panel shows the schedule (editable), belongs to, the Focus pin, today's state and created.
+- **Routine** (`/routines/$id`): the schedule line, stat cards (streak, done over the last 5 weeks, success rate), and a 5-week Mon–Sun calendar. Clicking a day cycles success → fail → skip. A legend sits under the calendar. The properties panel shows the schedule (editable), belongs to, the Focus pin, today's state and created.
 - **Step**: has no page.
 
 ### New step dialog (`Q`)
@@ -90,3 +86,7 @@ A History/activity tab, attachments, the Android widget, a native app, auth, not
 
 ## UI controls
 The controls follow Jira's look: compact styled selects, a searchable async parent picker, and styled date and time pickers. Native `<select>` and date/time inputs are not used. Every toggle is optimistic.
+
+## Decisions after first use (2026-12-07)
+- **Deleting:** a goal or project can't be deleted while it has child projects, tasks or routines; move or delete them first. Deleting a task takes its steps and comments with it, and deleting a routine takes its ticks and comments.
+- **Routine days:** APIs list stored `success` and `fail` results plus today's `pending` when scheduled. Days not listed are skipped through today. At local midnight the server records failures for unticked scheduled building routines.

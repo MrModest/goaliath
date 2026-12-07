@@ -17,7 +17,6 @@ export function DetailLayout({ breadcrumb, header, description, properties, chil
         <div className="min-w-0 flex-1">{header}</div>
         {deletion && <DeleteMenu {...deletion} />}
       </div>
-      {deletion?.mutation.error && <p className="field-error" role="alert">{deletion.mutation.error.message}</p>}
       <div className="mb-6">{description}</div>
       {!mobilePropertiesLast && <div className="mb-6 md:hidden">{properties}</div>}
       {children}

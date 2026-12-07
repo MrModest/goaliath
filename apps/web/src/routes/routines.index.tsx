@@ -14,7 +14,7 @@ function RoutinesPage() {
     data?.groups.find(({ status }) => status === "building")?.routines ?? []
   const scheduled = building.filter(({ scheduled_today }) => scheduled_today)
   const checked = scheduled.filter(
-    ({ today }) => today.value === "check"
+    ({ today }) => today.value === "success"
   ).length
 
   return (

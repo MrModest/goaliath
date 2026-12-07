@@ -21,13 +21,13 @@ import {
   WeekGridLegend,
 } from "@/components/routine/week-grid"
 import {
-  useClearTick,
+  scheduledToday,
   useDeleteRoutine,
   useRoutine,
   useSetTick,
   useUpdateRoutine,
 } from "@/lib/api"
-import type { DayTick, RoutineDetail, TickValue } from "@/lib/api-types"
+import type { DayTick } from "@/lib/api-types"
 
 export const Route = createFileRoute("/routines/$routineId")({
   component: RoutinePage,
@@ -39,26 +39,12 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
   hourCycle: "h23",
 })
 
-function scheduledToday(routine: RoutineDetail) {
-  const date = new Date(routine.today.date)
-  const weekday = date.getUTCDay() || 7
-  if (!routine.weekdays.some((day) => day === weekday)) return false
-  const mondayIndex = (day: string) =>
-    Math.floor((Date.parse(day) / 86_400_000 + 3) / 7)
-  return (
-    (mondayIndex(routine.today.date) - mondayIndex(routine.anchor_date)) %
-      routine.every_n_weeks ===
-    0
-  )
-}
-
 function RoutinePage() {
   const id = Number(Route.useParams().routineId)
   const { data: routine, error } = useRoutine(id)
   const update = useUpdateRoutine(id)
   const remove = useDeleteRoutine(id)
   const tick = useSetTick(id)
-  const clear = useClearTick(id)
   if (!routine)
     return <p className="p-5">{error?.message ?? "Loading routine…"}</p>
 
@@ -74,22 +60,11 @@ function RoutinePage() {
     />
   )
 
-  function changeTick(date: string, value?: TickValue) {
-    if (value) {
-      clear.reset()
-      tick.mutate({ date, value })
-    } else {
-      tick.reset()
-      clear.mutate({ date })
-    }
-  }
-
   function cycle(day: DayTick) {
     if (day.value === "future") return
-    if (!day.ticked_at) changeTick(day.date, "check")
-    else if (day.value === "check") changeTick(day.date, "failed")
-    else if (day.value === "failed") changeTick(day.date, "skipped")
-    else changeTick(day.date)
+    const value =
+      day.value === "success" ? "fail" : day.value === "fail" ? "skip" : "success"
+    tick.mutate({ date: day.date, value })
   }
 
   return (
@@ -128,7 +103,7 @@ function RoutinePage() {
               {routine.schedule_text}
               {routine.time && ` · ${routine.time}`}
             </span>{" "}
-            · shows in Focus on these days, an unticked day fails at 23:59
+            · shows in Focus on scheduled days when pinned and building
           </span>
         </p>
       }
@@ -168,20 +143,20 @@ function RoutinePage() {
       }
       comments={<Comments key={id} kind="routines" id={id} />}
     >
-      {today.value === "check" ? (
+      {today.value === "success" ? (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-sm">
           <Check
             size={17}
             className="text-[var(--meta-green)]"
             aria-hidden="true"
           />
-          <span>Done today{tickTime && ` at ${tickTime}`}</span>
+          <span>Success today{tickTime && ` at ${tickTime}`}</span>
           <Button
             type="button"
             variant="outline"
             size="sm"
             className="ml-auto"
-            onClick={() => changeTick(today.date)}
+            onClick={() => tick.mutate({ date: today.date, value: "skip" })}
           >
             Undo
           </Button>
@@ -191,15 +166,15 @@ function RoutinePage() {
           <Button
             type="button"
             className="mb-4"
-            onClick={() => changeTick(today.date, "check")}
+            onClick={() => tick.mutate({ date: today.date, value: "success" })}
           >
-            <Check aria-hidden="true" /> Mark done
+            <Check aria-hidden="true" /> Mark success
           </Button>
         )
       )}
-      {(tick.error || clear.error) && (
+      {tick.error && (
         <p className="field-error mb-3" role="alert">
-          {(tick.error ?? clear.error)?.message}
+          {tick.error.message}
         </p>
       )}
       <dl className="mb-6 grid max-w-lg grid-cols-3 gap-2">
@@ -233,7 +208,7 @@ function RoutinePage() {
             Last 5 weeks
           </h2>
           <p className="text-xs text-muted-foreground">
-            Select a day to cycle through done, failed, skipped and clear.
+            Select a day to cycle through success, fail and skip.
           </p>
         </div>
         <WeekGrid

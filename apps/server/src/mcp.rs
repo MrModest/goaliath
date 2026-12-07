@@ -112,7 +112,7 @@ fn tools() -> Vec<Tool> {
     let mut tools = vec![
         tool(
             "get_focus",
-            "Get today's due steps, routines and pinned steps, optionally filtered by step environment. Set compact to false for counts, routine week history and upcoming steps.",
+            "Get today's due steps, routines and pinned steps, optionally filtered by step environment. Set compact to false for counts, routine week history and upcoming steps. Days not listed through today are skipped.",
             object_schema(
                 json!({
                     "env_id": { "type": "integer" },
@@ -134,7 +134,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_routines",
-            "List routines by status with their schedule, streak and current week's ticks.",
+            "List routines by status with their schedule, streak and current week's ticks. Days not listed through today are skipped.",
             empty.clone(),
         ),
         tool(
@@ -144,7 +144,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_item",
-            "Get a goal, project, task or routine with its details, such as project children, task steps or routine history.",
+            "Get a goal, project, task or routine with its details, such as project children, task steps or routine history. Routine days not listed through today are skipped.",
             item_schema(ITEM_KINDS),
         ),
         tool(
@@ -210,7 +210,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "tick_routine",
-            "Set or clear a routine tick on a YYYY-MM-DD date, defaulting to today. Returns the effective tick for that date, today's effective tick and the updated streak.",
+            "Set a routine tick to success or fail, or use skip to delete the record. The YYYY-MM-DD date defaults to today. Returns the effective tick for that date, today's effective tick and the updated streak.",
             object_schema(
                 json!({
                     "routine_id": { "type": "integer" },
@@ -222,7 +222,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "delete_item",
-            "Permanently delete an item and return counts of deleted rows by kind. Goals cascade to descendant projects, tasks, steps, routines and comments, projects cascade to the same descendant kinds, tasks cascade to steps and comments, routines cascade to ticks and comments, and steps cascade to environment assignments.",
+            "Permanently delete an item and return counts of deleted rows by table. Goals and projects can only be deleted once their child projects, tasks and routines have been moved or deleted. Their comments are deleted with them. Deleting a task also deletes its steps, their environment assignments, and its comments. Deleting a routine also deletes its ticks and comments. Deleting a step also deletes its environment assignments.",
             item_schema(DELETABLE_KINDS),
         ),
     ];

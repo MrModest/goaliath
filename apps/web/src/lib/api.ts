@@ -42,10 +42,18 @@ function withSearch(
   return search.size ? `${path}?${search}` : path
 }
 
-function useRead<T>(path: string, enabled = true, select?: (data: T) => T) {
+function useRead<T>(
+  path: string,
+  enabled = true,
+  select?: (data: T) => T,
+  normalize?: (data: T) => T
+) {
   return useQuery({
     queryKey: ["api", path],
-    queryFn: ({ signal }) => apiRequest<T>(path, { signal }),
+    queryFn: async ({ signal }) => {
+      const data = await apiRequest<T>(path, { signal })
+      return normalize ? normalize(data) : data
+    },
     enabled,
     select,
   })
@@ -526,34 +534,56 @@ function withTick(
   id: Api.Id,
   day: Api.DayTick,
   today: Api.DateStr,
-  clearValue: Api.EffectiveTick = day.date === today ? "pending" : "skipped"
+  scheduledToday: boolean
 ): Api.DayTick {
   const tick = ticks.findLast(
     ({ id: routineId, input }) => routineId === id && input.date === day.date
   )
   if (!tick) return day
+  const value = tick.input.value
+  const stored = value === "success" || value === "fail"
   return {
     ...day,
-    value:
-      tick.input.value ?? (day.ticked_at === null ? day.value : clearValue),
-    manual: !!tick.input.value && day.date < today,
-    ticked_at: tick.input.value
-      ? new Date(tick.submittedAt).toISOString()
-      : null,
+    value: stored ? value : day.date === today && scheduledToday ? "pending" : "skip",
+    manual: stored && day.date < today,
+    ticked_at: stored ? new Date(tick.submittedAt).toISOString() : null,
   }
+}
+
+// Fill calendar cells before caching so tick mutations can update any visible day.
+function fillRoutineDays(days: Api.DayTick[], today: Api.DateStr, weeks: 1 | 5) {
+  const byDate = new Map(days.map((day) => [day.date, day]))
+  const current = new Date(today)
+  const weekday = current.getUTCDay() || 7
+  current.setUTCDate(current.getUTCDate() - (weekday - 1) - (weeks - 1) * 7)
+  return Array.from({ length: weeks * 7 }, (): Api.DayTick => {
+    const date = current.toISOString().slice(0, 10)
+    current.setUTCDate(current.getUTCDate() + 1)
+    return (
+      byDate.get(date) ?? {
+        date,
+        value: date > today ? "future" : "skip",
+        manual: false,
+        ticked_at: null,
+      }
+    )
+  })
 }
 
 export function useFocus(filters: { env?: Api.Id; show_done?: boolean } = {}) {
   const ticks = usePendingTicks()
-  return useRead<Api.Focus>(withSearch("/focus", filters), true, (focus) => {
+  const select = (focus: Api.Focus) => {
     if (!ticks.length) return focus
+    const scheduled = new Set(
+      focus.routines.flatMap((group) => group.routines.map(({ id }) => id))
+    )
     return {
       ...focus,
       routines: focus.routines.map((group) => ({
         ...group,
         routines: group.routines.map((row) => ({
           ...row,
-          today: withTick(ticks, row.id, row.today, focus.today),
+          today: withTick(ticks, row.id, row.today, focus.today, true),
         })),
       })),
       rail: {
@@ -561,17 +591,27 @@ export function useFocus(filters: { env?: Api.Id; show_done?: boolean } = {}) {
         routines: focus.rail.routines.map((row) => ({
           ...row,
           week: row.week.map((day) =>
-            withTick(ticks, row.id, day, focus.today)
+            withTick(ticks, row.id, day, focus.today, scheduled.has(row.id))
           ),
         })),
       },
     }
-  })
+  }
+  return useRead<Api.Focus>(withSearch("/focus", filters), true, select, (focus) => ({
+    ...focus,
+    rail: {
+      ...focus.rail,
+      routines: focus.rail.routines.map((row) => ({
+        ...row,
+        week: fillRoutineDays(row.week, focus.today, 1),
+      })),
+    },
+  }))
 }
 
 export function useRoutines() {
   const ticks = usePendingTicks()
-  return useRead<Api.RoutinesPage>("/routines", true, (page) => {
+  const select = (page: Api.RoutinesPage) => {
     if (!ticks.length) return page
     return {
       ...page,
@@ -579,70 +619,58 @@ export function useRoutines() {
         ...group,
         routines: group.routines.map((row) => ({
           ...row,
-          today: withTick(
-            ticks,
-            row.id,
-            row.today,
-            page.today,
-            row.scheduled_today && row.status === "building"
-              ? "pending"
-              : "skipped"
-          ),
+          today: withTick(ticks, row.id, row.today, page.today, row.scheduled_today),
           week: row.week.map((day) =>
-            day.date === page.today
-              ? withTick(
-                  ticks,
-                  row.id,
-                  day,
-                  page.today,
-                  row.scheduled_today && row.status === "building"
-                    ? "pending"
-                    : "skipped"
-                )
-              : withTick(ticks, row.id, day, page.today)
+            withTick(ticks, row.id, day, page.today, row.scheduled_today)
           ),
         })),
       })),
     }
-  })
+  }
+  return useRead<Api.RoutinesPage>("/routines", true, select, (page) => ({
+    ...page,
+    groups: page.groups.map((group) => ({
+      ...group,
+      routines: group.routines.map((row) => ({
+        ...row,
+        week: fillRoutineDays(row.week, page.today, 1),
+      })),
+    })),
+  }))
 }
 
-function clearedTick(
-  routine: Api.RoutineDetail,
-  date: Api.DateStr
-): Api.EffectiveTick {
-  if (date > routine.today.date) return "future"
-  const day = Date.parse(date) / 86_400_000
-  const anchor = Date.parse(routine.anchor_date) / 86_400_000
-  const week = (epochDay: number) => Math.floor((epochDay + 3) / 7)
+export function scheduledToday(routine: Api.RoutineDetail) {
+  const date = routine.today.date
   const weekday = (new Date(date).getUTCDay() || 7) as Api.Weekday
-  // shortcut: creation-day comparison uses UTC until the API exposes the server-local date.
-  if (
-    routine.status !== "building" ||
-    !routine.weekdays.includes(weekday) ||
-    (week(day) - week(anchor)) % routine.every_n_weeks !== 0 ||
-    date < routine.created_at.slice(0, 10)
+  const mondayIndex = (day: Api.DateStr) =>
+    Math.floor((Date.parse(day) / 86_400_000 + 3) / 7)
+  return (
+    routine.weekdays.includes(weekday) &&
+    (mondayIndex(date) - mondayIndex(routine.anchor_date)) % routine.every_n_weeks === 0
   )
-    return "skipped"
-  return date === routine.today.date ? "pending" : "missed"
 }
 
 export function useRoutine(id: Api.Id) {
   const ticks = usePendingTicks()
-  return useRead<Api.RoutineDetail>(`/routines/${id}`, true, (routine) => {
+  const select = (routine: Api.RoutineDetail) => {
     if (!ticks.length) return routine
+    const scheduled = scheduledToday(routine)
     const update = (day: Api.DayTick) =>
       withTick(
         ticks,
         id,
         day,
         routine.today.date,
-        clearedTick(routine, day.date)
+        scheduled
       )
     return {
       ...routine,
       today: update(routine.today),
       days: routine.days.map(update),
     }
-  })
+  }
+  return useRead<Api.RoutineDetail>(`/routines/${id}`, true, select, (routine) => ({
+    ...routine,
+    days: fillRoutineDays(routine.days, routine.today.date, 5),
+  }))
 }

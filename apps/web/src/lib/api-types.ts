@@ -11,9 +11,8 @@ export type RoutineStatus = 'draft' | 'paused' | 'building' | 'accomplished' | '
 export type GoalColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'pink';
 
 /** Stored tick values. */
-export type TickValue = 'check' | 'failed' | 'skipped';
-/** Effective value of a day. 'missed' = scheduled, past, not ticked (counts as a failure; drawn as a dashed red outline). */
-export type EffectiveTick = 'check' | 'failed' | 'missed' | 'skipped' | 'pending' | 'future';
+export type TickValue = 'success' | 'fail' | 'skip';
+export type EffectiveTick = TickValue | 'pending' | 'future';
 
 /** ISO weekday: 1 = Mon ... 7 = Sun. */
 export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -163,7 +162,7 @@ export interface Focus {
   routines: FocusRoutineGroup[];
   pinned: FocusTaskGroup[];
   rail: {
-    routines: Array<{ id: Id; name: string; week: DayTick[] }>;   // week = Mon..Sun of the current week (7)
+    routines: Array<{ id: Id; name: string; week: DayTick[] }>;   // current week, sparse on the wire
     coming_up: Array<Step & { task: { id: Id; name: string } }>;
   };
 }
@@ -212,7 +211,7 @@ export interface RoutineDetail extends Routine {
   schedule_text: string;
   streak: number;
   success_rate: number | null;     // 0..1, null when there were no checks or failures
-  done_5w: Progress;               // checks / (checks + failed + missed) over the 35-day window
+  done_5w: Progress;               // successes / (successes + failures) over the 35-day window
   today: DayTick;
-  days: DayTick[];                 // 35 days: Monday 4 weeks ago .. Sunday of this week
+  days: DayTick[];                 // five weeks ending this week, sparse on the wire
 }

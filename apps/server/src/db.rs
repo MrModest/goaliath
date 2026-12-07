@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
-use crate::logic::{Calendar, DayTick, Schedule, local_date, today};
+use crate::logic::{Calendar, DayTick, Schedule, today};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -419,8 +419,6 @@ impl Data {
     pub fn calendar(&self, routine: &Routine) -> Calendar<'_> {
         Calendar {
             schedule: routine.schedule,
-            created: local_date(&routine.item.created_at),
-            building: routine.item.status == "building",
             today: self.today,
             ticks: self.ticks.get(&routine.item.id),
         }

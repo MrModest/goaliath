@@ -3,24 +3,21 @@ import { pop } from "@/lib/motion"
 
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 const dayStyle: Record<EffectiveTick, string> = {
-  check: "border-emerald-700 bg-emerald-700 text-white",
-  failed: "border-transparent bg-red-500/15 text-[var(--meta-red)]",
-  missed: "border-dashed border-[var(--meta-red)] text-[var(--meta-red)]",
-  skipped: "border-dashed border-muted-foreground/50 text-muted-foreground",
+  success: "border-emerald-700 bg-emerald-700 text-white",
+  fail: "border-transparent bg-red-500/15 text-[var(--meta-red)]",
+  skip: "border-dashed border-muted-foreground/50 text-muted-foreground",
   pending: "border-border bg-background text-foreground",
   future: "border-transparent bg-muted text-muted-foreground opacity-55",
 }
 const glyph: Partial<Record<EffectiveTick, string>> = {
-  check: "✓",
-  failed: "✕",
-  missed: "✕",
+  success: "✓",
+  fail: "✕",
 }
 
 export const tickLabels: Record<EffectiveTick, string> = {
-  check: "Done",
-  failed: "Failed",
-  missed: "Missed",
-  skipped: "Skipped or unscheduled",
+  success: "Success",
+  fail: "Fail",
+  skip: "Skip",
   pending: "Pending",
   future: "Future",
 }
@@ -95,12 +92,9 @@ export function WeekGrid({
 }
 
 const legend = [
-  ["check", "Done"],
-  ["failed", "Failed"],
-  ["missed", "Missed"],
-  ["skipped", "Skipped"],
-  ["pending", "Pending"],
-  ["future", "Future"],
+  ["success", "Success"],
+  ["fail", "Fail"],
+  ["skip", "Skip"],
 ] as const
 
 export function WeekGridLegend() {

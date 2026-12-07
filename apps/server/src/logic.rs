@@ -72,25 +72,20 @@ pub struct DayTick {
 
 pub struct Calendar<'a> {
     pub schedule: Schedule,
-    pub created: NaiveDate,
-    pub building: bool,
     pub today: NaiveDate,
     pub ticks: Option<&'a BTreeMap<NaiveDate, DayTick>>,
 }
 
 impl Calendar<'_> {
     pub fn day(&self, date: NaiveDate) -> DayTick {
-        if let Some(tick) = self.ticks.and_then(|ticks| ticks.get(&date)) {
-            return tick.clone();
-        }
         let value = if date > self.today {
             "future"
-        } else if !self.schedule.scheduled(date) || date < self.created || !self.building {
-            "skipped"
-        } else if date < self.today {
-            "missed"
-        } else {
+        } else if let Some(tick) = self.ticks.and_then(|ticks| ticks.get(&date)) {
+            return tick.clone();
+        } else if date == self.today && self.schedule.scheduled(date) {
             "pending"
+        } else {
+            "skip"
         };
         DayTick {
             date,
@@ -101,26 +96,13 @@ impl Calendar<'_> {
     }
 
     pub fn streak(&self) -> usize {
-        let start = match self.day(self.today).value.as_str() {
-            "pending" => self.today.pred_opt(),
-            _ => Some(self.today),
-        };
-        let earliest = self
-            .ticks
-            .and_then(|ticks| ticks.first_key_value())
-            .map_or(self.created, |(&date, _)| self.created.min(date));
-
-        let mut count = 0;
-        let mut current = start;
-        while let Some(date) = current.filter(|date| *date >= earliest) {
-            match self.day(date).value.as_str() {
-                "check" => count += 1,
-                "failed" | "missed" => break,
-                _ => {}
-            }
-            current = date.pred_opt();
-        }
-        count
+        self.ticks.map_or(0, |ticks| {
+            ticks
+                .range(..=self.today)
+                .rev()
+                .take_while(|(_, tick)| tick.value == "success")
+                .count()
+        })
     }
 
     pub fn week(&self) -> Vec<DayTick> {
@@ -133,7 +115,10 @@ impl Calendar<'_> {
 
     fn days(&self, start: NaiveDate, len: u64) -> Vec<DayTick> {
         (0..len)
-            .map(|offset| self.day(start + Days::new(offset)))
+            .map(|offset| start + Days::new(offset))
+            .take_while(|date| *date <= self.today)
+            .map(|date| self.day(date))
+            .filter(|tick| tick.value != "skip")
             .collect()
     }
 }
@@ -146,10 +131,10 @@ pub struct Progress {
 
 pub fn success(days: &[DayTick]) -> (Progress, Option<f64>) {
     let progress = Progress {
-        done: days.iter().filter(|tick| tick.value == "check").count(),
+        done: days.iter().filter(|tick| tick.value == "success").count(),
         total: days
             .iter()
-            .filter(|tick| matches!(tick.value.as_str(), "check" | "failed" | "missed"))
+            .filter(|tick| matches!(tick.value.as_str(), "success" | "fail"))
             .count(),
     };
     let rate = (progress.total != 0).then(|| progress.done as f64 / progress.total as f64);
@@ -171,8 +156,6 @@ mod tests {
                 every_n_weeks: 1,
                 anchor_date: date(7),
             },
-            created: date(2),
-            building: true,
             today: date(7),
             ticks: None,
         }
@@ -188,46 +171,45 @@ mod tests {
     }
 
     #[test]
-    fn effective_tick_precedence() {
-        let ticks = BTreeMap::from([(date(1), tick(1, "failed"))]);
+    fn history_is_sparse_and_independent_of_schedule() {
+        let ticks = BTreeMap::from([
+            (date(1), tick(1, "success")),
+            (date(2), tick(2, "fail")),
+            (date(4), tick(4, "success")),
+            (date(8), tick(8, "fail")),
+        ]);
         let mut routine = calendar();
         routine.ticks = Some(&ticks);
-        assert!(routine.day(date(1)).manual);
-        assert_eq!(routine.day(date(1)).value, "failed");
-        assert_eq!(routine.day(date(2)).value, "missed");
-        assert_eq!(routine.day(date(3)).value, "skipped");
-        assert_eq!(routine.day(date(7)).value, "pending");
+        let listed = |days: Vec<DayTick>| {
+            days.into_iter()
+                .map(|day| (day.date, day.value))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(routine.day(date(3)).value, "skip");
         assert_eq!(routine.day(date(8)).value, "future");
-        routine.building = false;
-        assert_eq!(routine.day(date(7)).value, "skipped");
-        routine.created = date(3);
-        routine.building = true;
-        assert_eq!(routine.day(date(2)).value, "skipped");
-    }
-
-    #[test]
-    fn streak_skips_unscheduled_days_and_stops_at_miss() {
-        let ticks = BTreeMap::from([(date(4), tick(4, "check")), (date(1), tick(1, "check"))]);
-        let mut routine = calendar();
-        routine.ticks = Some(&ticks);
-        assert_eq!(routine.streak(), 1);
-    }
-
-    #[test]
-    fn success_counts_misses_and_failures_in_calendar_window() {
-        let ticks = BTreeMap::from([(date(4), tick(4, "check")), (date(3), tick(3, "failed"))]);
-        let mut routine = calendar();
-        routine.ticks = Some(&ticks);
-        let days = routine.five_weeks();
-        assert_eq!(days.len(), 35);
-        assert_eq!(days[0].date, date(7) - Days::new(28));
-        assert_eq!(days[34].date, date(13));
-        let (progress, rate) = success(&days);
+        assert_eq!(listed(routine.week()), [(date(7), "pending".into())]);
+        let history = [
+            (date(1), "success".into()),
+            (date(2), "fail".into()),
+            (date(4), "success".into()),
+        ];
+        let before = routine.five_weeks();
+        assert_eq!(listed(before[..3].to_vec()), history);
+        assert_eq!(before.len(), 4);
+        let (progress, rate) = success(&before);
         assert_eq!(
             (progress.done, progress.total, rate),
-            (1, 3, Some(1.0 / 3.0))
+            (2, 3, Some(2.0 / 3.0))
         );
         assert_eq!(success(&[]).1, None);
+        assert_eq!(routine.streak(), 1);
+
+        routine.schedule.weekdays = 0;
+        routine.schedule.every_n_weeks = 2;
+        assert_eq!(listed(routine.five_weeks()), history);
+        assert!(routine.week().is_empty());
+        assert_eq!(routine.streak(), 1);
     }
 
     #[test]

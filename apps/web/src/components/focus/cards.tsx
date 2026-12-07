@@ -212,8 +212,8 @@ function FocusRoutineRow({
   const setTick = useSetTick(routine.id)
   const clearTick = useClearTick(routine.id)
   const { date, value, ticked_at } = routine.today
-  const checked = value === "check"
-  const failed = value === "failed"
+  const checked = value === "success"
+  const failed = value === "fail"
 
   function undo() {
     void clearTick.mutateAsync({ date }).catch(onError)
@@ -225,12 +225,12 @@ function FocusRoutineRow({
         type="button"
         className="step-circle"
         data-status={checked ? "done" : undefined}
-        aria-label={`Check ${routine.name}`}
+        aria-label={`Mark success for ${routine.name}`}
         aria-pressed={checked}
         onClick={(event) => {
           if (checked) return undo()
           pop(event.currentTarget)
-          void setTick.mutateAsync({ date, value: "check" }).catch(onError)
+          void setTick.mutateAsync({ date, value: "success" }).catch(onError)
         }}
       >
         {checked && <Check size={13} strokeWidth={3} aria-hidden="true" />}
@@ -257,8 +257,7 @@ function FocusRoutineRow({
               </time>
             </>
           )}
-          {failed && " · failed"}
-          {value === "skipped" && " · skipped"}
+          {failed && " · fail"}
         </span>
       </div>
       {ticked_at ? (
@@ -276,7 +275,7 @@ function FocusRoutineRow({
           className="focus-routine-action"
           aria-label={`Fail ${routine.name}`}
           onClick={() =>
-            void setTick.mutateAsync({ date, value: "failed" }).catch(onError)
+            void setTick.mutateAsync({ date, value: "fail" }).catch(onError)
           }
         >
           <X size={12} aria-hidden="true" /> fail

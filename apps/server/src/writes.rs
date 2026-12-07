@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use axum::http::StatusCode;
 use chrono::{NaiveDate, NaiveTime, SecondsFormat, Utc};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -7,7 +8,7 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::{
     db::{BacklogMember, Error, Kind, ParentRef, Result, Routine, backlog_members, entity, exists},
-    logic::{Calendar, DayTick, local_date, today},
+    logic::{Calendar, DayTick, today},
 };
 
 const ACTIVE_STATUSES: &[&str] = &[
@@ -41,7 +42,7 @@ const STEP_STATUSES: &[&str] = &["todo", "wip", "done", "skip"];
 const COLORS: &[&str] = &[
     "red", "orange", "yellow", "green", "teal", "blue", "violet", "pink",
 ];
-pub const TICK_VALUES: &[&str] = &["check", "failed", "skipped", "clear"];
+pub const TICK_VALUES: &[&str] = &["success", "fail", "skip"];
 
 #[derive(Clone, Copy)]
 enum Input {
@@ -683,6 +684,31 @@ async fn delete_counts(conn: &mut SqliteConnection) -> Result<Vec<(&'static str,
 
 pub async fn delete(pool: &SqlitePool, kind: Kind, id: i64) -> Result<BTreeMap<&'static str, i64>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if matches!(kind, Kind::Goal | Kind::Project) {
+        let name = kind.name();
+        let mut children = Vec::new();
+        for child in [Kind::Project, Kind::Task, Kind::Routine] {
+            let table = child.table();
+            let sql = format!("SELECT count(*) FROM {table} WHERE parent_{name}_id = ?");
+            let count: i64 = sqlx::query_scalar(&sql)
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+            if count > 0 {
+                let noun = if count == 1 { child.name() } else { table };
+                children.push(format!("{count} {noun}"));
+            }
+        }
+        if !children.is_empty() {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                format!(
+                    "{name} {id} has {}; move or delete them first",
+                    children.join(", ")
+                ),
+            ));
+        }
+    }
     if kind == Kind::BacklogList {
         exists(&mut tx, kind, id).await?;
         // Reserve the first positions for the existing general list; NULLs sort after them.
@@ -833,21 +859,21 @@ pub async fn tick(
     day: Option<NaiveDate>,
     value: &str,
 ) -> Result<TickResult> {
-    let today = today();
-    let day = day.unwrap_or(today);
     if !TICK_VALUES.contains(&value) {
         return Err(Error::choice("tick value", value, "", TICK_VALUES));
     }
-    if value != "clear" && day > today {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let today = today();
+    let day = day.unwrap_or(today);
+    if day > today {
         return Err(Error::invalid("Cannot tick a future date"));
     }
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let routine: Routine = sqlx::query_as("SELECT * FROM routines WHERE id = ?")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| Kind::Routine.missing(id))?;
-    if value == "clear" {
+    if value == "skip" {
         sqlx::query("DELETE FROM routine_ticks WHERE routine_id = ? AND date = ?")
             .bind(id)
             .bind(day)
@@ -870,8 +896,6 @@ pub async fn tick(
     .collect();
     let calendar = Calendar {
         schedule: routine.schedule,
-        building: routine.item.status == "building",
-        created: local_date(&routine.item.created_at),
         today,
         ticks: Some(&ticks),
     };
@@ -882,4 +906,62 @@ pub async fn tick(
     };
     tx.commit().await?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    #[tokio::test]
+    async fn delete_guards_goals_and_projects_with_children() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .in_memory(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        for sql in [
+            "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
+            "INSERT INTO projects (id, name, parent_goal_id) VALUES (2, 'Project', 1)",
+            "INSERT INTO tasks (id, name, parent_goal_id) VALUES (3, 'Task A', 1), (4, 'Task B', 1)",
+            "INSERT INTO routines (id, name, parent_project_id) VALUES (5, 'Routine', 2)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+
+        for (kind, id, message) in [
+            (
+                Kind::Goal,
+                1,
+                "goal 1 has 1 project, 2 tasks; move or delete them first",
+            ),
+            (
+                Kind::Project,
+                2,
+                "project 2 has 1 routine; move or delete them first",
+            ),
+        ] {
+            let error = delete(&pool, kind, id).await.unwrap_err();
+            assert_eq!(error.0, StatusCode::CONFLICT);
+            assert_eq!(error.1, message);
+        }
+
+        for (kind, id) in [
+            (Kind::Routine, 5),
+            (Kind::Project, 2),
+            (Kind::Task, 3),
+            (Kind::Task, 4),
+            (Kind::Goal, 1),
+        ] {
+            assert_eq!(
+                delete(&pool, kind, id).await.unwrap(),
+                BTreeMap::from([(kind.table(), 1)])
+            );
+        }
+    }
 }

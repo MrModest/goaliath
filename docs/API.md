@@ -8,7 +8,7 @@ The source of truth for the server (`apps/server`) and the web app (`apps/web`).
 - Paths below use `:id` for readability. In Axum 0.8, write them as `{id}`.
 - **Dates** are `"YYYY-MM-DD"` strings. **Timestamps** are RFC3339 UTC strings with second precision (`"2026-12-07T09:12:00Z"`). The frontend formats timestamps in the browser's local time.
 - **Today** is the server's local date (`chrono::Local::now().date_naive()`, driven by the `TZ` env var). Every page response that needs it includes `today`, and the frontend must use that value, not the browser's clock, for "overdue", "today", "Tue 8" and similar labels.
-- **Create** (`POST`) returns the created entity with `201`. **Update** (`PATCH`) returns the updated entity with `200`. **Delete** returns `204` and cascades to children (see the schema).
+- **Create** (`POST`) returns the created entity with `201`. **Update** (`PATCH`) returns the updated entity with `200`. A successful **Delete** returns `204`.
 - **PATCH semantics**: an absent key leaves the field unchanged, and `null` clears a nullable field. (In Rust, use `Option<Option<T>>` with `#[serde(default, with = "::serde_with::rust::double_option")]` or an equivalent.)
 - **Pinning**: send `pinned: true|false`. The server sets `pinned_at = now` when the value goes from false to true and sets it to `null` when it goes to false. Clients never send `pinned_at`.
 - `updated_at` is bumped by the server on every PATCH of that row.
@@ -35,9 +35,8 @@ export type RoutineStatus = 'draft' | 'paused' | 'building' | 'accomplished' | '
 export type GoalColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'pink';
 
 /** Stored tick values. */
-export type TickValue = 'check' | 'failed' | 'skipped';
-/** Effective value of a day. 'missed' = scheduled, past, not ticked (counts as a failure; drawn as a dashed red outline). */
-export type EffectiveTick = 'check' | 'failed' | 'missed' | 'skipped' | 'pending' | 'future';
+export type TickValue = 'success' | 'fail' | 'skip';
+export type EffectiveTick = TickValue | 'pending' | 'future';
 
 /** ISO weekday: 1 = Mon ... 7 = Sun. */
 export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
@@ -112,7 +111,7 @@ export interface CreateRoutine {
 }
 export type UpdateRoutine = Partial<CreateRoutine>;
 
-export interface SetTick { value: TickValue | 'clear' }
+export interface SetTick { value: TickValue }
 
 export interface CreateComment { body: string }
 export type UpdateComment = CreateComment;
@@ -186,7 +185,7 @@ export interface Focus {
   routines: FocusRoutineGroup[];
   pinned: FocusTaskGroup[];
   rail: {
-    routines: Array<{ id: Id; name: string; week: DayTick[] }>;   // week = Mon..Sun of the current week (7)
+    routines: Array<{ id: Id; name: string; week: DayTick[] }>;   // sparse current week
     coming_up: Array<Step & { task: { id: Id; name: string } }>;
   };
 }
@@ -235,9 +234,9 @@ export interface RoutineDetail extends Routine {
   schedule_text: string;
   streak: number;
   success_rate: number | null;     // 0..1, null when there were no checks or failures
-  done_5w: Progress;               // checks / (checks + failed + missed) over the 35-day window
+  done_5w: Progress;               // successes / (successes + failures) over the 35-day window
   today: DayTick;
-  days: DayTick[];                 // 35 days: Monday 4 weeks ago .. Sunday of this week
+  days: DayTick[];                 // sparse five-week window ending this week
 }
 ```
 
@@ -271,10 +270,10 @@ export interface RoutineDetail extends Routine {
 |---|---|---|---|
 | POST | `/api/goals` | `CreateGoal` | `Goal` |
 | PATCH | `/api/goals/:id` | `UpdateGoal` | `Goal` |
-| DELETE | `/api/goals/:id` | | 204 |
+| DELETE | `/api/goals/:id` | | 204 or 409 (see below) |
 | POST | `/api/projects` | `CreateProject` | `Project` |
 | PATCH | `/api/projects/:id` | `UpdateProject` | `Project` |
-| DELETE | `/api/projects/:id` | | 204 |
+| DELETE | `/api/projects/:id` | | 204 or 409 (see below) |
 | POST | `/api/tasks` | `CreateTask` | `Task` |
 | PATCH | `/api/tasks/:id` | `UpdateTask` | `Task` |
 | DELETE | `/api/tasks/:id` | | 204 |
@@ -285,8 +284,8 @@ export interface RoutineDetail extends Routine {
 | POST | `/api/routines` | `CreateRoutine` | `Routine` |
 | PATCH | `/api/routines/:id` | `UpdateRoutine` | `Routine` |
 | DELETE | `/api/routines/:id` | | 204 |
-| PUT | `/api/routines/:id/ticks/:date` | `SetTick` | `DayTick` (upsert, see below) |
-| DELETE | `/api/routines/:id/ticks/:date` | | `DayTick` (the effective value after clearing) |
+| PUT | `/api/routines/:id/ticks/:date` | `SetTick` | `DayTick` (see below) |
+| DELETE | `/api/routines/:id/ticks/:date` | | `DayTick` (the effective value after deletion) |
 | POST | `/api/:kind/:id/comments` | `CreateComment` | `Comment` |
 | PATCH | `/api/comments/:id` | `UpdateComment` | `Comment` |
 | DELETE | `/api/comments/:id` | | 204 |
@@ -300,9 +299,11 @@ export interface RoutineDetail extends Routine {
 
 Create defaults: goal `draft`/`violet`, project `todo`, task `todo` with no parent, step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
 
+**Item deletes.** A goal or project can be deleted only after its child projects, tasks and routines have been moved or deleted. REST returns `409` with an error such as `{"error":"goal 3 has 2 projects, 3 tasks, 1 routine; move or delete them first"}`. Deleting an empty goal or project also deletes its comments. Deleting a task also deletes its steps, their environment assignments, and its comments. Deleting a routine also deletes its ticks and comments. Deleting a step also deletes its environment assignments.
+
 **Step moves.** PATCH a step with a different `task_id` to append it to the destination task.
 
-**Ticks.** `PUT` stores `(value, manual = date < today, ticked_at = now)`. A date after today returns `400` when setting a tick. Sending `{"value":"clear"}` has the same effect as `DELETE`. Any date up to today may be ticked, including unscheduled days (a make-up workout). Focus "undo" is a `DELETE` of today's tick. The routine page's click cycle (check → failed → skipped → clear) is client-side and maps to `PUT`, `PUT`, `PUT`, `DELETE`.
+**Ticks.** `PUT` accepts `success`, `fail` and `skip` for any past date or today. `success` and `fail` upsert a record with `manual = date < today` and `ticked_at = now`. `skip` and `DELETE` both remove the record and return the resulting day. Future dates return `400`. The calendar cycles success → fail → skip.
 
 **Backlog move.** PATCH a project or task with `backlog_list_id` to append it to a different list. Use `null` for general. To choose a position, use `POST /api/backlog/move`. In one transaction: set the item's `backlog_list_id = list_id`, take the target list's visible items (see the membership rule) in display order without the moved item, insert the item at `index` (clamped), and rewrite `backlog_position = 0..n-1` for all of them. Undo is another move back to the old list and index, which the client remembers.
 
@@ -347,28 +348,21 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 - `scheduled(r, d)` is true when `weekday(d) ∈ r.weekdays` **and** `weeks_between(monday(r.anchor_date), monday(d)).rem_euclid(r.every_n_weeks) == 0`.
 - **schedule_text**: no weekdays gives `"not scheduled"`. All 7 days with n = 1 gives `"every day"`. Otherwise the day list is the short names in Mon..Sun order, joined with `", "` (e.g. `"Mon, Wed, Sat"`). n = 1 gives the day list, n = 2 gives `"every other " + days`, and n > 2 gives `"every {n} weeks on " + days`. `time` is not part of it.
 
-### Effective tick for routine `r` on date `d`
+### Routine history and end-of-day job
 
-Take the first rule that matches:
-1. A stored tick exists: its value (`check`, `failed`, `skipped`), with `manual` and `ticked_at` from the row.
-2. `d > today`: `future`.
-3. Not `scheduled(r, d)`: `skipped`.
-4. `d < local_date(r.created_at)`, or `r.status ≠ building`: `skipped` (no misses before the routine existed, or while it isn't being built).
-5. `d < today`: `missed`.
-6. `d == today`: `pending`.
+Past days have their stored result (`success` or `fail`), or `skip` if there is no record. Schedule changes leave stored history intact. Today is `pending` when scheduled and unticked. An unscheduled, unticked today is `skip`. Future days are `future` in the calendar.
 
-`missed` is the SPEC's "failed, shown as not ticked". It counts as a failure everywhere, and the separate name lets the UI draw it differently from an explicit `failed`.
+At each server-local midnight the job inserts `fail` with `manual = false` for the preceding day for each currently `building` routine that was scheduled for that date, existed on that local date, and has no tick for it. It records the last processed date in `meta`. On startup it processes each unprocessed date through yesterday using the current schedule. On first run it records yesterday without backfilling.
 
 ### Streak
 
-Start at today. If today is `pending`, start at yesterday instead. Walk backwards one day at a time: `check` adds 1, `skipped` (or `future`) continues without adding, and `failed` or `missed` stops. Also stop once the day is before both `local_date(created_at)` and the earliest stored tick.
+Read stored results backwards from today, or from yesterday when today is pending. Each `success` adds one, and the first `fail` ends the streak. Gaps don't break it.
 
 ### 5-week window, success rate, done
 
-- The **window** is the 35 days from the Monday 4 weeks before this week's Monday through this week's Sunday. `RoutineDetail.days` is exactly this window.
-- `done_5w = {done: #check, total: #check + #failed + #missed}` over the window. `future`, `pending` and `skipped` don't count.
-- `success_rate = done / total`, or `null` when `total == 0`.
-- The **week** (`RoutineRow.week`, `rail.routines[].week`) is Mon..Sun of the current week (7 days).
+- `RoutineDetail.days` covers the five Monday-through-Sunday weeks ending this week. `RoutineRow.week` and `rail.routines[].week` cover the current week.
+- REST and MCP day arrays list only stored results and today's `pending` if applicable. Days not listed are skipped within the window through today. Future dates are omitted.
+- `done_5w = {done: #success, total: #success + #fail}` over the five-week window. `success_rate = done / total`, or `null` when `total == 0`.
 
 ### Focus
 
@@ -416,7 +410,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 ## MCP tools
 
-The MCP endpoint is `/mcp` over stateless streamable HTTP, supporting only protocol version `2026-07-28`. Requests require the `MCP-Protocol-Version` and `Mcp-Method` headers and protocol version, client capabilities and client info in `_meta`; `tools/call` also requires the tool name in `Mcp-Name`. There is no initialize handshake or session. Responses use JSON. GET and DELETE are not supported. Tools share validation and mutations with REST. Results are JSON in text content. Tool errors set `isError: true` and carry the validation or not-found message in text content.
+The MCP endpoint is `/mcp` over stateless streamable HTTP, supporting only protocol version `2026-07-28`. Requests require the `MCP-Protocol-Version` and `Mcp-Method` headers and protocol version, client capabilities and client info in `_meta`; `tools/call` also requires the tool name in `Mcp-Name`. There is no initialize handshake or session. Responses use JSON. GET and DELETE are not supported. Tools share validation and mutations with REST. Results are JSON in text content. Tool errors set `isError: true` and carry the error message in text content.
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -449,6 +443,6 @@ The MCP endpoint is `/mcp` over stateless streamable HTTP, supporting only proto
 
 Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups have `task: {id, name, status, deadline}` and `steps: [{id, text, status, due}]`. Routine groups have `parent: {kind, id, name, status, color?}` and `routines: [{id, name, status, today}]`, where `today` is an `EffectiveTick` value.
 
-Tick dates default to today. `tick` is the effective tick for the requested date after the write, and `today` is today's effective tick. Both reflect the same transaction as the returned streak.
+Tick dates default to today. Use `success` or `fail` to store a result and `skip` to delete it. `tick` is the effective tick for the requested date after the write, and `today` is today's effective tick. Both reflect the same transaction as the returned streak.
 
-Deleting a goal or project deletes descendant projects, tasks, steps, routines and their comments, as well as comments on the item itself. Deleting a task deletes its steps and comments. Deleting a routine deletes its ticks and comments. Deleting a step removes its environment assignments. The `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks` and `step_environments` when present.
+`delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks` and `step_environments` when present.
