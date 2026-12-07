@@ -31,3 +31,9 @@ dist-ssr
 
 # typescript
 *.tsbuildinfo
+
+.serena
+target
+dist
+*.db
+*.db-*
