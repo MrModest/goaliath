@@ -46,7 +46,7 @@ export interface Task {
 }
 export interface Step {
   id: Id; task_id: Id; text: string; status: StepStatus; due: DateStr | null;
-  environment_id: Id | null; position: number;
+  environment_ids: Id[]; position: number;
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Routine {
@@ -78,7 +78,8 @@ export interface CreateTask {
 }
 export type UpdateTask = Partial<Omit<CreateTask, 'backlog_list_id'>>;
 
-export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_id?: Id | null; pinned?: boolean }
+/** `environment_ids` on update replaces the whole set. */
+export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_ids?: Id[]; pinned?: boolean }
 export type UpdateStep = Partial<CreateStep>;
 export interface ReorderSteps { step_ids: Id[] }   // every step of the task, in the new order
 
@@ -109,7 +110,6 @@ export interface TaskSummary {
   id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null;
   progress: Progress;              // steps done+skip / all steps
   step_statuses: StepStatus[];     // in step order, for the segment bar
-  environment_ids: Id[];           // distinct, from the task's steps (any status), ascending
   comment_count: number;
   pinned_step_count: number;       // pinned steps with status todo|wip
   updated_at: Timestamp;
@@ -132,6 +132,10 @@ export type TreeNode =
 /** For pickers. */
 export interface ProjectOption { id: Id; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
 export interface TaskOption { id: Id; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
+
+// ---------- GET /api/parents?q=&kinds=goal,project&exclude_project=&limit= ----------
+export interface ParentOption { kind: 'goal' | 'project'; id: Id; name: string; color: GoalColor | null; path: string }
+export interface Parents { items: ParentOption[] }
 
 // ---------- GET /api/sidebar ----------
 export interface Sidebar {
@@ -197,7 +201,7 @@ export interface ProjectDetail extends Project {
   breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[];
 }
 export interface TaskDetail extends Task {
-  breadcrumb: Breadcrumb; progress: Progress; environment_ids: Id[]; pinned_step_count: number; steps: Step[];
+  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; steps: Step[];
 }
 
 // ---------- routines ----------

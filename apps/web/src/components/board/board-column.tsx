@@ -37,13 +37,11 @@ export function BoardColumn({
   selected,
   today,
   changeStatus,
-  busy,
 }: {
   column: Board["columns"][number]
   selected: boolean
   today: DateStr
   changeStatus: (status: TaskStatus, taskId: number) => void
-  busy: boolean
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id })
   const statuses = columnStatuses[column.id]
@@ -72,7 +70,6 @@ export function BoardColumn({
             today={today}
             statuses={statuses}
             changeStatus={changeStatus}
-            busy={busy}
           />
         ) : (
           <div
@@ -100,7 +97,6 @@ export function BoardColumn({
                 today={today}
                 statuses={statuses}
                 changeStatus={changeStatus}
-                busy={busy}
               />
             ))}
           </div>
@@ -119,14 +115,12 @@ function TaskCard({
   statuses,
   today,
   changeStatus,
-  busy,
 }: {
   task: TaskSummary
   crumbs?: Crumbs
   statuses: readonly TaskStatus[]
   today: DateStr
   changeStatus: (status: TaskStatus, taskId: number) => void
-  busy: boolean
 }) {
   const {
     attributes,
@@ -135,7 +129,7 @@ function TaskCard({
     setActivatorNodeRef,
     transform,
     isDragging,
-  } = useDraggable({ id: task.id, disabled: busy, data: { name: task.name } })
+  } = useDraggable({ id: task.id, data: { name: task.name } })
   return (
     <article
       ref={setNodeRef}
@@ -191,7 +185,6 @@ function TaskCard({
               kind="task"
               status={task.status}
               options={statuses}
-              disabled={busy}
               onChange={(status) => changeStatus(status, task.id)}
             />
           </span>
@@ -201,7 +194,6 @@ function TaskCard({
           <StatusSelect
             kind="task"
             status={task.status}
-            disabled={busy}
             onChange={(status) => changeStatus(status, task.id)}
           />
         </span>

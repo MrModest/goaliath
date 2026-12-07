@@ -14,8 +14,8 @@ import {
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable"
-import { CalendarDays, GripVertical, MapPin, Plus, Trash2 } from "lucide-react"
-import { DueChip, EnvChip, PinButton, StepCircle } from "@/components"
+import { GripVertical, Plus, Trash2 } from "lucide-react"
+import { DatePicker, EnvMultiSelect, PinButton, StepCircle } from "@/components"
 import { StepPreview } from "@/components/chips"
 import {
   useCreateStep,
@@ -150,9 +150,8 @@ function StepRow({
   const update = useUpdateStep(step.id)
   const remove = useDeleteStep(step.id)
   const [draft, setDraft] = useState<string | null>(null)
-  const environment = environments.find(({ id }) => id === step.environment_id)
   const complete = step.status === "done" || step.status === "skip"
-  const busy = update.isPending || remove.isPending
+  const busy = remove.isPending
   const sortable = useSortable({ id: step.id, disabled: busy || structureBusy })
   const transform = sortable.transform
     ? `translate3d(${sortable.transform.x}px, ${sortable.transform.y}px, 0)`
@@ -223,48 +222,19 @@ function StepRow({
         />
       )}
       <div className="col-span-2 col-start-3 flex items-center gap-1 lg:col-span-1 lg:col-start-4">
-        <label className="relative grid h-7 min-w-7 place-items-center rounded text-muted-foreground focus-within:ring-2 focus-within:ring-ring">
-          {environment ? (
-            <EnvChip environment={environment} />
-          ) : (
-            <MapPin size={14} aria-hidden="true" />
-          )}
-          <select
-            className="absolute inset-0 w-full cursor-pointer opacity-0"
-            aria-label="Step environment"
-            value={step.environment_id ?? ""}
-            disabled={busy}
-            onChange={(event) =>
-              update.mutate({
-                environment_id: Number(event.currentTarget.value) || null,
-              })
-            }
-          >
-            <option value="">No environment</option>
-            {environments.map(({ id, emoji, name }) => (
-              <option key={id} value={id}>
-                {emoji} {name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="relative grid h-7 min-w-14 place-items-center rounded text-muted-foreground focus-within:ring-2 focus-within:ring-ring">
-          {step.due ? (
-            <DueChip due={step.due} today={today} />
-          ) : (
-            <CalendarDays size={14} aria-hidden="true" />
-          )}
-          <input
-            aria-label="Step due date"
-            type="date"
-            className="absolute inset-0 w-full cursor-pointer opacity-0 focus-visible:right-0 focus-visible:left-auto focus-visible:z-10 focus-visible:w-32 focus-visible:bg-background focus-visible:opacity-100 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:opacity-0"
-            value={step.due ?? ""}
-            disabled={busy}
-            onChange={(event) =>
-              update.mutate({ due: event.currentTarget.value || null })
-            }
-          />
-        </label>
+        <EnvMultiSelect
+          variant="chip"
+          value={step.environment_ids}
+          environments={environments}
+          onChange={(environment_ids) => update.mutate({ environment_ids })}
+        />
+        <DatePicker
+          variant="chip"
+          label="Step due date"
+          value={step.due}
+          today={today}
+          onChange={(due) => update.mutate({ due })}
+        />
         <span
           className={
             step.pinned

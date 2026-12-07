@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
 import { Pin } from "lucide-react"
-import { EnvChip } from "@/components"
+import { DatePicker, ParentPicker } from "@/components"
 import {
   Breadcrumb,
   Comments,
@@ -13,7 +13,6 @@ import {
   StatusSelect,
   Title,
 } from "@/components/detail"
-import { ParentSelect } from "@/components/routine/parent-select"
 import { StepChecklist } from "@/components/task/step-checklist"
 import {
   useDeleteTask,
@@ -38,7 +37,6 @@ function TaskPage() {
     <StatusSelect
       kind="task"
       status={task.status}
-      disabled={update.isPending}
       onChange={(status) => update.mutate({ status })}
     />
   )
@@ -48,7 +46,6 @@ function TaskPage() {
       size="sm"
       variant={task.pinned ? "secondary" : "outline"}
       aria-pressed={task.pinned}
-      disabled={update.isPending}
       onClick={() => update.mutate({ pinned: !task.pinned })}
     >
       <Pin fill={task.pinned ? "currentColor" : "none"} aria-hidden="true" />
@@ -104,54 +101,22 @@ function TaskPage() {
               : "Nothing pinned"}
           </PropRow>
           <PropRow label="Parent">
-            <span className="block max-w-40">
-              <ParentSelect
-                label="Parent"
-                optional
-                value={task.parent}
-                disabled={update.isPending}
-                onChange={(parent) => update.mutate({ parent })}
-              />
-            </span>
+            <ParentPicker
+              allowNone
+              value={task.parent && (task.breadcrumb.at(-1) ?? null)}
+              onChange={(parent) => update.mutate({ parent })}
+              className="w-full"
+            />
           </PropRow>
           <PropRow label="Deadline">
-            <span className="flex items-center gap-1">
-              <input
-                type="date"
-                className="field-control"
-                aria-label="Deadline"
-                value={task.deadline ?? ""}
-                disabled={update.isPending}
-                onChange={(event) =>
-                  update.mutate({ deadline: event.currentTarget.value || null })
-                }
+            {sidebar.data && (
+              <DatePicker
+                label="Deadline"
+                value={task.deadline}
+                today={sidebar.data.today}
+                onChange={(deadline) => update.mutate({ deadline })}
               />
-              {task.deadline && (
-                <button
-                  type="button"
-                  className="text-action"
-                  disabled={update.isPending}
-                  onClick={() => update.mutate({ deadline: null })}
-                >
-                  Clear
-                </button>
-              )}
-            </span>
-          </PropRow>
-          <PropRow label="Task environments">
-            <span className="flex flex-wrap justify-end gap-1">
-              {task.environment_ids.length
-                ? task.environment_ids.map((id) => (
-                    <EnvChip
-                      key={id}
-                      environment={environments.data?.find(
-                        (env) => env.id === id
-                      )}
-                      showName
-                    />
-                  ))
-                : "—"}
-            </span>
+            )}
           </PropRow>
           <PropRow label="Created">
             {new Date(task.created_at).toLocaleDateString()}

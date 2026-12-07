@@ -1,4 +1,6 @@
 import {
+  keepPreviousData,
+  type QueryClient,
   useMutation,
   useMutationState,
   useQuery,
@@ -49,6 +51,170 @@ function useRead<T>(path: string, enabled = true, select?: (data: T) => T) {
   })
 }
 
+// ---------- optimistic cache patching ----------
+
+type EntityKind = "goal" | "project" | "task" | "step" | "routine"
+type Json = Record<string, unknown>
+
+// Which entity an object under this key is. Objects with their own `kind` field override it.
+const keyKinds: Record<string, EntityKind> = {
+  goal: "goal",
+  goals: "goal",
+  project: "project",
+  projects: "project",
+  task: "task",
+  tasks: "task",
+  routines: "routine",
+  steps: "step",
+  coming_up: "step",
+}
+const rootKinds: Record<string, EntityKind> = {
+  goals: "goal",
+  projects: "project",
+  tasks: "task",
+  routines: "routine",
+}
+
+function isComplete(status: unknown) {
+  return status === "done" || status === "skip"
+}
+
+/** Rewrite every cached copy of one entity (detail pages, lists, trees, Focus, Board, sidebar). */
+function patchEntity(
+  value: unknown,
+  kind: EntityKind | undefined,
+  target: { kind: EntityKind; id: Api.Id },
+  update: (entity: Json) => Json
+): unknown {
+  if (Array.isArray(value)) {
+    let changed = false
+    const next = value.map((item) => {
+      const patched = patchEntity(item, kind, target, update)
+      changed ||= patched !== item
+      return patched
+    })
+    return changed ? next : value
+  }
+  if (!value || typeof value !== "object") return value
+  let object = value as Json
+  const own =
+    typeof object.kind === "string" && object.kind in keyKinds
+      ? (object.kind as EntityKind)
+      : kind
+  for (const [key, child] of Object.entries(object)) {
+    if (!child || typeof child !== "object") continue
+    const patched = patchEntity(child, keyKinds[key], target, update)
+    if (patched === child) continue
+    object = { ...object, [key]: patched }
+    // Keep "2/3 steps" counters in step with optimistic step statuses.
+    if (key === "steps" && Array.isArray(child)) {
+      const delta =
+        (patched as Json[]).filter((step) => isComplete(step.status)).length -
+        (child as Json[]).filter((step) => isComplete(step.status)).length
+      const owner = object.progress ? object : (object.task as Json | undefined)
+      const progress = owner?.progress as Api.Progress | undefined
+      if (delta && owner && progress) {
+        const fixed = { ...owner, progress: { ...progress, done: progress.done + delta } }
+        object = owner === object ? fixed : { ...object, task: fixed }
+      }
+    }
+  }
+  return own === target.kind && object.id === target.id ? update(object) : object
+}
+
+function mergeFields(patch: Json): (entity: Json) => Json {
+  return (entity) => {
+    const next = { ...entity }
+    for (const [key, value] of Object.entries(patch))
+      if (key in entity) next[key] = value
+    if (typeof patch.pinned === "boolean" && patch.pinned !== entity.pinned) {
+      if ("pinned_at" in entity)
+        next.pinned_at = patch.pinned ? new Date().toISOString() : null
+      if ("pin_age_days" in entity) next.pin_age_days = patch.pinned ? 0 : null
+    }
+    return next
+  }
+}
+
+const boardColumn: Record<Api.TaskStatus, Api.BoardColumnId> = {
+  todo: "todo",
+  in_progress: "in_progress",
+  paused: "paused_blocked",
+  blocked: "paused_blocked",
+  done: "done_cancelled",
+  cancelled: "done_cancelled",
+}
+
+/** Move a task card to the column of its new status, keeping its project wrapper. */
+function moveOnBoard(board: Api.Board, taskId: Api.Id, status: Api.TaskStatus): Api.Board {
+  let card: Api.TaskSummary | undefined
+  let wrapper: Extract<Api.BoardItem, { kind: "project" }> | undefined
+  let crumbs: Api.Breadcrumb = []
+  const target = boardColumn[status]
+  const columns = board.columns.map((column) => {
+    const items = column.items.flatMap((item): Api.BoardItem[] => {
+      if (item.kind === "task") {
+        if (item.task.id !== taskId) return [item]
+        card = item.task
+        crumbs = item.breadcrumb
+        return []
+      }
+      const task = item.tasks.find(({ id }) => id === taskId)
+      if (!task) return [item]
+      card = task
+      wrapper = item
+      const tasks = item.tasks.filter(({ id }) => id !== taskId)
+      return tasks.length ? [{ ...item, tasks }] : []
+    })
+    return items.length === column.items.length
+      ? column
+      : { ...column, items, task_count: column.task_count - 1 }
+  })
+  if (!card) return board
+  const moved = { ...card, status }
+  return {
+    ...board,
+    columns: columns.map((column) => {
+      if (column.id !== target) return column
+      const host = wrapper
+      const existing =
+        host &&
+        column.items.find(
+          (item) => item.kind === "project" && item.project.id === host.project.id
+        )
+      const items: Api.BoardItem[] = !host
+        ? [...column.items, { kind: "task", task: moved, breadcrumb: crumbs }]
+        : existing
+          ? column.items.map((item) =>
+              item === existing && item.kind === "project"
+                ? { ...item, tasks: [...item.tasks, moved] }
+                : item
+            )
+          : [...column.items, { ...host, tasks: [moved] }]
+      return { ...column, items, task_count: column.task_count + 1 }
+    }),
+  }
+}
+
+type Snapshot = Array<[readonly unknown[], unknown]>
+
+function patchCache(
+  client: QueryClient,
+  target: { kind: EntityKind; id: Api.Id },
+  update: (entity: Json) => Json,
+  extra?: (path: string, data: unknown) => unknown
+) {
+  for (const [key, data] of client.getQueriesData({ queryKey: ["api"] })) {
+    if (data === undefined) continue
+    const path = String(key[1])
+    const root = rootKinds[path.split("/")[1]]
+    const isDetail = /^\/[a-z]+\/\d+$/.test(path)
+    let next = patchEntity(data, isDetail ? root : undefined, target, update)
+    if (extra) next = extra(path, next)
+    if (next !== data) client.setQueryData(key, next)
+  }
+}
+
 function useWrite<TBody, TResult>(
   method: string,
   path: string | ((body: TBody) => string),
@@ -56,7 +222,10 @@ function useWrite<TBody, TResult>(
     mutationKey?: string[]
     scope?: { id: string }
     body?: (input: TBody) => unknown
-    awaitInvalidation?: boolean
+    /** Patch the cache before the request; rolled back on error. */
+    optimistic?: (client: QueryClient, input: TBody) => void
+    /** Write the server's answer into the cache before the background refetch. */
+    applyResult?: (client: QueryClient, result: TResult, input: TBody) => void
   }
 ) {
   const client = useQueryClient()
@@ -68,11 +237,30 @@ function useWrite<TBody, TResult>(
         method,
         body: options?.body ? options.body(input) : input,
       }),
-    onSuccess: () => {
-      const refresh = client.invalidateQueries({ queryKey: ["api"] })
-      if (options?.awaitInvalidation !== false) return refresh
+    onMutate: async (input): Promise<Snapshot | undefined> => {
+      if (!options?.optimistic) return
+      // Patch first, then stop in-flight reads from overwriting the optimistic state.
+      const snapshot = client.getQueriesData({ queryKey: ["api"] })
+      options.optimistic(client, input)
+      await client.cancelQueries({ queryKey: ["api"] }, { revert: false })
+      return snapshot
+    },
+    onError: (_error, _input, snapshot) => {
+      for (const [key, data] of snapshot ?? []) client.setQueryData(key, data)
+    },
+    onSuccess: (result, input) => options?.applyResult?.(client, result, input),
+    onSettled: () => {
+      // Never block on the refetch; skip it while other writes are in flight so stale reads can't flicker back.
+      // ponytail: refetches every active ["api"] query (current page + sidebar); scope per kind if that gets slow.
+      if (client.isMutating() <= 1)
+        void client.invalidateQueries({ queryKey: ["api"] })
     },
   })
+}
+
+function optimisticUpdate<T extends object>(kind: EntityKind, id: Api.Id) {
+  return (client: QueryClient, patch: T) =>
+    patchCache(client, { kind, id }, mergeFields(patch as Json))
 }
 
 export function useSidebar() {
@@ -110,7 +298,9 @@ export function useCreateGoal() {
   return useWrite<Api.CreateGoal, Api.Goal>("POST", "/goals")
 }
 export function useUpdateGoal(id: Api.Id) {
-  return useWrite<Api.UpdateGoal, Api.Goal>("PATCH", `/goals/${id}`)
+  return useWrite<Api.UpdateGoal, Api.Goal>("PATCH", `/goals/${id}`, {
+    optimistic: optimisticUpdate("goal", id),
+  })
 }
 export function useDeleteGoal(id: Api.Id) {
   return useDeleteDetail("goals", id)
@@ -119,7 +309,9 @@ export function useCreateProject() {
   return useWrite<Api.CreateProject, Api.Project>("POST", "/projects")
 }
 export function useUpdateProject(id: Api.Id) {
-  return useWrite<Api.UpdateProject, Api.Project>("PATCH", `/projects/${id}`)
+  return useWrite<Api.UpdateProject, Api.Project>("PATCH", `/projects/${id}`, {
+    optimistic: optimisticUpdate("project", id),
+  })
 }
 export function useDeleteProject(id: Api.Id) {
   return useDeleteDetail("projects", id)
@@ -127,14 +319,30 @@ export function useDeleteProject(id: Api.Id) {
 export function useCreateTask() {
   return useWrite<Api.CreateTask, Api.Task>("POST", "/tasks")
 }
+function optimisticTask(client: QueryClient, id: Api.Id, patch: Api.UpdateTask) {
+  const { status } = patch
+  patchCache(
+    client,
+    { kind: "task", id },
+    mergeFields(patch as Json),
+    status &&
+      ((path, data) =>
+        path.startsWith("/board") ? moveOnBoard(data as Api.Board, id, status) : data)
+  )
+}
 export function useUpdateTask(id: Api.Id) {
-  return useWrite<Api.UpdateTask, Api.Task>("PATCH", `/tasks/${id}`)
+  return useWrite<Api.UpdateTask, Api.Task>("PATCH", `/tasks/${id}`, {
+    optimistic: (client, patch) => optimisticTask(client, id, patch),
+  })
 }
 export function useUpdateTaskStatus() {
   return useWrite<{ id: Api.Id; status: Api.TaskStatus }, Api.Task>(
     "PATCH",
     ({ id }) => `/tasks/${id}`,
-    { mutationKey: ["task-status"], body: ({ status }) => ({ status }) }
+    {
+      body: ({ status }) => ({ status }),
+      optimistic: (client, { id, status }) => optimisticTask(client, id, { status }),
+    }
   )
 }
 export function useDeleteTask(id: Api.Id) {
@@ -148,8 +356,8 @@ export function useReorderSteps(taskId: Api.Id) {
 }
 export function useUpdateStep(id: Api.Id) {
   return useWrite<Api.UpdateStep, Api.Step>("PATCH", `/steps/${id}`, {
-    mutationKey: ["step", String(id)],
     scope: { id: `step:${id}` },
+    optimistic: optimisticUpdate("step", id),
   })
 }
 export function useDeleteStep(id: Api.Id) {
@@ -159,15 +367,28 @@ export function useCreateRoutine() {
   return useWrite<Api.CreateRoutine, Api.Routine>("POST", "/routines")
 }
 export function useUpdateRoutine(id: Api.Id) {
-  return useWrite<Api.UpdateRoutine, Api.Routine>("PATCH", `/routines/${id}`)
+  return useWrite<Api.UpdateRoutine, Api.Routine>("PATCH", `/routines/${id}`, {
+    optimistic: optimisticUpdate("routine", id),
+  })
 }
 export function useDeleteRoutine(id: Api.Id) {
   return useDeleteDetail("routines", id)
 }
 
 function useDeleteDetail(kind: Api.CommentableKind, id: Api.Id) {
-  // Leave the deleted item's route before its active detail queries can retry a 404.
-  return useWrite<void, void>("DELETE", `/${kind}/${id}`, { awaitInvalidation: false })
+  return useWrite<void, void>("DELETE", `/${kind}/${id}`)
+}
+
+// Pending ticks are projected by the read hooks below; this keeps the answer until the refetch lands.
+function applyTick(client: QueryClient, id: Api.Id, day: Api.DayTick) {
+  const swap = (tick: unknown) =>
+    (tick as Api.DayTick | undefined)?.date === day.date ? day : tick
+  patchCache(client, { kind: "routine", id }, (routine) => ({
+    ...routine,
+    ...("today" in routine && { today: swap(routine.today) }),
+    ...(Array.isArray(routine.days) && { days: routine.days.map(swap) }),
+    ...(Array.isArray(routine.week) && { week: routine.week.map(swap) }),
+  }))
 }
 
 export function useSetTick(id: Api.Id) {
@@ -178,6 +399,7 @@ export function useSetTick(id: Api.Id) {
       mutationKey: ["tick", String(id)],
       scope: { id: `tick:${id}` },
       body: ({ value }) => ({ value }),
+      applyResult: (client, day) => applyTick(client, id, day),
     }
   )
 }
@@ -189,6 +411,7 @@ export function useClearTick(id: Api.Id) {
       mutationKey: ["tick", String(id)],
       scope: { id: `tick:${id}` },
       body: () => undefined,
+      applyResult: (client, day) => applyTick(client, id, day),
     }
   )
 }
@@ -235,54 +458,29 @@ export function useUpdateBacklogList(id: Api.Id) {
 export function useDeleteBacklogList(id: Api.Id) {
   return useWrite<void, void>("DELETE", `/backlog/lists/${id}`)
 }
+export function useParents(
+  q: string,
+  options: { excludeProject?: Api.Id; enabled?: boolean } = {}
+) {
+  const path = withSearch("/parents", {
+    q,
+    kinds: "goal,project",
+    exclude_project: options.excludeProject,
+    limit: 20,
+  })
+  return useQuery({
+    queryKey: ["api", path],
+    queryFn: ({ signal }) => apiRequest<Api.Parents>(path, { signal }),
+    enabled: options.enabled,
+    placeholderData: keepPreviousData,
+  })
+}
 export function useMoveBacklogItem() {
   return useWrite<Api.BacklogMove, void>("POST", "/backlog/move")
 }
 
-// Project pending writes over server data so a failed write cannot roll back a concurrent edit.
-function usePendingStepStatuses() {
-  const pending = useMutationState({
-    filters: { mutationKey: ["step"], status: "pending" },
-    select: (mutation) =>
-      [
-        Number(mutation.options.mutationKey?.[1]),
-        (mutation.state.variables as Api.UpdateStep).status,
-      ] as const,
-  })
-  return new Map(pending.filter(([, status]) => status !== undefined))
-}
-
-function withStepStatuses<T extends Api.Step>(
-  steps: T[],
-  statuses: ReturnType<typeof usePendingStepStatuses>
-) {
-  return steps.map((step) => {
-    const status = statuses.get(step.id)
-    return status ? { ...step, status } : step
-  })
-}
-
-function isComplete(status: Api.StepStatus) {
-  return status === "done" || status === "skip"
-}
-
 export function useTask(id: Api.Id, enabled = true) {
-  const statuses = usePendingStepStatuses()
-  return useRead<Api.TaskDetail>(`/tasks/${id}`, enabled, (task) => {
-    if (!statuses.size) return task
-    const steps = withStepStatuses(task.steps, statuses)
-    return {
-      ...task,
-      steps,
-      progress: {
-        done: steps.filter((step) => isComplete(step.status)).length,
-        total: steps.length,
-      },
-      pinned_step_count: steps.filter(
-        (step) => step.pinned && !isComplete(step.status)
-      ).length,
-    }
-  })
+  return useRead<Api.TaskDetail>(`/tasks/${id}`, enabled)
 }
 
 function usePendingTicks() {
@@ -322,36 +520,11 @@ function withTick(
 }
 
 export function useFocus(filters: { env?: Api.Id; show_done?: boolean } = {}) {
-  const statuses = usePendingStepStatuses()
   const ticks = usePendingTicks()
   return useRead<Api.Focus>(withSearch("/focus", filters), true, (focus) => {
-    if (!statuses.size && !ticks.length) return focus
-    const groups = (rows: Api.FocusTaskGroup[]) =>
-      rows.map((row) => {
-        const steps = withStepStatuses(row.steps, statuses)
-        const doneDelta = steps.reduce(
-          (delta, step, index) =>
-            delta +
-            Number(isComplete(step.status)) -
-            Number(isComplete(row.steps[index].status)),
-          0
-        )
-        return {
-          ...row,
-          steps,
-          task: {
-            ...row.task,
-            progress: {
-              ...row.task.progress,
-              done: row.task.progress.done + doneDelta,
-            },
-          },
-        }
-      })
+    if (!ticks.length) return focus
     return {
       ...focus,
-      due: groups(focus.due),
-      pinned: groups(focus.pinned),
       routines: focus.routines.map((group) => ({
         ...group,
         routines: group.routines.map((row) => ({

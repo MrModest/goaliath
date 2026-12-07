@@ -383,16 +383,7 @@
 .focus-tick[data-today="true"] {
   outline: 1px solid var(--foreground);
 }
-.focus-tick[data-manual="true"]::after {
-  position: absolute;
-  inset: -2px -2px auto auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--meta-amber);
-  box-shadow: 0 0 0 1px var(--card);
-  content: "";
-}
+
 
 .focus-upcoming li {
   display: flex;

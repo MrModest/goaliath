@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { Button } from "@workspace/ui/components/button"
+import { TimePicker } from "@/components/pickers"
 import type { RoutineDetail, UpdateRoutine } from "@/lib/api-types"
 import { WeekdayToggles } from "./weekday-toggles"
 
@@ -14,12 +15,12 @@ export function ScheduleEditor({
 }) {
   const [days, setDays] = useState(routine.weekdays)
   const [interval, setInterval] = useState(String(routine.every_n_weeks))
-  const [time, setTime] = useState(routine.time ?? "")
+  const [time, setTime] = useState(routine.time)
   const every = Number(interval)
   const changed =
     days.join() !== routine.weekdays.join() ||
     every !== routine.every_n_weeks ||
-    time !== (routine.time ?? "")
+    time !== routine.time
 
   return (
     <form
@@ -28,7 +29,7 @@ export function ScheduleEditor({
         event.preventDefault()
         if (!changed || saving || !Number.isSafeInteger(every) || every < 1)
           return
-        onSave({ weekdays: days, every_n_weeks: every, time: time || null })
+        onSave({ weekdays: days, every_n_weeks: every, time })
       }}
     >
       <p className="text-muted-foreground">Schedule</p>
@@ -48,17 +49,15 @@ export function ScheduleEditor({
         />{" "}
         weeks
       </label>
-      <label className="flex items-center justify-between gap-2 text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-muted-foreground">
         Time (optional)
-        <input
-          aria-label="Time (optional)"
-          className="field-control max-w-32"
-          type="time"
+        <TimePicker
+          label="Routine time"
           value={time}
           disabled={saving}
-          onChange={(event) => setTime(event.currentTarget.value)}
+          onChange={setTime}
         />
-      </label>
+      </div>
       {changed && (
         <Button type="submit" variant="outline" disabled={saving}>
           Save schedule

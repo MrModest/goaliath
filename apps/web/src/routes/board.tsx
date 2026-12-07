@@ -14,6 +14,8 @@ import {
   columnLabels,
   columnStatuses,
 } from "@/components/board/board-column"
+import { KindIcon } from "@/components"
+import { OptionSelect } from "@/components/pickers"
 import { useBoard, useGoals, useUpdateTaskStatus } from "@/lib/api"
 import type { BoardColumnId } from "@/lib/api-types"
 
@@ -65,25 +67,24 @@ function BoardPage() {
           <h1>Board</h1>
           <p className="text-sm text-muted-foreground">Pinned tasks</p>
         </div>
-        <select
-          aria-label="Filter by goal"
-          className="max-w-48 rounded-md border border-border bg-card px-2 py-1.5 text-sm"
-          value={goal ?? ""}
-          onChange={(event) => {
-            const value = event.target.value
+        <OptionSelect
+          label="Filter by goal"
+          heading="Goal"
+          className="w-52"
+          value={goal === undefined ? "" : String(goal)}
+          onChange={(value) =>
             void navigate({ search: value ? { goal: Number(value) } : {} })
-          }}
-        >
-          <option value="">Any goal</option>
-          {goal !== undefined && !goalOptions.some(({ id }) => id === goal) && (
-            <option value={goal}>Goal {goal}</option>
-          )}
-          {goalOptions.map(({ id, name }) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
+          }
+          options={[
+            { value: "", label: "Any goal" },
+            ...goalOptions.map(({ id, name, color }) => ({
+              value: String(id),
+              label: name,
+              icon: <KindIcon kind="goal" color={color} size={14} />,
+            })),
+          ]}
+          placeholder={goal === undefined ? "Any goal" : `Goal ${goal}`}
+        />
       </header>
       {board.isPending && <p role="status">Loading board…</p>}
       {board.error && <p role="alert">{board.error.message}</p>}
@@ -139,7 +140,7 @@ function BoardPage() {
             }
             onDragEnd={({ active, over }) => {
               const target = columns.find(({ id }) => id === over?.id)
-              if (!target || move.isPending) return
+              if (!target) return
               const taskId = Number(active.id)
               const alreadyInTarget = target.items.some((item) =>
                 item.kind === "task"
@@ -163,7 +164,6 @@ function BoardPage() {
                   changeStatus={(status, taskId) =>
                     move.mutate({ status, id: taskId })
                   }
-                  busy={move.isPending}
                 />
               ))}
             </div>

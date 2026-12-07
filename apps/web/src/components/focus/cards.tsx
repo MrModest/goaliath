@@ -27,23 +27,20 @@ type ErrorHandler = (error: Error) => void
 function FocusStepRow({
   step,
   today,
-  environment,
+  environments,
   showDone,
   showPinAge,
   onError,
 }: {
   step: FocusStep
   today: DateStr
-  environment?: Environment
+  environments: Environment[]
   showDone: boolean
   showPinAge?: boolean
   onError: ErrorHandler
 }) {
   const status = useUpdateStep(step.id)
   const pin = useUpdateStep(step.id)
-  const pinned = pin.isPending
-    ? (pin.variables.pinned ?? step.pinned)
-    : step.pinned
 
   async function change(
     mutation: typeof status,
@@ -91,7 +88,6 @@ function FocusStepRow({
     >
       <StepCircle
         status={step.status}
-        disabled={status.isPending}
         onChange={(value) =>
           void change(
             status,
@@ -105,11 +101,12 @@ function FocusStepRow({
       />
       <span className="focus-step-text">{step.text}</span>
       <div className="focus-step-meta">
-        <EnvChip environment={environment} />
+        {environments.map((environment) => (
+          <EnvChip key={environment.id} environment={environment} />
+        ))}
         <DueChip due={step.due} today={today} />
         <PinButton
-          pinned={pinned}
-          disabled={pin.isPending}
+          pinned={step.pinned}
           pinAgeDays={showPinAge ? (step.pin_age_days ?? 0) : undefined}
           onChange={(value) =>
             void change(
@@ -171,8 +168,8 @@ export function FocusTaskCard({
             key={step.id}
             step={step}
             today={today}
-            environment={environments.find(
-              (environment) => environment.id === step.environment_id
+            environments={environments.filter(({ id }) =>
+              step.environment_ids.includes(id)
             )}
             showPinAge={showPinAge}
             showDone={showDone}

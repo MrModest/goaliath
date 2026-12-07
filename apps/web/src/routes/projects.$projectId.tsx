@@ -1,11 +1,114 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { AddChild, Breadcrumb, Comments, Contents, DetailLayout, KindIcon, MarkdownEditor, PinButton, ProgressBar, PropertiesPanel, PropRow, StatusSelect, Title } from "@/components/detail"
-import { ParentSelect } from "@/components/routine/parent-select"
+import { ParentPicker } from "@/components"
+import {
+  AddChild,
+  Breadcrumb,
+  Comments,
+  Contents,
+  DetailLayout,
+  KindIcon,
+  MarkdownEditor,
+  PinButton,
+  ProgressBar,
+  PropertiesPanel,
+  PropRow,
+  StatusSelect,
+  Title,
+} from "@/components/detail"
 import { useDeleteProject, useProject, useUpdateProject } from "@/lib/api"
-export const Route = createFileRoute("/projects/$projectId")({ component: ProjectPage })
+
+export const Route = createFileRoute("/projects/$projectId")({
+  component: ProjectPage,
+})
+
 function ProjectPage() {
- const id = Number(Route.useParams().projectId), {data: project, error} = useProject(id), update = useUpdateProject(id)
- const remove = useDeleteProject(id)
- if (!project) return <p className="p-8">{error ? String(error) : "Loading…"}</p>
- return <DetailLayout deletion={{ kind: "project", name: project.name, parent: project.parent, mutation: remove }} breadcrumb={<Breadcrumb items={project.breadcrumb}/>} header={<div className="flex flex-wrap items-center gap-3"><KindIcon kind="project" size={24}/><Title name={project.name} onSave={name => update.mutateAsync({name})}/><StatusSelect kind="project" status={project.status} onChange={status => update.mutate({status})}/><span title="Pin to sidebar"><PinButton pinned={project.pinned} onChange={pinned => update.mutate({pinned})}/> Pin to sidebar</span></div>} description={<MarkdownEditor value={project.description} onSave={description => update.mutateAsync({description})}/>} properties={<PropertiesPanel><PropRow label="Status"><StatusSelect kind="project" status={project.status} onChange={status => update.mutate({status})}/></PropRow><PropRow label="Sidebar pin"><PinButton pinned={project.pinned} onChange={pinned => update.mutate({pinned})}/></PropRow><PropRow label="Goal">{project.breadcrumb.find(c => c.kind === "goal")?.name ?? "—"}</PropRow><PropRow label="Parent"><span className="block max-w-40"><ParentSelect label="Parent" value={project.parent} disabled={update.isPending} onChange={parent => { if (parent) update.mutate({parent}) }}/></span></PropRow><PropRow label="Created">{new Date(project.created_at).toLocaleDateString()}</PropRow>{update.error && <p role="alert">{String(update.error)}</p>}</PropertiesPanel>} comments={<Comments kind="projects" id={id}/>}><div className="mb-6 max-w-sm"><ProgressBar progress={project.progress}/><p className="text-sm text-muted-foreground">{project.progress.done} of {project.progress.total} items done · {project.pinned_step_count} steps pinned to Focus</p></div><Contents nodes={project.children}/><AddChild parent={{kind:"project",id}}/></DetailLayout>
+  const id = Number(Route.useParams().projectId)
+  const { data: project, error } = useProject(id)
+  const update = useUpdateProject(id)
+  const remove = useDeleteProject(id)
+  if (!project)
+    return <p className="p-8 text-sm text-muted-foreground">{error ? String(error) : "Loading…"}</p>
+
+  const status = (
+    <StatusSelect
+      kind="project"
+      status={project.status}
+      onChange={(status) => update.mutate({ status })}
+    />
+  )
+  const pin = (
+    <PinButton
+      pinned={project.pinned}
+      onChange={(pinned) => update.mutate({ pinned })}
+    />
+  )
+
+  return (
+    <DetailLayout
+      deletion={{
+        kind: "project",
+        name: project.name,
+        parent: project.parent,
+        mutation: remove,
+      }}
+      breadcrumb={<Breadcrumb items={project.breadcrumb} />}
+      header={
+        <div className="flex flex-wrap items-center gap-2.5">
+          <KindIcon kind="project" size={24} />
+          <Title
+            key={id}
+            name={project.name}
+            onSave={(name) => update.mutateAsync({ name })}
+          />
+          {status}
+          <span title="Pin to sidebar">{pin}</span>
+          {update.error && (
+            <p className="field-error w-full" role="alert">
+              {update.error.message}
+            </p>
+          )}
+        </div>
+      }
+      description={
+        <MarkdownEditor
+          key={id}
+          value={project.description}
+          onSave={(description) => update.mutateAsync({ description })}
+        />
+      }
+      properties={
+        <PropertiesPanel>
+          <PropRow label="Status">{status}</PropRow>
+          <PropRow label="Sidebar pin">{pin}</PropRow>
+          <PropRow label="Goal">
+            {project.breadcrumb.find((crumb) => crumb.kind === "goal")?.name ?? "—"}
+          </PropRow>
+          <PropRow label="Parent">
+            <ParentPicker
+              value={project.breadcrumb.at(-1) ?? null}
+              excludeProject={id}
+              onChange={(parent) => {
+                if (parent) update.mutate({ parent })
+              }}
+              className="w-full"
+            />
+          </PropRow>
+          <PropRow label="Created">
+            {new Date(project.created_at).toLocaleDateString()}
+          </PropRow>
+        </PropertiesPanel>
+      }
+      comments={<Comments key={id} kind="projects" id={id} />}
+    >
+      <div className="mb-6 max-w-sm">
+        <ProgressBar progress={project.progress} />
+        <p className="mt-1 text-xs text-muted-foreground">
+          {project.progress.done} of {project.progress.total} items done ·{" "}
+          {project.pinned_step_count} steps pinned to Focus
+        </p>
+      </div>
+      <Contents nodes={project.children} />
+      <AddChild parent={{ kind: "project", id }} />
+    </DetailLayout>
+  )
 }

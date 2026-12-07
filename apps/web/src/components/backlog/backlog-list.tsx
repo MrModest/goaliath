@@ -10,6 +10,7 @@ import { GripVertical, Pencil } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@workspace/ui/components/button"
 import { Breadcrumb, KindIcon, PinButton, StatusSelect } from "@/components"
+import { OptionSelect } from "@/components/pickers"
 import {
   useCreateTask,
   useDeleteBacklogList,
@@ -241,7 +242,7 @@ function BacklogRow({
           <StatusSelect
             kind="task"
             status={item.status as TaskStatus}
-            disabled={task.isPending || moving}
+            disabled={moving}
             onChange={(status) =>
               task.mutate(
                 { status },
@@ -253,7 +254,7 @@ function BacklogRow({
           <StatusSelect
             kind="project"
             status={item.status}
-            disabled={project.isPending || moving}
+            disabled={moving}
             onChange={(status) =>
               project.mutate(
                 { status },
@@ -267,7 +268,6 @@ function BacklogRow({
         <div className="col-start-3 row-start-1 md:col-auto md:row-auto">
           <PinButton
             pinned={item.pinned}
-            disabled={task.isPending}
             onChange={(pinned) =>
               task.mutate(
                 { pinned },
@@ -278,27 +278,24 @@ function BacklogRow({
         </div>
       )}
       {destinations.length > 0 && (
-        <select
-          aria-label={`Move ${item.name} to a list`}
-          className="col-span-3 w-fit max-w-full rounded-md border border-border bg-card px-2 py-1 text-xs md:hidden"
-          value=""
-          disabled={moving}
-          onChange={(event) => {
-            const target = destinations.find(
-              ({ id }) => listKey(id) === event.target.value
-            )
-            if (target) onMove(target)
-          }}
-        >
-          <option value="" disabled>
-            Move to…
-          </option>
-          {destinations.map(({ id, name }) => (
-            <option key={listKey(id)} value={listKey(id)}>
-              {name}
-            </option>
-          ))}
-        </select>
+        <div className="col-span-3 md:hidden">
+          <OptionSelect
+            label={`Move ${item.name} to a list`}
+            heading="Move to"
+            size="sm"
+            value={null}
+            placeholder="Move to…"
+            disabled={moving}
+            options={destinations.map(({ id, name }) => ({
+              value: listKey(id),
+              label: name,
+            }))}
+            onChange={(value) => {
+              const target = destinations.find(({ id }) => listKey(id) === value)
+              if (target) onMove(target)
+            }}
+          />
+        </div>
       )}
     </li>
   )

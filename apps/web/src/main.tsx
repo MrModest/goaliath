@@ -17,7 +17,10 @@ window.addEventListener("vite:preloadError", () => {
 })
 
 const router = createRouter({ routeTree })
-const queryClient = new QueryClient()
+// Writes are optimistic and refetch in the background, so cached pages can be reused for a while.
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { staleTime: 10_000, refetchOnWindowFocus: true } },
+})
 
 declare module "@tanstack/react-router" {
   interface Register { router: typeof router }

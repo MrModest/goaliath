@@ -12,7 +12,8 @@ import {
   Title,
 } from "@/components/detail"
 import { useDeleteGoal, useGoal, useUpdateGoal } from "@/lib/api"
-import { goalColors } from "@/components/kind-icon"
+import { colorOptions } from "@/components/kind-icon"
+import { OptionSelect } from "@/components/pickers"
 import type { GoalColor } from "@/lib/api-types"
 
 export const Route = createFileRoute("/goals/$goalId")({ component: GoalPage })
@@ -25,11 +26,12 @@ function GoalPage() {
   return (
     <DetailLayout
       deletion={{ kind: "goal", name: goal.name, mutation: remove }}
-      breadcrumb={<Link to="/goals">Goals ›</Link>}
+      breadcrumb={<nav className="breadcrumb" aria-label="Breadcrumb"><Link to="/goals">Goals</Link></nav>}
       header={
         <div className="flex flex-wrap items-center gap-3">
           <KindIcon kind="goal" color={goal.color} size={24} />
           <Title
+            key={id}
             name={goal.name}
             onSave={(name) => update.mutateAsync({ name })}
           />
@@ -42,23 +44,14 @@ function GoalPage() {
             pinned={goal.pinned}
             onChange={(pinned) => update.mutate({ pinned })}
           />
-          <label className="flex items-center gap-2 text-sm">
-            Color
-            <select
-              className="field-control capitalize"
-              value={goal.color}
-              disabled={update.isPending}
-              onChange={(event) =>
-                update.mutate({ color: event.currentTarget.value as GoalColor })
-              }
-            >
-              {goalColors.map((color) => (
-                <option key={color} value={color}>
-                  {color}
-                </option>
-              ))}
-            </select>
-          </label>
+          <OptionSelect
+            label="Goal color"
+            heading="Color"
+            size="sm"
+            value={goal.color}
+            options={colorOptions}
+            onChange={(color) => update.mutate({ color: color as GoalColor })}
+          />
           {update.error && (
             <p className="field-error" role="alert">
               {update.error.message}
@@ -77,7 +70,7 @@ function GoalPage() {
     >
       <div className="mb-6 max-w-sm">
         <ProgressBar progress={goal.progress} />
-        <p className="text-sm text-muted-foreground">
+        <p className="mt-1 text-xs text-muted-foreground">
           {goal.progress.done} of {goal.progress.total} items done
         </p>
       </div>

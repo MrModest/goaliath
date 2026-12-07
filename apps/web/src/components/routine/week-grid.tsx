@@ -24,12 +24,6 @@ export const tickLabels: Record<EffectiveTick, string> = {
   future: "Future",
 }
 
-const manualDot = (
-  <span
-    aria-hidden="true"
-    className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-amber-500 ring-2 ring-background"
-  />
-)
 const dateLabel = new Intl.DateTimeFormat(undefined, {
   weekday: "long",
   month: "long",
@@ -42,19 +36,16 @@ export function WeekGrid({
   days,
   today,
   onDayClick,
-  busy = false,
 }: {
   days: DayTick[]
   today: DateStr
   onDayClick?: (day: DayTick) => void
-  busy?: boolean
 }) {
   return (
     <div
       className={`grid grid-cols-7 ${onDayClick ? "w-full max-w-96 gap-1.5" : "w-fit gap-1"}`}
       role="group"
       aria-label={onDayClick ? "Last five weeks" : "This week"}
-      aria-busy={busy}
     >
       {onDayClick &&
         weekdays.map((day) => (
@@ -63,7 +54,7 @@ export function WeekGrid({
           </span>
         ))}
       {days.map((day) => {
-        const label = `${dateLabel.format(new Date(day.date))} · ${tickLabels[day.value]}${day.manual ? " · Changed by hand" : ""}`
+        const label = `${dateLabel.format(new Date(day.date))} · ${tickLabels[day.value]}`
         const style = `relative grid place-items-center border leading-none ${dayStyle[day.value]} ${day.date === today ? "ring-1 ring-foreground ring-offset-1 ring-offset-background" : ""}`
         return onDayClick ? (
           <button
@@ -74,10 +65,7 @@ export function WeekGrid({
             title={label}
             className={`${style} aspect-square min-h-8 rounded-md text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring enabled:cursor-pointer enabled:hover:brightness-125`}
             disabled={day.value === "future"}
-            aria-disabled={busy || undefined}
-            onClick={() => {
-              if (!busy) onDayClick(day)
-            }}
+            onClick={() => onDayClick(day)}
           >
             <span className="absolute top-0.5 left-1 text-[10px]">
               {Number(day.date.slice(-2))}
@@ -85,7 +73,6 @@ export function WeekGrid({
             <span className="pt-1 font-semibold" aria-hidden="true">
               {glyph[day.value]}
             </span>
-            {day.manual && manualDot}
           </button>
         ) : (
           <span
@@ -96,7 +83,6 @@ export function WeekGrid({
             className={`${style} size-4 rounded-sm text-[10px] md:size-[17px]`}
           >
             <span aria-hidden="true">{glyph[day.value]}</span>
-            {day.manual && manualDot}
           </span>
         )
       })}
@@ -127,9 +113,6 @@ export function WeekGridLegend() {
           {name}
         </li>
       ))}
-      <li className="flex items-center gap-1.5">
-        <span className="relative size-4">{manualDot}</span>Changed by hand
-      </li>
     </ul>
   )
 }

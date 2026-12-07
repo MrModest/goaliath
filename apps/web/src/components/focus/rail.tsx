@@ -50,15 +50,14 @@ export function FocusRail({
                     {name}
                   </Link>
                   <ul className="focus-week-grid">
-                    {week.map(({ date, value, manual }, index) => {
-                      const label = `${weekdays[index]}${date === today ? " (today)" : ""}: ${tickLabels[value]}${manual ? " (manual)" : ""}`
+                    {week.map(({ date, value }, index) => {
+                      const label = `${weekdays[index]}${date === today ? " (today)" : ""}: ${tickLabels[value]}`
                       return (
                         <li
                           key={date}
                           className="focus-tick"
                           data-value={value}
                           data-today={date === today}
-                          data-manual={manual}
                           title={label}
                         >
                           <span className="sr-only">{label}</span>

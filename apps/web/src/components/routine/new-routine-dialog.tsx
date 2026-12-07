@@ -1,14 +1,14 @@
 import { useRef, useState } from "react"
 import { Button } from "@workspace/ui/components/button"
+import { PortalContainer } from "@workspace/ui/components/popover"
+import { ParentPicker, type ParentChoice } from "@/components/parent-picker"
 import { useCreateRoutine } from "@/lib/api"
-import type { ParentRef } from "@/lib/api-types"
-import { ParentSelect } from "./parent-select"
 import { allWeekdays, WeekdayToggles } from "./weekday-toggles"
 
 export function NewRoutineDialog() {
   const dialog = useRef<HTMLDialogElement>(null)
   const [name, setName] = useState("")
-  const [parent, setParent] = useState<ParentRef | null>(null)
+  const [parent, setParent] = useState<ParentChoice | null>(null)
   const [weekdays, setWeekdays] = useState(allWeekdays)
   const [every, setEvery] = useState("1")
   const create = useCreateRoutine()
@@ -35,6 +35,7 @@ export function NewRoutineDialog() {
         }}
         onClose={reset}
       >
+        <PortalContainer.Provider value={dialog}>
         <form
           className="space-y-4 text-sm"
           onSubmit={(event) => {
@@ -49,7 +50,12 @@ export function NewRoutineDialog() {
             )
               return
             create.mutate(
-              { name: name.trim(), parent, weekdays, every_n_weeks: interval },
+              {
+                name: name.trim(),
+                parent: { kind: parent.kind, id: parent.id },
+                weekdays,
+                every_n_weeks: interval,
+              },
               {
                 onSuccess: () => dialog.current?.close(),
               }
@@ -71,9 +77,10 @@ export function NewRoutineDialog() {
           </label>
           <div className="space-y-1">
             <span>Belongs to</span>
-            <ParentSelect
+            <ParentPicker
+              label="Belongs to"
               value={parent}
-              onChange={setParent}
+              onChange={(_, choice) => setParent(choice)}
               disabled={create.isPending}
             />
           </div>
@@ -121,6 +128,7 @@ export function NewRoutineDialog() {
             </Button>
           </div>
         </form>
+        </PortalContainer.Provider>
       </dialog>
     </>
   )

@@ -83,18 +83,19 @@ export function StepPreview({
   today,
   environments,
 }: {
-  step: { due: DateStr | null; environment_id: number | null }
+  step: { due: DateStr | null; environment_ids: number[] }
   today: DateStr
   environments: readonly Environment[]
 }) {
-  if (!step.due && step.environment_id === null) return null
+  if (!step.due && !step.environment_ids.length) return null
   return (
     <div className="step-preview">
       <DueChip due={step.due} today={today} />
-      <EnvChip
-        environment={environments.find(({ id }) => id === step.environment_id)}
-        showName
-      />
+      {environments
+        .filter(({ id }) => step.environment_ids.includes(id))
+        .map((environment) => (
+          <EnvChip key={environment.id} environment={environment} showName />
+        ))}
     </div>
   )
 }

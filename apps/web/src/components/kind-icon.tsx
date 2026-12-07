@@ -43,3 +43,9 @@ export function KindIcon({
     />
   )
 }
+
+export const colorOptions = goalColors.map((color) => ({
+  value: color,
+  label: color[0].toUpperCase() + color.slice(1),
+  icon: <span className="color-dot" data-color={color} aria-hidden="true" />,
+}))

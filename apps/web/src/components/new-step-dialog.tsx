@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react"
 import { useDebouncedValue } from "@tanstack/react-pacer"
 import { X } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
+import { PortalContainer } from "@workspace/ui/components/popover"
 import { useCreateStep, useSidebar, useTask, useTaskSearch } from "@/lib/api"
 import { parseStep } from "@/lib/parse-step"
-import type { TaskOption } from "@/lib/api-types"
-import { StepPreview } from "./chips"
+import type { DateStr, Id, TaskOption } from "@/lib/api-types"
 import { KindIcon } from "./kind-icon"
+import { DatePicker, EnvMultiSelect } from "./pickers"
 
 const lastTaskKey = "goaliath:last-step-task"
 const pinKey = "goaliath:pin-new-step"
@@ -38,6 +40,9 @@ function NewStepForm({
   })
   const [selection, setSelection] = useState<TaskOption | null>(null)
   const [text, setText] = useState("")
+  // Picker choices override what the text parser found, once touched.
+  const [envOverride, setEnvOverride] = useState<Id[] | null>(null)
+  const [dueOverride, setDueOverride] = useState<{ due: DateStr | null } | null>(null)
   const [search, setSearch] = useState("")
   const [query] = useDebouncedValue(search.trim(), { wait: 220 })
   const results = useTaskSearch(query)
@@ -53,7 +58,12 @@ function NewStepForm({
   const create = useCreateStep(task?.id ?? 0)
   const today = sidebar.data?.today
   const environments = sidebar.data?.environments ?? []
-  const step = today ? parseStep(text, environments, today) : null
+  const parsed = today ? parseStep(text, environments, today) : null
+  const step = parsed && {
+    ...parsed,
+    environment_ids: envOverride ?? parsed.environment_ids,
+    due: dueOverride ? dueOverride.due : parsed.due,
+  }
 
   return (
     <form
@@ -102,7 +112,20 @@ function NewStepForm({
         onChange={(event) => setText(event.target.value)}
       />
       {step && today && (
-        <StepPreview step={step} today={today} environments={environments} />
+        <div className="flex flex-wrap items-center gap-2">
+          <DatePicker
+            label="Due date"
+            placeholder="No due date"
+            value={step.due}
+            today={today}
+            onChange={(due) => setDueOverride({ due })}
+          />
+          <EnvMultiSelect
+            value={step.environment_ids}
+            environments={environments}
+            onChange={setEnvOverride}
+          />
+        </div>
       )}
       <label htmlFor="step-task-search">
         Task{task ? <span className="muted"> · {task.name}</span> : ""}
@@ -157,13 +180,11 @@ function NewStepForm({
           {(create.error ?? results.error ?? sidebar.error)?.message}
         </p>
       )}
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
+      <label className="flex items-center gap-2 font-normal!">
+        <Checkbox
           checked={pinned}
           disabled={create.isPending}
-          onChange={(event) => {
-            const checked = event.currentTarget.checked
+          onCheckedChange={(checked) => {
             setPinned(checked)
             try {
               localStorage.setItem(pinKey, String(checked))
@@ -224,9 +245,11 @@ export function NewStepDialog({
           onOpenChange(false)
       }}
     >
-      {open && (
-        <NewStepForm close={() => onOpenChange(false)} taskId={taskId} />
-      )}
+      <PortalContainer.Provider value={dialog}>
+        {open && (
+          <NewStepForm close={() => onOpenChange(false)} taskId={taskId} />
+        )}
+      </PortalContainer.Provider>
     </dialog>
   )
 }

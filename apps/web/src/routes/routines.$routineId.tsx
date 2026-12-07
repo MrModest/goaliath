@@ -13,7 +13,7 @@ import {
   StatusSelect,
   Title,
 } from "@/components/detail"
-import { ParentSelect } from "@/components/routine/parent-select"
+import { ParentPicker } from "@/components"
 import { ScheduleEditor } from "@/components/routine/schedule-editor"
 import {
   tickLabels,
@@ -63,7 +63,6 @@ function RoutinePage() {
     return <p className="p-5">{error?.message ?? "Loading routine…"}</p>
 
   const { today } = routine
-  const busy = tick.isPending || clear.isPending
   const tickTime = today.ticked_at
     ? timeFormat.format(new Date(today.ticked_at))
     : null
@@ -71,13 +70,11 @@ function RoutinePage() {
     <StatusSelect
       kind="routine"
       status={routine.status}
-      disabled={update.isPending}
       onChange={(status) => update.mutate({ status })}
     />
   )
 
   function changeTick(date: string, value?: TickValue) {
-    if (busy) return
     if (value) {
       clear.reset()
       tick.mutate({ date, value })
@@ -145,20 +142,18 @@ function RoutinePage() {
             onSave={(patch) => update.mutate(patch)}
           />
           <PropRow label="Belongs to">
-            <span className="block max-w-40">
-              <ParentSelect
-                value={routine.parent}
-                disabled={update.isPending}
-                onChange={(parent) => {
-                  if (parent) update.mutate({ parent })
-                }}
-              />
-            </span>
+            <ParentPicker
+              label="Belongs to"
+              value={routine.breadcrumb.at(-1) ?? null}
+              onChange={(parent) => {
+                if (parent) update.mutate({ parent })
+              }}
+              className="w-full"
+            />
           </PropRow>
           <PropRow label="Focus pin">
             <PinButton
               pinned={routine.pinned}
-              disabled={update.isPending}
               onChange={(pinned) => update.mutate({ pinned })}
             />
           </PropRow>
@@ -186,7 +181,6 @@ function RoutinePage() {
             variant="outline"
             size="sm"
             className="ml-auto"
-            disabled={busy}
             onClick={() => changeTick(today.date)}
           >
             Undo
@@ -197,7 +191,6 @@ function RoutinePage() {
           <Button
             type="button"
             className="mb-4"
-            disabled={busy}
             onClick={() => changeTick(today.date, "check")}
           >
             <Check aria-hidden="true" /> Mark done
@@ -247,7 +240,6 @@ function RoutinePage() {
           days={routine.days}
           today={today.date}
           onDayClick={cycle}
-          busy={busy}
         />
         <WeekGridLegend />
       </section>

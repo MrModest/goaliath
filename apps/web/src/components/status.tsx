@@ -1,4 +1,10 @@
 import { ChevronDown } from "lucide-react"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+} from "@workspace/ui/components/select"
 import type {
   GoalStatus,
   ProjectStatus,
@@ -78,23 +84,31 @@ export function StatusSelect<K extends keyof ByKind>({
   options?: readonly NoInfer<ByKind[K]>[]
 }) {
   return (
-    <span className="status-select">
-      <span className="status-badge" data-status={status} aria-hidden="true">
-        {statusLabels[status]}
-        <ChevronDown size={11} />
-      </span>
-      <select
-        aria-label={`${kind} status`}
-        value={status}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.value as ByKind[K])}
+    <Select
+      value={status}
+      disabled={disabled}
+      onValueChange={(value) => {
+        if (value && value !== status) onChange(value as ByKind[K])
+      }}
+    >
+      <SelectTrigger
+        variant="bare"
+        chevron={false}
+        aria-label={`${kind} status: ${statusLabels[status]}`}
+        className="status-select"
       >
+        <span className="status-badge" data-status={status}>
+          {statusLabels[status]}
+          <ChevronDown size={12} strokeWidth={2.5} aria-hidden="true" />
+        </span>
+      </SelectTrigger>
+      <SelectContent>
         {(options ?? statuses[kind]).map((option) => (
-          <option key={option} value={option}>
-            {statusLabels[option]}
-          </option>
+          <SelectItem key={option} value={option}>
+            <StatusBadge status={option} />
+          </SelectItem>
         ))}
-      </select>
-    </span>
+      </SelectContent>
+    </Select>
   )
 }
