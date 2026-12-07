@@ -24,6 +24,7 @@ import type {
   DateStr,
   Environment,
   FocusStep,
+  TickValue,
   FocusTaskGroup,
   UpdateStep,
 } from "@/lib/api-types"
@@ -208,19 +209,58 @@ const tickTimeFormat = new Intl.DateTimeFormat(undefined, {
 
 function FocusRoutineRow({
   routine,
+  showDone,
   onError,
 }: {
   routine: RoutineSummaryView
+  showDone: boolean
   onError: ErrorHandler
 }) {
   const setTick = useSetTick(routine.id)
   const clearTick = useClearTick(routine.id)
-  const { date, value, ticked_at } = routine.today
+  const { date, ticked_at } = routine.today
+  // A routine about to leave Focus shows its new state briefly, then collapses out.
+  const [preview, setPreview] = useState<TickValue>()
+  const value = preview ?? routine.today.value
   const checked = value === "success"
   const failed = value === "fail"
+  const id = `focus-tick-${routine.id}`
 
   function undo() {
     void clearTick.mutateAsync({ date }).catch(onError)
+  }
+
+  async function tick(next: "success" | "fail") {
+    toast.dismiss(id)
+    try {
+      if (!showDone && !reducedMotion()) {
+        setPreview(next)
+        await new Promise((resolve) => setTimeout(resolve, 150))
+      }
+      await setTick.mutateAsync({ date, value: next })
+      if (!showDone)
+        toast(next === "success" ? "Done" : "Failed", {
+          id,
+          action: {
+            label: "Undo",
+            onClick: async (event) => {
+              event.preventDefault()
+              try {
+                await clearTick.mutateAsync({ date })
+                toast.dismiss(id)
+              } catch (error) {
+                toast.error(
+                  error instanceof Error ? error.message : "Could not undo tick"
+                )
+              }
+            },
+          },
+        })
+    } catch (error) {
+      onError(error instanceof Error ? error : new Error("Could not tick"))
+    } finally {
+      setPreview(undefined)
+    }
   }
 
   return (
@@ -232,9 +272,9 @@ function FocusRoutineRow({
         aria-label={`Mark success for ${routine.name}`}
         aria-pressed={checked}
         onClick={(event) => {
-          if (checked) return undo()
+          if (checked && !preview) return undo()
           pop(event.currentTarget)
-          void setTick.mutateAsync({ date, value: "success" }).catch(onError)
+          void tick("success")
         }}
       >
         {checked && <Check size={13} strokeWidth={3} aria-hidden="true" />}
@@ -278,9 +318,7 @@ function FocusRoutineRow({
           type="button"
           className="focus-routine-action"
           aria-label={`Fail ${routine.name}`}
-          onClick={() =>
-            void setTick.mutateAsync({ date, value: "fail" }).catch(onError)
-          }
+          onClick={() => void tick("fail")}
         >
           <X size={12} aria-hidden="true" /> fail
         </button>
@@ -289,14 +327,22 @@ function FocusRoutineRow({
   )
 }
 
+export const routineOpen = (routine: RoutineSummaryView) =>
+  routine.today.value !== "success" && routine.today.value !== "fail"
+
 export function FocusRoutineCard({
   group,
+  showDone,
   onError,
 }: {
   group: FocusView["routines"][number]
+  showDone: boolean
   onError: ErrorHandler
 }) {
   const { parent } = group
+  const [list] = useListMotion()
+  const routines = group.routines.filter((r) => showDone || routineOpen(r))
+  if (!routines.length) return null
   return (
     <article className="focus-card">
       <header className="focus-card-header">
@@ -320,11 +366,12 @@ export function FocusRoutineCard({
         </div>
         <Breadcrumb items={group.breadcrumb} />
       </header>
-      <ul>
-        {group.routines.map((routine) => (
+      <ul ref={list}>
+        {routines.map((routine) => (
           <FocusRoutineRow
             key={routine.id}
             routine={routine}
+            showDone={showDone}
             onError={onError}
           />
         ))}

@@ -5,7 +5,7 @@ import { KindIcon } from "@/components"
 import { useFocus, useSidebar } from "@/lib/api"
 import { useListMotion } from "@/lib/motion"
 import { EnvironmentIcon } from "@/components/environment-icon"
-import { FocusRoutineCard, FocusTaskCard } from "@/components/focus/cards"
+import { FocusRoutineCard, FocusTaskCard, routineOpen } from "@/components/focus/cards"
 import { FocusRail } from "@/components/focus/rail"
 import "@/components/focus/focus.css"
 
@@ -97,6 +97,10 @@ function FocusPage() {
   const overdue = data
     ? due.filter((step) => step.due && step.due < data.today).length
     : 0
+  const routines =
+    data?.routines
+      .flatMap((group) => group.routines)
+      .filter(routineOpen).length ?? 0
   const pinned =
     data?.pinned.flatMap((group) => group.steps).filter(open).length ?? 0
 
@@ -116,7 +120,7 @@ function FocusPage() {
               </time>
               <span data-overdue={overdue > 0}>{overdue} overdue</span>
               <span>{due.length - overdue} due today</span>
-              <span>{data.counts.routines} routines</span>
+              <span>{routines} routines</span>
               <span>{pinned} pinned</span>
             </p>
           )}
@@ -146,7 +150,7 @@ function FocusPage() {
             ))}
           </nav>
           <div className="focus-visibility">
-            Done steps {showDone ? "visible" : "hidden"} ·{" "}
+            Done {showDone ? "visible" : "hidden"} ·{" "}
             <button
               type="button"
               className="text-action"
@@ -214,18 +218,22 @@ function FocusPage() {
             <section key="routines" aria-labelledby="focus-routines">
               <h2 id="focus-routines" className="focus-section-heading">
                 <KindIcon kind="routine" size={14} /> Routines today
-                <span>{data.counts.routines}</span>
+                <span>{routines}</span>
               </h2>
               <div className="focus-cards" ref={routineList}>
                 {data.routines.map((group) => (
                   <FocusRoutineCard
                     key={`${group.parent.kind}:${group.parent.id}`}
                     group={group}
+                    showDone={showDone}
                     onError={reportError}
                   />
                 ))}
                 {!data.routines.length && (
                   <p className="focus-empty">No routines scheduled.</p>
+                )}
+                {!!data.routines.length && !routines && !showDone && (
+                  <p className="focus-empty">All routines done for today ✓</p>
                 )}
               </div>
             </section>
