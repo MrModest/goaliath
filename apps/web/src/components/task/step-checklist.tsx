@@ -1,4 +1,5 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { useLocation } from "@tanstack/react-router"
 import {
   closestCenter,
   DndContext,
@@ -188,6 +189,11 @@ function StepRow({
   dropEdge?: Edge | false
 }) {
   const update = useUpdateStep(step.id)
+  const hash = useLocation({ select: (location) => location.hash })
+  const row = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (hash === `step-${step.id}`) row.current?.scrollIntoView({ block: "nearest" })
+  }, [hash, step.id])
   const remove = useDeleteStep(step.id)
   const [draft, setDraft] = useState<string | null>(null)
   const complete = step.status === "done" || step.status === "skip"
@@ -202,8 +208,9 @@ function StepRow({
 
   return (
     <li
-      ref={sortable.setNodeRef}
-      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1.5 transition-colors duration-100 hover:bg-muted/30 ${sortable.isDragging ? "drag-source" : ""}`}
+      id={`step-${step.id}`}
+      ref={(element) => { row.current = element; sortable.setNodeRef(element) }}
+      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1.5 transition-colors duration-100 hover:bg-muted/30 ${sortable.isDragging ? "drag-source" : ""} ${hash === `step-${step.id}` ? "step-highlight" : ""}`}
     >
       <DropLine edge={dropEdge} />
       <button

@@ -28,6 +28,7 @@ type ErrorHandler = (error: Error) => void
 
 function FocusStepRow({
   step,
+  taskId,
   today,
   environments,
   showDone,
@@ -35,6 +36,7 @@ function FocusStepRow({
   onError,
 }: {
   step: FocusStep
+  taskId: number
   today: DateStr
   environments: Environment[]
   showDone: boolean
@@ -110,7 +112,7 @@ function FocusStepRow({
           )
         }
       />
-      <span className="focus-step-text">{step.text}</span>
+      <Link className="focus-step-text" to="/tasks/$taskId" params={{ taskId: String(taskId) }} hash={`step-${step.id}`}>{step.text}</Link>
       <div className="focus-step-meta">
         {environments.map((environment) => (
           <EnvChip key={environment.id} environment={environment} />
@@ -179,6 +181,7 @@ export function FocusTaskCard({
           <FocusStepRow
             key={step.id}
             step={step}
+            taskId={task.id}
             today={today}
             environments={environments.filter(({ id }) =>
               step.environment_ids.includes(id)

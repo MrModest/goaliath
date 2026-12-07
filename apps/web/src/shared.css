@@ -193,16 +193,6 @@
 .step-circle:disabled {
   opacity: 0.6;
 }
-.step-options {
-  height: 22px;
-  padding: 0 2px;
-  color: var(--muted-foreground);
-}
-.step-options:hover,
-.step-options[data-popup-open] {
-  background: var(--control-hover);
-  color: var(--foreground);
-}
 .pin-button {
   display: inline-flex;
   align-items: center;
@@ -679,4 +669,15 @@ dialog {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@keyframes step-highlight {
+  from { background-color: color-mix(in srgb, var(--meta-amber) 25%, transparent); }
+  to { background-color: transparent; }
+}
+li.step-highlight {
+  animation: step-highlight 2s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  li.step-highlight { animation: none; background-color: color-mix(in srgb, var(--meta-amber) 25%, transparent); }
 }
