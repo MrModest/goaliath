@@ -60,6 +60,7 @@
 
 .focus-filters {
   max-width: 100%;
+  align-items: stretch;
   gap: 4px;
   overflow-x: auto;
   padding: 3px 2px 0;
@@ -67,6 +68,8 @@
 }
 
 .focus-filters a {
+  display: flex;
+  align-items: center;
   flex: none;
   padding: 5px 10px;
   border-bottom: 2px solid transparent;
