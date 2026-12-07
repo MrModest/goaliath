@@ -28,7 +28,7 @@ export const columnStatuses = {
 } as const satisfies Record<BoardColumnId, readonly TaskStatus[]>
 
 export const columnLabels: Record<BoardColumnId, string> = {
-  todo: "To do",
+  todo: "To Do",
   in_progress: "WIP",
   paused_blocked: "Waiting",
   done_cancelled: "Resolved",

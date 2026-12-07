@@ -249,7 +249,7 @@ export interface RoutineDetail extends Routine {
 |---|---|---|
 | GET | `/api/sidebar` | `Sidebar` |
 | GET | `/api/focus?env=<id>&show_done=<bool>` | `Focus` (both params optional, `show_done` defaults to `false`) |
-| GET | `/api/board?goal=<id>` | `Board` (`goal` optional) |
+| GET | `/api/board?pinned=<bool>&goals=<id>,<id>` | `Board` (both params optional) |
 | GET | `/api/backlog` | `Backlog` |
 | GET | `/api/goals` | `GoalsPage` |
 | GET | `/api/goals/:id` | `GoalDetail` |
@@ -393,10 +393,11 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 ### Board
 
-- Only **pinned** tasks. With `goal`, keep only tasks whose root goal is that id.
+- `pinned=true` (the default) includes only pinned tasks. `pinned=false` includes all tasks subject to the column and goal rules.
+- `goals` is a comma-separated list of positive goal IDs. With a nonempty list, include tasks whose goal is in the list, including tasks nested under any number of projects. Omit `goals` or pass an empty value to include all goals and tasks without a goal.
 - Columns: `todo` ← todo, `in_progress` ← in_progress, `paused_blocked` ← paused + blocked, and `done_cancelled` ← done + cancelled with `local_date(updated_at) >= today − 6` (the last 7 days, today included).
-- A task whose **direct** parent is a project goes into a `project` item for that project. A project shows up in every column where it has at least one task, and a project with no pinned tasks doesn't appear. Its `breadcrumb` is the project's own breadcrumb. Every other task is a `task` item with the task's breadcrumb.
-- Ordering: tasks by `pinned_at` ascending. A project item sits where its first task would sit.
+- A task whose **direct** parent is a project goes into a `project` item for that project. A project shows up in every column where at least one of its tasks matches the filters. Its `breadcrumb` is the project's own breadcrumb. Every other task is a `task` item with the task's breadcrumb.
+- Ordering: tasks by `pinned_at` ascending (null first), then by ID. A project item sits where its first task would sit.
 - `task_count` counts tasks, not items.
 - Dropping a card on a column is a client-side `PATCH /api/tasks/:id {status}` using the column's first status (`todo`, `in_progress`, `paused`, `done`).
 
@@ -415,7 +416,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 ## MCP tools
 
-The MCP endpoint is `/mcp` over streamable HTTP. Tools share validation and mutations with REST. Results are JSON in text content. Tool errors set `isError: true` and carry the validation or not-found message in text content.
+The MCP endpoint is `/mcp` over stateless streamable HTTP, supporting only protocol version `2026-07-28`. Requests require the `MCP-Protocol-Version` and `Mcp-Method` headers and protocol version, client capabilities and client info in `_meta`; `tools/call` also requires the tool name in `Mcp-Name`. There is no initialize handshake or session. Responses use JSON. GET and DELETE are not supported. Tools share validation and mutations with REST. Results are JSON in text content. Tool errors set `isError: true` and carry the validation or not-found message in text content.
 
 | Tool | Arguments | Returns |
 |---|---|---|

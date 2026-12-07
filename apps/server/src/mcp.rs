@@ -1,14 +1,15 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
+        Tool,
     },
     service::RequestContext,
     transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
 use serde::de::DeserializeOwned;
@@ -60,11 +61,15 @@ const UPDATES: &[(&str, Kind, &str)] = &[
 
 pub struct Mcp(SqlitePool);
 
-pub fn service(pool: SqlitePool) -> StreamableHttpService<Mcp, LocalSessionManager> {
+pub fn service(pool: SqlitePool) -> StreamableHttpService<Mcp, NeverSessionManager> {
     StreamableHttpService::new(
         move || Ok(Mcp(pool.clone())),
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().disable_allowed_hosts(),
+        Arc::new(NeverSessionManager::default()),
+        StreamableHttpServerConfig::default()
+            .disable_allowed_hosts()
+            .with_legacy_session_mode(false)
+            .with_stateless_protocol_metadata_required(true)
+            .with_json_response(true),
     )
 }
 
@@ -318,6 +323,10 @@ impl Mcp {
 }
 
 impl ServerHandler for Mcp {
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(&[ProtocolVersion::V_2026_07_28])
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("goaliath", env!("CARGO_PKG_VERSION")))
