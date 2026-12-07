@@ -37,9 +37,9 @@ Common fields: `name`, `description` (Markdown), `status`, `pinned` + `pinned_at
 
 ## Routine history and end-of-day job
 
-Routine history stores `success` and `fail` with a date, a `manual` flag and a timestamp. Setting `skip` removes the record. Past dates without a record are skipped. Schedule changes leave history intact. An unticked scheduled today is pending.
+Routine history stores one record per day: `success` or `fail` with a date and a timestamp. Setting `skip` removes the record. Past dates without a record are skipped. Schedule changes leave history intact. An unticked scheduled today is pending. Reads return only stored records and never future dates; a client infers pending from `scheduled_today` with no record for today. REST returns sparse records, while MCP merges them into `{from, to, value}` runs of consecutive dates.
 
-At server-local midnight the job records a `fail` for every building routine that was scheduled, existed that day and has no record for the day. Job-created failures have `manual = false`. On first startup the job records yesterday as processed. Later startups catch up through yesterday using the current schedule and resume from the last processed date. The server uses its local date and honors `TZ`.
+At server-local midnight the job records a `fail` for every building routine that was scheduled, existed that day and has no record for the day. On first startup the job records yesterday as processed. Later startups catch up through yesterday using the current schedule and resume from the last processed date. The server uses its local date and honors `TZ`.
 
 - The streak counts successive `success` records backwards from today, or yesterday when today is pending. Gaps are skipped and a `fail` breaks the streak.
 - The success rate is successes divided by successes plus failures over the last five weeks.

@@ -39,3 +39,4 @@ dist
 *.db-*
 *.mp4
 *.mov
+data/

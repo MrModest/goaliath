@@ -66,7 +66,6 @@ pub fn local_date(timestamp: &str) -> NaiveDate {
 pub struct DayTick {
     pub date: NaiveDate,
     pub value: String,
-    pub manual: bool,
     pub ticked_at: Option<String>,
 }
 
@@ -90,7 +89,6 @@ impl Calendar<'_> {
         DayTick {
             date,
             value: value.into(),
-            manual: false,
             ticked_at: None,
         }
     }
@@ -113,12 +111,12 @@ impl Calendar<'_> {
         self.days(monday(self.today) - Days::new(28), 35)
     }
 
+    /// Stored ticks from `start` through today: no skips, no pending, no future dates.
     fn days(&self, start: NaiveDate, len: u64) -> Vec<DayTick> {
-        (0..len)
-            .map(|offset| start + Days::new(offset))
-            .take_while(|date| *date <= self.today)
-            .map(|date| self.day(date))
-            .filter(|tick| tick.value != "skip")
+        let end = self.today.min(start + Days::new(len - 1));
+        self.ticks
+            .into_iter()
+            .flat_map(|ticks| ticks.range(start..=end).map(|(_, tick)| tick.clone()))
             .collect()
     }
 }
@@ -165,7 +163,6 @@ mod tests {
         DayTick {
             date: date(day),
             value: value.into(),
-            manual: true,
             ticked_at: Some("2026-12-07T08:00:00Z".into()),
         }
     }
@@ -188,7 +185,8 @@ mod tests {
 
         assert_eq!(routine.day(date(3)).value, "skip");
         assert_eq!(routine.day(date(8)).value, "future");
-        assert_eq!(listed(routine.week()), [(date(7), "pending".into())]);
+        assert_eq!(routine.day(date(7)).value, "pending");
+        assert!(routine.week().is_empty());
         let history = [
             (date(1), "success".into()),
             (date(2), "fail".into()),
@@ -196,7 +194,7 @@ mod tests {
         ];
         let before = routine.five_weeks();
         assert_eq!(listed(before[..3].to_vec()), history);
-        assert_eq!(before.len(), 4);
+        assert_eq!(before.len(), 3);
         let (progress, rate) = success(&before);
         assert_eq!(
             (progress.done, progress.total, rate),
@@ -210,6 +208,13 @@ mod tests {
         assert_eq!(listed(routine.five_weeks()), history);
         assert!(routine.week().is_empty());
         assert_eq!(routine.streak(), 1);
+
+        let mut ticks = ticks.clone();
+        ticks.insert(date(7), tick(7, "success"));
+        routine.ticks = Some(&ticks);
+        assert_eq!(listed(routine.week()), [(date(7), "success".into())]);
+        assert_eq!(routine.five_weeks().len(), 4);
+        assert_eq!(routine.streak(), 2);
     }
 
     #[test]

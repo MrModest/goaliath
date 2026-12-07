@@ -382,8 +382,8 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
                 7 | 9 => continue,
                 _ => "success",
             };
-            sqlx::query("INSERT INTO routine_ticks (routine_id, date, value, manual, ticked_at) VALUES (?, ?, ?, ?, ?)")
-                .bind(id).bind(day).bind(value).bind(age > 0 && age % 5 == 0).bind(stamp(age as i64))
+            sqlx::query("INSERT INTO routine_ticks (routine_id, date, value, ticked_at) VALUES (?, ?, ?, ?)")
+                .bind(id).bind(day).bind(value).bind(stamp(age as i64))
                 .execute(&mut *tx).await?;
         }
     }

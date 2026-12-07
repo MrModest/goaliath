@@ -12,15 +12,19 @@ import {
   StatusBadge,
   StepCircle,
 } from "@/components"
-import { useClearTick, useSetTick, useUpdateStep } from "@/lib/api"
+import {
+  type FocusView,
+  type RoutineSummaryView,
+  useClearTick,
+  useSetTick,
+  useUpdateStep,
+} from "@/lib/api"
 import { pop, reducedMotion, useListMotion } from "@/lib/motion"
 import type {
   DateStr,
   Environment,
-  FocusRoutineGroup,
   FocusStep,
   FocusTaskGroup,
-  RoutineSummary,
   UpdateStep,
 } from "@/lib/api-types"
 
@@ -206,7 +210,7 @@ function FocusRoutineRow({
   routine,
   onError,
 }: {
-  routine: RoutineSummary
+  routine: RoutineSummaryView
   onError: ErrorHandler
 }) {
   const setTick = useSetTick(routine.id)
@@ -289,7 +293,7 @@ export function FocusRoutineCard({
   group,
   onError,
 }: {
-  group: FocusRoutineGroup
+  group: FocusView["routines"][number]
   onError: ErrorHandler
 }) {
   const { parent } = group

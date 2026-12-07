@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { Button } from "@workspace/ui/components/button"
 import { TimePicker } from "@/components/pickers"
-import type { RoutineDetail, UpdateRoutine } from "@/lib/api-types"
+import type { Routine, UpdateRoutine } from "@/lib/api-types"
 import { WeekdayToggles } from "./weekday-toggles"
 
 export function ScheduleEditor({
@@ -9,7 +9,7 @@ export function ScheduleEditor({
   saving,
   onSave,
 }: {
-  routine: RoutineDetail
+  routine: Routine
   saving: boolean
   onSave: (patch: UpdateRoutine) => void
 }) {

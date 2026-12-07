@@ -84,8 +84,10 @@ export interface Comment { id: Id; body: string; created_at: Timestamp; updated_
 export interface Environment { id: Id; name: string; emoji: string }
 export interface BacklogList { id: Id; name: string; position: number }
 
-/** One day of a routine. `manual`/`ticked_at` come from the stored tick (false/null when none). */
-export interface DayTick { date: DateStr; value: EffectiveTick; manual: boolean; ticked_at: Timestamp | null }
+/** A stored routine tick. Lists hold only these: a missing past date is skip, and today without one is pending when `scheduled_today`. */
+export interface TickRecord { date: DateStr; value: 'success' | 'fail'; ticked_at: Timestamp }
+/** The effective value of one day, as returned by the tick endpoints. `ticked_at` is null without a stored tick. */
+export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Timestamp | null }
 
 // ---------- request bodies ----------
 export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean }
@@ -143,7 +145,6 @@ export interface RoutineSummary {
   schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
   time: string | null;
   scheduled_today: boolean;
-  today: DayTick;
   streak: number;
 }
 
@@ -185,7 +186,7 @@ export interface Focus {
   routines: FocusRoutineGroup[];
   pinned: FocusTaskGroup[];
   rail: {
-    routines: Array<{ id: Id; name: string; week: DayTick[] }>;   // sparse current week
+    routines: Array<{ id: Id; name: string; scheduled_today: boolean; week: TickRecord[] }>;   // this week's records
     coming_up: Array<Step & { task: { id: Id; name: string } }>;
   };
 }
@@ -227,16 +228,16 @@ export interface TaskDetail extends Task {
 }
 
 // ---------- routines ----------
-export interface RoutineRow extends RoutineSummary { breadcrumb: Breadcrumb; week: DayTick[] }
+export interface RoutineRow extends RoutineSummary { breadcrumb: Breadcrumb; week: TickRecord[] }   // this week's records
 export interface RoutinesPage { today: DateStr; groups: Array<{ status: RoutineStatus; routines: RoutineRow[] }> }
 export interface RoutineDetail extends Routine {
   breadcrumb: Breadcrumb;
   schedule_text: string;
+  scheduled_today: boolean;
   streak: number;
   success_rate: number | null;     // 0..1, null when there were no checks or failures
   done_5w: Progress;               // successes / (successes + failures) over the 35-day window
-  today: DayTick;
-  days: DayTick[];                 // sparse five-week window ending this week
+  days: TickRecord[];              // records in the five weeks ending this week
 }
 ```
 
@@ -303,7 +304,7 @@ Create defaults: goal `draft`/`violet`, project `todo`, task `todo` with no pare
 
 **Step moves.** PATCH a step with a different `task_id` to append it to the destination task.
 
-**Ticks.** `PUT` accepts `success`, `fail` and `skip` for any past date or today. `success` and `fail` upsert a record with `manual = date < today` and `ticked_at = now`. `skip` and `DELETE` both remove the record and return the resulting day. Future dates return `400`. The calendar cycles success → fail → skip.
+**Ticks.** `PUT` accepts `success`, `fail` and `skip` for any past date or today. `success` and `fail` upsert a record with `ticked_at = now`. `skip` and `DELETE` both remove the record. Both return the resulting `DayTick`. Future dates return `400`. The calendar cycles success → fail → skip.
 
 **Backlog move.** PATCH a project or task with `backlog_list_id` to append it to a different list. Use `null` for general. To choose a position, use `POST /api/backlog/move`. In one transaction: set the item's `backlog_list_id = list_id`, take the target list's visible items (see the membership rule) in display order without the moved item, insert the item at `index` (clamped), and rewrite `backlog_position = 0..n-1` for all of them. Undo is another move back to the old list and index, which the client remembers.
 
@@ -352,7 +353,9 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 
 Past days have their stored result (`success` or `fail`), or `skip` if there is no record. Schedule changes leave stored history intact. Today is `pending` when scheduled and unticked. An unscheduled, unticked today is `skip`. Future days are `future` in the calendar.
 
-At each server-local midnight the job inserts `fail` with `manual = false` for the preceding day for each currently `building` routine that was scheduled for that date, existed on that local date, and has no tick for it. It records the last processed date in `meta`. On startup it processes each unprocessed date through yesterday using the current schedule. On first run it records yesterday without backfilling.
+Responses carry only stored records, never future dates, and no separate today field. A routine's `scheduled_today` plus the absence of a record for today means pending. REST lists records as sparse `TickRecord`s, and today's `ticked_at` comes from its record. MCP returns the same lists as runs (see MCP tools).
+
+At each server-local midnight the job inserts `fail` for the preceding day for each currently `building` routine that was scheduled for that date, existed on that local date, and has no tick for it. It records the last processed date in `meta`. On startup it processes each unprocessed date through yesterday using the current schedule. On first run it records yesterday without backfilling.
 
 ### Streak
 
@@ -437,12 +440,14 @@ The MCP endpoint is `/mcp` over stateless streamable HTTP, supporting only proto
 | `edit_comment` | `id: Id, body: string` | `Comment` |
 | `delete_comment` | `id: Id` | `{kind: "comment", id, deleted: {comments: 1}}` |
 | `delete_item` | `kind: ItemKind \| "step", id: Id` | `{kind, id, deleted}`, with nonzero counts by table name |
-| `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{tick: DayTick, today: DayTick, streak: number}` |
+| `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
 `ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone task. Use YYYY-MM-DD for dates. Sending `environment_ids` replaces the whole set. Send `[]` to clear it.
 
 Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups have `task: {id, name, status, deadline}` and `steps: [{id, text, status, due}]`. Routine groups have `parent: {kind, id, name, status, color?}` and `routines: [{id, name, status, today}]`, where `today` is an `EffectiveTick` value.
 
-Tick dates default to today. Use `success` or `fail` to store a result and `skip` to delete it. `tick` is the effective tick for the requested date after the write, and `today` is today's effective tick. Both reflect the same transaction as the returned streak.
+**Routine days are runs in MCP.** Wherever REST returns `TickRecord[]` (`RoutineDetail.days`, `RoutineRow.week`, the full Focus `rail.routines[].week`), MCP returns runs of consecutive dates with the same value instead: `Array<{ from: DateStr; to: DateStr; value: 'success' | 'fail' }>`, oldest first, with `from == to` for a single day. Gaps between runs are skipped days. Runs never include future dates. There is no `ticked_at` and no separate today field: today is in a run if it has a record; otherwise it is pending when `scheduled_today` is true, else skipped.
+
+Tick dates default to today. Use `success` or `fail` to store a result and `skip` to delete it. `value` is the effective value for the requested date after the write, in the same transaction as the returned streak.
 
 `delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks` and `step_environments` when present.

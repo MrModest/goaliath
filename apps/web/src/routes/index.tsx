@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { CalendarDays, Pin } from "lucide-react"
 import { KindIcon } from "@/components"
@@ -63,8 +63,25 @@ function FocusPage() {
   const [showDone, setShowDone] = useState(false)
   const [writeError, setWriteError] = useState<string>()
   const { data: sidebar } = useSidebar()
-  const { data, error, isPending, refetch } = useFocus({ env, show_done: true })
+  const { data: all, error, isPending, refetch } = useFocus({ show_done: true })
   const environments = sidebar?.environments ?? []
+  // Same semantics as the server's `env` filter: steps only; routines are unfiltered.
+  const data = useMemo(() => {
+    if (!all || !env) return all
+    const byEnv = <T extends { environment_ids: number[] }>(steps: T[]) =>
+      steps.filter((step) => step.environment_ids.includes(env))
+    const groups = (list: typeof all.due) =>
+      list
+        .map((group) => ({ ...group, steps: byEnv(group.steps) }))
+        .filter((group) => group.steps.length)
+    return {
+      ...all,
+      due: groups(all.due),
+      pinned: groups(all.pinned),
+      rail: { ...all.rail, coming_up: byEnv(all.rail.coming_up) },
+    }
+  }, [all, env])
+  const [sectionsList] = useListMotion()
   const [dueList] = useListMotion()
   const [routineList] = useListMotion()
   const [pinnedList] = useListMotion()
@@ -170,29 +187,31 @@ function FocusPage() {
           </div>
         )}
         {data && (
-          <div className="focus-sections">
-            <section aria-labelledby="focus-due">
-              <h2 id="focus-due" className="focus-section-heading">
-                <CalendarDays size={14} aria-hidden="true" /> Due
-                <span>{due.length}</span>
-              </h2>
-              <div className="focus-cards" ref={dueList}>
-                {data.due.map((group) => (
-                  <FocusTaskCard
-                    key={group.task.id}
-                    group={group}
-                    today={data.today}
-                    environments={environments}
-                    showDone={showDone}
-                    onError={reportError}
-                  />
-                ))}
-                {!due.length && (!showDone || !data.due.length) && (
-                  <p className="focus-empty">No steps due.</p>
-                )}
-              </div>
-            </section>
-            <section aria-labelledby="focus-routines">
+          <div className="focus-sections" ref={sectionsList}>
+            {(!env || data.due.length > 0) && (
+              <section key="due" aria-labelledby="focus-due">
+                <h2 id="focus-due" className="focus-section-heading">
+                  <CalendarDays size={14} aria-hidden="true" /> Due
+                  <span>{due.length}</span>
+                </h2>
+                <div className="focus-cards" ref={dueList}>
+                  {data.due.map((group) => (
+                    <FocusTaskCard
+                      key={group.task.id}
+                      group={group}
+                      today={data.today}
+                      environments={environments}
+                      showDone={showDone}
+                      onError={reportError}
+                    />
+                  ))}
+                  {!due.length && (!showDone || !data.due.length) && (
+                    <p className="focus-empty">No steps due.</p>
+                  )}
+                </div>
+              </section>
+            )}
+            <section key="routines" aria-labelledby="focus-routines">
               <h2 id="focus-routines" className="focus-section-heading">
                 <KindIcon kind="routine" size={14} /> Routines today
                 <span>{data.counts.routines}</span>
@@ -210,28 +229,30 @@ function FocusPage() {
                 )}
               </div>
             </section>
-            <section aria-labelledby="focus-pinned">
-              <h2 id="focus-pinned" className="focus-section-heading">
-                <Pin size={14} aria-hidden="true" /> Pinned
-                <span>{pinned}</span>
-              </h2>
-              <div className="focus-cards" ref={pinnedList}>
-                {data.pinned.map((group) => (
-                  <FocusTaskCard
-                    key={group.task.id}
-                    group={group}
-                    today={data.today}
-                    environments={environments}
-                    showDone={showDone}
-                    showPinAge
-                    onError={reportError}
-                  />
-                ))}
-                {!pinned && (!showDone || !data.pinned.length) && (
-                  <p className="focus-empty">No pinned steps.</p>
-                )}
-              </div>
-            </section>
+            {(!env || data.pinned.length > 0) && (
+              <section key="pinned" aria-labelledby="focus-pinned">
+                <h2 id="focus-pinned" className="focus-section-heading">
+                  <Pin size={14} aria-hidden="true" /> Pinned
+                  <span>{pinned}</span>
+                </h2>
+                <div className="focus-cards" ref={pinnedList}>
+                  {data.pinned.map((group) => (
+                    <FocusTaskCard
+                      key={group.task.id}
+                      group={group}
+                      today={data.today}
+                      environments={environments}
+                      showDone={showDone}
+                      showPinAge
+                      onError={reportError}
+                    />
+                  ))}
+                  {!pinned && (!showDone || !data.pinned.length) && (
+                    <p className="focus-empty">No pinned steps.</p>
+                  )}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </div>

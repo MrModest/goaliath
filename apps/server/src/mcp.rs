@@ -12,6 +12,7 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
+use chrono::NaiveDate;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -112,7 +113,7 @@ fn tools() -> Vec<Tool> {
     let mut tools = vec![
         tool(
             "get_focus",
-            "Get today's due steps, routines and pinned steps, optionally filtered by step environment. Set compact to false for counts, routine week history and upcoming steps. Days not listed through today are skipped.",
+            "Get today's due steps, routines and pinned steps, optionally filtered by step environment. Compact routines carry today's effective value. Set compact to false for counts, routine week history and upcoming steps. Routine history is {from, to, value} runs of consecutive success or fail days, never in the future; days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
             object_schema(
                 json!({
                     "env_id": { "type": "integer" },
@@ -134,7 +135,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_routines",
-            "List routines by status with their schedule, streak and current week's ticks. Days not listed through today are skipped.",
+            "List routines by status with their schedule, scheduled_today, streak and this week's history as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
             empty.clone(),
         ),
         tool(
@@ -144,7 +145,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_item",
-            "Get a goal, project, task or routine with its details, such as project children, task steps or routine history. Routine days not listed through today are skipped.",
+            "Get a goal, project, task or routine with its details, such as project children, task steps or routine history. A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
             item_schema(ITEM_KINDS),
         ),
         tool(
@@ -210,7 +211,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "tick_routine",
-            "Set a routine tick to success or fail, or use skip to delete the record. The YYYY-MM-DD date defaults to today. Returns the effective tick for that date, today's effective tick and the updated streak.",
+            "Set a routine tick to success or fail, or use skip to delete the record. The YYYY-MM-DD date defaults to today. Returns {date, value, streak}: the effective value for that date and the updated streak.",
             object_schema(
                 json!({
                     "routine_id": { "type": "integer" },
@@ -315,11 +316,51 @@ impl Mcp {
                     .transpose()?;
                 let value: String = argument(&args, "value", "a string")?;
                 let id = argument(&args, "routine_id", "an integer")?;
-                Ok(json!(writes::tick(pool, id, day, &value).await?))
+                let result = writes::tick(pool, id, day, &value).await?;
+                Ok(json!({
+                    "date": result.tick.date, "value": result.tick.value, "streak": result.streak,
+                }))
             }
             _ => Err(Error::invalid(format!("Unknown tool {name}"))),
         }
     }
+}
+
+/// MCP output only: routine tick records (`days`, `week`) become `{from, to, value}` runs of consecutive
+/// dates. REST keeps the sparse records.
+fn compact_days(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(compact_days),
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                match (key.as_str(), value) {
+                    ("days" | "week", value @ Value::Array(_)) => *value = runs(value),
+                    (_, value) => compact_days(value),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn runs(days: &Value) -> Value {
+    let mut runs = Vec::<(NaiveDate, NaiveDate, &Value)>::new();
+    for day in days.as_array().into_iter().flatten() {
+        let date = day["date"]
+            .as_str()
+            .and_then(|date| date.parse().ok())
+            .expect("routine days carry dates");
+        match runs.last_mut() {
+            Some((_, to, value)) if *value == &day["value"] && to.succ_opt() == Some(date) => {
+                *to = date
+            }
+            _ => runs.push((date, date, &day["value"])),
+        }
+    }
+    json!(runs
+        .into_iter()
+        .map(|(from, to, value)| json!({ "from": from, "to": to, "value": value }))
+        .collect::<Vec<_>>())
 }
 
 impl ServerHandler for Mcp {
@@ -351,11 +392,55 @@ impl ServerHandler for Mcp {
                 &request.name,
                 Value::Object(request.arguments.unwrap_or_default()),
             )
-            .await;
+            .await
+            .map(|mut value| {
+                compact_days(&mut value);
+                value
+            });
         Ok(match result {
             Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.1)]),
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routine_days_become_runs_for_mcp() {
+        let day = |date: &str, value: &str| json!({ "date": date, "value": value, "ticked_at": "2026-12-01T08:00:00Z" });
+        let mut output = json!({
+            "today": "2026-12-07",
+            "routine": {
+                "scheduled_today": true,
+                "days": [
+                    day("2026-11-30", "success"), day("2026-12-01", "success"), day("2026-12-02", "success"),
+                    day("2026-12-03", "fail"),
+                    day("2026-12-05", "fail"),
+                    day("2026-12-06", "success"), day("2026-12-07", "success"),
+                ],
+            },
+            "rail": [{ "week": [day("2026-12-07", "fail")] }, { "week": [] }],
+        });
+        compact_days(&mut output);
+        assert_eq!(
+            output,
+            json!({
+                "today": "2026-12-07",
+                "routine": {
+                    "scheduled_today": true,
+                    "days": [
+                        { "from": "2026-11-30", "to": "2026-12-02", "value": "success" },
+                        { "from": "2026-12-03", "to": "2026-12-03", "value": "fail" },
+                        { "from": "2026-12-05", "to": "2026-12-05", "value": "fail" },
+                        { "from": "2026-12-06", "to": "2026-12-07", "value": "success" },
+                    ],
+                },
+                "rail": [{ "week": [{ "from": "2026-12-07", "to": "2026-12-07", "value": "fail" }] }, { "week": [] }],
+            })
+        );
     }
 }

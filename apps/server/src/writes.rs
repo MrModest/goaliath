@@ -849,7 +849,6 @@ pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
 #[derive(Serialize)]
 pub struct TickResult {
     pub tick: DayTick,
-    pub today: DayTick,
     pub streak: usize,
 }
 
@@ -881,12 +880,12 @@ pub async fn tick(
             .await?;
     } else {
         sqlx::query(
-            "INSERT INTO routine_ticks (routine_id, date, value, manual, ticked_at) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (routine_id, date) DO UPDATE SET value = excluded.value, manual = excluded.manual, ticked_at = excluded.ticked_at",
-        ).bind(id).bind(day).bind(value).bind(day < today).bind(now()).execute(&mut *tx).await?;
+            "INSERT INTO routine_ticks (routine_id, date, value, ticked_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT (routine_id, date) DO UPDATE SET value = excluded.value, ticked_at = excluded.ticked_at",
+        ).bind(id).bind(day).bind(value).bind(now()).execute(&mut *tx).await?;
     }
     let ticks: BTreeMap<_, _> = sqlx::query_as::<_, DayTick>(
-        "SELECT date, value, manual, ticked_at FROM routine_ticks WHERE routine_id = ?",
+        "SELECT date, value, ticked_at FROM routine_ticks WHERE routine_id = ?",
     )
     .bind(id)
     .fetch_all(&mut *tx)
@@ -901,7 +900,6 @@ pub async fn tick(
     };
     let result = TickResult {
         tick: calendar.day(day),
-        today: calendar.day(today),
         streak: calendar.streak(),
     };
     tx.commit().await?;

@@ -42,17 +42,17 @@ function withSearch(
   return search.size ? `${path}?${search}` : path
 }
 
-function useRead<T>(
+function useRead<T, Wire = T>(
   path: string,
   enabled = true,
   select?: (data: T) => T,
-  normalize?: (data: T) => T
+  normalize?: (data: Wire) => T
 ) {
   return useQuery({
     queryKey: ["api", path],
-    queryFn: async ({ signal }) => {
-      const data = await apiRequest<T>(path, { signal })
-      return normalize ? normalize(data) : data
+    queryFn: async ({ signal }): Promise<T> => {
+      const data = await apiRequest<Wire>(path, { signal })
+      return normalize ? normalize(data) : (data as unknown as T)
     },
     enabled,
     select,
@@ -394,6 +394,20 @@ function useDeleteDetail(kind: Api.CommentableKind, id: Api.Id) {
   return useWrite<void, void>("DELETE", `/${kind}/${id}`)
 }
 
+// Read hooks cache routine days filled per date, plus the derived `today`, so ticks can patch any visible day.
+type Filled<T, K extends keyof T> = Omit<T, K> & Record<K, Api.DayTick[]> & { today: Api.DayTick }
+export type RoutineSummaryView = Api.RoutineSummary & { today: Api.DayTick }
+export type RoutineRowView = Filled<Api.RoutineRow, "week">
+export type RoutineView = Filled<Api.RoutineDetail, "days">
+type RailRoutineView = Filled<Api.Focus["rail"]["routines"][number], "week">
+export type RoutinesView = Omit<Api.RoutinesPage, "groups"> & {
+  groups: Array<{ status: Api.RoutineStatus; routines: RoutineRowView[] }>
+}
+export type FocusView = Omit<Api.Focus, "routines" | "rail"> & {
+  routines: Array<Omit<Api.FocusRoutineGroup, "routines"> & { routines: RoutineSummaryView[] }>
+  rail: Omit<Api.Focus["rail"], "routines"> & { routines: RailRoutineView[] }
+}
+
 // Pending ticks are projected by the read hooks below; this keeps the answer until the refetch lands.
 function applyTick(client: QueryClient, id: Api.Id, day: Api.DayTick) {
   const swap = (tick: unknown) =>
@@ -545,34 +559,60 @@ function withTick(
   return {
     ...day,
     value: stored ? value : day.date === today && scheduledToday ? "pending" : "skip",
-    manual: stored && day.date < today,
     ticked_at: stored ? new Date(tick.submittedAt).toISOString() : null,
   }
 }
 
 // Fill calendar cells before caching so tick mutations can update any visible day.
-function fillRoutineDays(days: Api.DayTick[], today: Api.DateStr, weeks: 1 | 5) {
-  const byDate = new Map(days.map((day) => [day.date, day]))
+function fillRoutineDays(
+  records: Api.TickRecord[],
+  today: Api.DateStr,
+  weeks: 1 | 5,
+  scheduledToday: boolean
+) {
+  const byDate = new Map(records.map((record) => [record.date, record]))
   const current = new Date(today)
   const weekday = current.getUTCDay() || 7
   current.setUTCDate(current.getUTCDate() - (weekday - 1) - (weeks - 1) * 7)
-  return Array.from({ length: weeks * 7 }, (): Api.DayTick => {
+  const days = Array.from({ length: weeks * 7 }, (): Api.DayTick => {
     const date = current.toISOString().slice(0, 10)
     current.setUTCDate(current.getUTCDate() + 1)
     return (
       byDate.get(date) ?? {
         date,
-        value: date > today ? "future" : "skip",
-        manual: false,
+        value:
+          date > today
+            ? "future"
+            : date === today && scheduledToday
+              ? "pending"
+              : "skip",
         ticked_at: null,
       }
     )
   })
+  return { days, today: days.find((day) => day.date === today)! }
+}
+
+const normalizeFocus = (focus: Api.Focus): FocusView => {
+  const rail = focus.rail.routines.map((row) => {
+    const { days, today } = fillRoutineDays(row.week, focus.today, 1, row.scheduled_today)
+    return { ...row, week: days, today }
+  })
+  // Focus routines are the rail's routines scheduled today.
+  const todays = new Map(rail.map((row) => [row.id, row.today]))
+  return {
+    ...focus,
+    routines: focus.routines.map((group) => ({
+      ...group,
+      routines: group.routines.map((row) => ({ ...row, today: todays.get(row.id)! })),
+    })),
+    rail: { ...focus.rail, routines: rail },
+  }
 }
 
 export function useFocus(filters: { env?: Api.Id; show_done?: boolean } = {}) {
   const ticks = usePendingTicks()
-  const select = (focus: Api.Focus) => {
+  const select = (focus: FocusView) => {
     if (!ticks.length) return focus
     const scheduled = new Set(
       focus.routines.flatMap((group) => group.routines.map(({ id }) => id))
@@ -597,21 +637,17 @@ export function useFocus(filters: { env?: Api.Id; show_done?: boolean } = {}) {
       },
     }
   }
-  return useRead<Api.Focus>(withSearch("/focus", filters), true, select, (focus) => ({
-    ...focus,
-    rail: {
-      ...focus.rail,
-      routines: focus.rail.routines.map((row) => ({
-        ...row,
-        week: fillRoutineDays(row.week, focus.today, 1),
-      })),
-    },
-  }))
+  return useRead<FocusView, Api.Focus>(
+    withSearch("/focus", filters),
+    true,
+    select,
+    normalizeFocus
+  )
 }
 
 export function useRoutines() {
   const ticks = usePendingTicks()
-  const select = (page: Api.RoutinesPage) => {
+  const select = (page: RoutinesView) => {
     if (!ticks.length) return page
     return {
       ...page,
@@ -627,19 +663,19 @@ export function useRoutines() {
       })),
     }
   }
-  return useRead<Api.RoutinesPage>("/routines", true, select, (page) => ({
+  return useRead<RoutinesView, Api.RoutinesPage>("/routines", true, select, (page) => ({
     ...page,
     groups: page.groups.map((group) => ({
       ...group,
-      routines: group.routines.map((row) => ({
-        ...row,
-        week: fillRoutineDays(row.week, page.today, 1),
-      })),
+      routines: group.routines.map((row) => {
+        const { days, today } = fillRoutineDays(row.week, page.today, 1, row.scheduled_today)
+        return { ...row, week: days, today }
+      }),
     })),
   }))
 }
 
-export function scheduledToday(routine: Api.RoutineDetail) {
+export function scheduledToday(routine: RoutineView) {
   const date = routine.today.date
   const weekday = (new Date(date).getUTCDay() || 7) as Api.Weekday
   const mondayIndex = (day: Api.DateStr) =>
@@ -652,7 +688,9 @@ export function scheduledToday(routine: Api.RoutineDetail) {
 
 export function useRoutine(id: Api.Id) {
   const ticks = usePendingTicks()
-  const select = (routine: Api.RoutineDetail) => {
+  // The detail carries no date, so the calendar window ends at the server's today from the sidebar.
+  const serverToday = useSidebar().data?.today
+  const select = (routine: RoutineView) => {
     if (!ticks.length) return routine
     const scheduled = scheduledToday(routine)
     const update = (day: Api.DayTick) =>
@@ -669,8 +707,13 @@ export function useRoutine(id: Api.Id) {
       days: routine.days.map(update),
     }
   }
-  return useRead<Api.RoutineDetail>(`/routines/${id}`, true, select, (routine) => ({
-    ...routine,
-    days: fillRoutineDays(routine.days, routine.today.date, 5),
-  }))
+  return useRead<RoutineView, Api.RoutineDetail>(
+    `/routines/${id}`,
+    Boolean(serverToday),
+    select,
+    (routine) => {
+      const filled = fillRoutineDays(routine.days, serverToday!, 5, routine.scheduled_today)
+      return { ...routine, days: filled.days, today: filled.today }
+    }
+  )
 }

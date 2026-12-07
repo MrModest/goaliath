@@ -32,8 +32,8 @@ pub async fn process_ended_days(pool: &SqlitePool, today: NaiveDate) -> Result<(
             for date in first.iter_days().take_while(|date| *date <= yesterday) {
                 if routine.schedule.scheduled(date) {
                     sqlx::query(
-                        "INSERT INTO routine_ticks (routine_id, date, value, manual)
-                         VALUES (?, ?, 'fail', 0) ON CONFLICT (routine_id, date) DO NOTHING",
+                        "INSERT INTO routine_ticks (routine_id, date, value)
+                         VALUES (?, ?, 'fail') ON CONFLICT (routine_id, date) DO NOTHING",
                     )
                     .bind(routine.item.id)
                     .bind(date)
@@ -97,8 +97,8 @@ mod tests {
                 (3, 'Checked', 1, 'building', 1, '2026-12-01T12:00:00Z'),
                 (4, 'Paused', 1, 'paused', 127, '2026-12-01T12:00:00Z'),
                 (5, 'Created later', 1, 'building', 127, '2026-12-10T12:00:00Z')",
-            "INSERT INTO routine_ticks (routine_id, date, value, manual)
-                VALUES (3, '2026-12-07', 'success', 1)",
+            "INSERT INTO routine_ticks (routine_id, date, value)
+                VALUES (3, '2026-12-07', 'success')",
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }
@@ -107,8 +107,8 @@ mod tests {
         process_ended_days(&pool, date(7)).await.unwrap();
         process_ended_days(&pool, date(9)).await.unwrap();
         process_ended_days(&pool, date(9)).await.unwrap();
-        let ticks: Vec<(i64, NaiveDate, String, bool)> = sqlx::query_as(
-            "SELECT routine_id, date, value, manual FROM routine_ticks ORDER BY routine_id, date",
+        let ticks: Vec<(i64, NaiveDate, String)> = sqlx::query_as(
+            "SELECT routine_id, date, value FROM routine_ticks ORDER BY routine_id, date",
         )
         .fetch_all(&pool)
         .await
@@ -116,9 +116,9 @@ mod tests {
         assert_eq!(
             ticks,
             [
-                (1, date(7), "fail".into(), false),
-                (1, date(8), "fail".into(), false),
-                (3, date(7), "success".into(), true),
+                (1, date(7), "fail".into()),
+                (1, date(8), "fail".into()),
+                (3, date(7), "success".into()),
             ]
         );
         let last: NaiveDate =

@@ -122,12 +122,10 @@ impl Data {
     }
 
     fn routine_summary(&self, routine: &Routine) -> Value {
-        let calendar = self.calendar(routine);
         json!({
             "id": routine.item.id, "name": routine.item.name, "status": routine.item.status,
             "pinned": routine.item.pin.pinned, "time": routine.time, "schedule_text": routine.schedule.text(),
-            "scheduled_today": routine.schedule.scheduled(self.today), "today": calendar.day(self.today),
-            "streak": calendar.streak(),
+            "scheduled_today": routine.schedule.scheduled(self.today), "streak": self.calendar(routine).streak(),
         })
     }
 
@@ -253,8 +251,8 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
                 routine,
                 json!({
                     "breadcrumb": data.breadcrumb(routine.parent.get()), "schedule_text": routine.schedule.text(),
-                    "streak": calendar.streak(), "success_rate": success_rate, "done_5w": done_5w,
-                    "today": calendar.day(data.today), "days": days,
+                    "scheduled_today": routine.schedule.scheduled(data.today), "streak": calendar.streak(),
+                    "success_rate": success_rate, "done_5w": done_5w, "days": days,
                 }),
             )
         }
@@ -623,7 +621,7 @@ pub async fn focus(
         .iter()
         .map(|r| {
             json!({
-                "id": r.item.id, "name": r.item.name, "week": data.calendar(r).week(),
+                "id": r.item.id, "name": r.item.name, "scheduled_today": r.schedule.scheduled(data.today), "week": data.calendar(r).week(),
             })
         })
         .collect::<Vec<_>>();

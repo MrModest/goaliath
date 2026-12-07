@@ -60,8 +60,10 @@ export interface Comment { id: Id; body: string; created_at: Timestamp; updated_
 export interface Environment { id: Id; name: string; emoji: string }
 export interface BacklogList { id: Id; name: string; position: number }
 
-/** One day of a routine. `manual`/`ticked_at` come from the stored tick (false/null when none). */
-export interface DayTick { date: DateStr; value: EffectiveTick; manual: boolean; ticked_at: Timestamp | null }
+/** A stored routine tick. Lists hold only these: a missing past date is skip, and today without one is pending when `scheduled_today`. */
+export interface TickRecord { date: DateStr; value: 'success' | 'fail'; ticked_at: Timestamp }
+/** The effective value of one day, as returned by the tick endpoints. `ticked_at` is null without a stored tick. */
+export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Timestamp | null }
 
 // ---------- request bodies ----------
 export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean }
@@ -119,7 +121,6 @@ export interface RoutineSummary {
   schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
   time: string | null;
   scheduled_today: boolean;
-  today: DayTick;
   streak: number;
 }
 
@@ -162,7 +163,7 @@ export interface Focus {
   routines: FocusRoutineGroup[];
   pinned: FocusTaskGroup[];
   rail: {
-    routines: Array<{ id: Id; name: string; week: DayTick[] }>;   // current week, sparse on the wire
+    routines: Array<{ id: Id; name: string; scheduled_today: boolean; week: TickRecord[] }>;   // this week's records
     coming_up: Array<Step & { task: { id: Id; name: string } }>;
   };
 }
@@ -204,14 +205,14 @@ export interface TaskDetail extends Task {
 }
 
 // ---------- routines ----------
-export interface RoutineRow extends RoutineSummary { breadcrumb: Breadcrumb; week: DayTick[] }
+export interface RoutineRow extends RoutineSummary { breadcrumb: Breadcrumb; week: TickRecord[] }   // this week's records
 export interface RoutinesPage { today: DateStr; groups: Array<{ status: RoutineStatus; routines: RoutineRow[] }> }
 export interface RoutineDetail extends Routine {
   breadcrumb: Breadcrumb;
   schedule_text: string;
+  scheduled_today: boolean;
   streak: number;
   success_rate: number | null;     // 0..1, null when there were no checks or failures
   done_5w: Progress;               // successes / (successes + failures) over the 35-day window
-  today: DayTick;
-  days: DayTick[];                 // five weeks ending this week, sparse on the wire
+  days: TickRecord[];              // records in the five weeks ending this week
 }

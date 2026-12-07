@@ -86,15 +86,23 @@ CREATE TABLE steps (
     task_id        INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
     text           TEXT NOT NULL,
     status         TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'wip', 'done', 'skip')),
-    due            TEXT CHECK (due IS NULL OR due GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    environment_id INTEGER REFERENCES environments (id) ON DELETE SET NULL,
-    position       INTEGER NOT NULL DEFAULT 0,
-    pinned         INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
-    pinned_at      TEXT,
-    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    due        TEXT CHECK (due IS NULL OR due GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+    position   INTEGER NOT NULL DEFAULT 0,
+    pinned     INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    pinned_at  TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     CHECK ((pinned = 1) = (pinned_at IS NOT NULL))
 );
+
+-- A step can apply to any number of environments.
+CREATE TABLE step_environments (
+    step_id        INTEGER NOT NULL REFERENCES steps (id) ON DELETE CASCADE,
+    environment_id INTEGER NOT NULL REFERENCES environments (id) ON DELETE CASCADE,
+    PRIMARY KEY (step_id, environment_id)
+);
+
+CREATE INDEX step_environments_by_environment ON step_environments (environment_id);
 
 -- weekdays: bitmask, bit 0 = Monday ... bit 6 = Sunday (127 = every day).
 -- anchor_date: any date in a week where the routine is "on" (matters only when every_n_weeks > 1).
@@ -120,12 +128,12 @@ CREATE TABLE routines (
     CHECK ((pinned = 1) = (pinned_at IS NOT NULL))
 );
 
--- Only explicit ticks are stored; effective values are computed on read (see docs/API.md).
+-- One row per recorded day. No row = skip. The end-of-day job records 'fail' for
+-- scheduled days of building routines left unticked (see docs/SPEC.md).
 CREATE TABLE routine_ticks (
     routine_id INTEGER NOT NULL REFERENCES routines (id) ON DELETE CASCADE,
     date       TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    value      TEXT NOT NULL CHECK (value IN ('check', 'failed', 'skipped')),
-    manual     INTEGER NOT NULL DEFAULT 0 CHECK (manual IN (0, 1)),
+    value      TEXT NOT NULL CHECK (value IN ('success', 'fail')),
     ticked_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (routine_id, date)
 );
@@ -141,4 +149,10 @@ CREATE TABLE comments (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     CHECK ((goal_id IS NOT NULL) + (project_id IS NOT NULL) + (task_id IS NOT NULL) + (routine_id IS NOT NULL) = 1)
+);
+
+-- Server key/value state, e.g. 'routine_last_processed' = last date the routine job finished.
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
 );

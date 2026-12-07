@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router"
 import { Check, X } from "lucide-react"
 import { DueChip } from "@/components"
-import type { DateStr, EffectiveTick, Focus } from "@/lib/api-types"
+import type { FocusView } from "@/lib/api"
+import type { DateStr, EffectiveTick } from "@/lib/api-types"
 
 const weekdays = [
   "Monday",
@@ -24,7 +25,7 @@ export function FocusRail({
   rail,
   today,
 }: {
-  rail: Focus["rail"]
+  rail: FocusView["rail"]
   today: DateStr
 }) {
   return (

@@ -3,8 +3,8 @@ import { ChevronRight } from "lucide-react"
 import { KindIcon, PinButton, StatusBadge, StatusSelect } from "@/components"
 import { NewRoutineDialog } from "@/components/routine/new-routine-dialog"
 import { WeekGrid } from "@/components/routine/week-grid"
-import { useRoutines, useUpdateRoutine } from "@/lib/api"
-import type { DateStr, RoutineRow } from "@/lib/api-types"
+import { type RoutineRowView, useRoutines, useUpdateRoutine } from "@/lib/api"
+import type { DateStr } from "@/lib/api-types"
 
 export const Route = createFileRoute("/routines/")({ component: RoutinesPage })
 
@@ -99,7 +99,7 @@ function RoutineListRow({
   routine,
   today,
 }: {
-  routine: RoutineRow
+  routine: RoutineRowView
   today: DateStr
 }) {
   const update = useUpdateRoutine(routine.id)
