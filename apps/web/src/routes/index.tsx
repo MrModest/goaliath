@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { CalendarDays, Pin, RefreshCw } from "lucide-react"
 import { useFocus, useSidebar } from "@/lib/api"
+import { EnvironmentIcon } from "@/components/environment-icon"
 import { FocusRoutineCard, FocusTaskCard } from "@/components/focus/cards"
 import { FocusRail } from "@/components/focus/rail"
 import "@/components/focus/focus.css"
@@ -115,8 +116,10 @@ function FocusPage() {
                 search={{ env: environment.id }}
                 activeOptions={{ exact: true, includeSearch: true }}
               >
-                <span aria-hidden="true">{environment.emoji}</span>{" "}
-                {environment.name}
+                <span className="inline-flex items-center gap-1">
+                  <EnvironmentIcon emoji={environment.emoji} size={16} />
+                  {environment.name}
+                </span>
               </Link>
             ))}
           </nav>

@@ -14,6 +14,7 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { Toaster } from "sonner"
 import { EnvironmentEditor } from "@/components/environment-editor"
+import { EnvironmentIcon } from "@/components/environment-icon"
 import { useTheme } from "@/components/theme-provider"
 import { KindIcon } from "@/components/kind-icon"
 import { NewStepDialog } from "@/components/new-step-dialog"
@@ -154,7 +155,7 @@ function SidebarSections({
                 activeOptions={{ exact: true, includeSearch: true }}
                 activeProps={{ className: "active" }}
               >
-                <span aria-hidden="true">{environment.emoji}</span>
+                <EnvironmentIcon emoji={environment.emoji} size={18} />
                 <span className="sidebar-name">{environment.name}</span>
                 <span className="sidebar-count">{environment.count}</span>
               </Link>

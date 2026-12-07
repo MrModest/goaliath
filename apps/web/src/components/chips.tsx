@@ -1,5 +1,6 @@
 import { Pin } from "lucide-react"
 import type { DateStr, Environment } from "@/lib/api-types"
+import { EnvironmentIcon } from "./environment-icon"
 
 const dueFormat = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -38,7 +39,7 @@ export function EnvChip({
         aria-label={showName ? undefined : environment.name}
         aria-hidden={showName || undefined}
       >
-        {environment.emoji}
+        <EnvironmentIcon emoji={environment.emoji} />
       </span>
       {showName && <span>{environment.name}</span>}
     </span>

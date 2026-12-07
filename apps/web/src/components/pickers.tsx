@@ -17,6 +17,7 @@ import {
 } from "@workspace/ui/components/select"
 import type { DateStr, Environment, Id } from "@/lib/api-types"
 import { DueChip } from "./chips"
+import { EnvironmentIcon } from "./environment-icon"
 
 // ---------- dates ----------
 
@@ -242,7 +243,7 @@ export function TimePicker({
 
 // ---------- environments ----------
 
-/** Multi-choice environments; the trigger shows the chosen emojis. */
+/** Multi-choice environments; the trigger shows the chosen icons. */
 export function EnvMultiSelect({
   value,
   onChange,
@@ -273,7 +274,7 @@ export function EnvMultiSelect({
         {chosen.length ? (
           <span className="flex items-center gap-1" aria-hidden="true">
             {chosen.map(({ id, emoji }) => (
-              <span key={id}>{emoji}</span>
+              <EnvironmentIcon key={id} emoji={emoji} />
             ))}
             {variant === "field" && chosen.length === 1 && (
               <span>{chosen[0].name}</span>
@@ -290,7 +291,7 @@ export function EnvMultiSelect({
           <SelectLabel>Environments</SelectLabel>
           {environments.map(({ id, emoji, name }) => (
             <SelectItem key={id} value={id} indicator="checkbox">
-              <span aria-hidden="true">{emoji}</span>
+              <EnvironmentIcon emoji={emoji} size={16} />
               {name}
             </SelectItem>
           ))}
