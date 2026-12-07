@@ -25,6 +25,21 @@ impl Error {
     pub fn missing(item: &str) -> Self {
         Self(StatusCode::NOT_FOUND, format!("{item} not found"))
     }
+
+    pub fn required(field: &str) -> Self {
+        Self::invalid(format!("{field} is required"))
+    }
+
+    pub fn expected(field: &str, expected: &str) -> Self {
+        Self::invalid(format!("{field} must be {expected}"))
+    }
+
+    pub fn choice(field: &str, value: &str, context: &str, allowed: &[&str]) -> Self {
+        Self::invalid(format!(
+            "Invalid {field} '{value}'{context}; allowed: {}",
+            allowed.join(", ")
+        ))
+    }
 }
 
 impl From<sqlx::Error> for Error {
@@ -57,6 +72,25 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn name(self) -> &'static str {
+        self.table().trim_end_matches('s')
+    }
+
+    pub fn missing(self, id: i64) -> Error {
+        Error::missing(&format!("{} {id}", self.name().replace('_', " ")))
+    }
+
+    pub fn parse(value: &str, context: &str, allowed: &[Self]) -> Result<Self> {
+        allowed
+            .iter()
+            .copied()
+            .find(|kind| kind.name() == value)
+            .ok_or_else(|| {
+                let names = allowed.iter().map(|kind| kind.name()).collect::<Vec<_>>();
+                Error::choice("kind", value, context, &names)
+            })
+    }
+
     pub fn table(self) -> &'static str {
         match self {
             Self::Goal => "goals",
@@ -168,7 +202,7 @@ pub struct Task {
 pub struct Step {
     pub id: i64,
     pub task_id: i64,
-    text: String,
+    pub text: String,
     pub status: String,
     pub due: Option<NaiveDate>,
     #[sqlx(json)]
@@ -222,7 +256,7 @@ pub async fn exists(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<
         .bind(id)
         .fetch_optional(conn)
         .await?
-        .ok_or_else(|| Error::missing(kind.table()))?;
+        .ok_or_else(|| kind.missing(id))?;
     Ok(())
 }
 
@@ -242,7 +276,7 @@ pub async fn entity(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<
                 .bind(id)
                 .fetch_optional(conn)
                 .await?
-                .ok_or_else(|| Error::missing(kind.table()))?;
+                .ok_or_else(|| kind.missing(id))?;
             json!(row)
         }};
     }

@@ -4,7 +4,7 @@ The source of truth for the server (`apps/server`) and the web app (`apps/web`).
 
 ## Conventions
 
-- Everything is under `/api`. JSON in and out, `snake_case` keys. There is no auth.
+- REST endpoints are under `/api`. Requests and responses use JSON with `snake_case` keys. There is no auth.
 - Paths below use `:id` for readability. In Axum 0.8, write them as `{id}`.
 - **Dates** are `"YYYY-MM-DD"` strings. **Timestamps** are RFC3339 UTC strings with second precision (`"2026-12-07T09:12:00Z"`). The frontend formats timestamps in the browser's local time.
 - **Today** is the server's local date (`chrono::Local::now().date_naive()`, driven by the `TZ` env var). Every page response that needs it includes `today`, and the frontend must use that value, not the browser's clock, for "overdue", "today", "Tue 8" and similar labels.
@@ -13,7 +13,8 @@ The source of truth for the server (`apps/server`) and the web app (`apps/web`).
 - **Pinning**: send `pinned: true|false`. The server sets `pinned_at = now` when the value goes from false to true and sets it to `null` when it goes to false. Clients never send `pinned_at`.
 - `updated_at` is bumped by the server on every PATCH of that row.
 - **Parent** is written and read as `ParentRef = {kind: "goal" | "project", id}`. The server validates that the parent exists and rejects a project becoming its own ancestor (`400`).
-- **Errors** use the HTTP status code (`400` for validation, `404` for unknown ids, `500` for everything else) and the body `{"error": "human readable message"}`.
+- **Errors** use the HTTP status code (`400` for validation, `404` for unknown ids, `500` for server failures) and the body `{"error": "human readable message"}`. Missing or mistyped inputs report the field, for example `name is required` or `parent.id must be an integer`. Invalid enum values include the allowed values for that item kind. Unknown IDs report the singular kind and ID, for example `task 99999 not found`.
+- **Names, step text and comment bodies** are trimmed on write. Empty values return `name must not be empty`, `text must not be empty` or `body must not be empty`.
 - **Parsing** of `@env` and `today` / `tomorrow` / weekday names in step input happens only in the frontend. The API takes structured fields.
 
 ## Types
@@ -92,17 +93,17 @@ export interface CreateGoal { name: string; description?: string; status?: GoalS
 export type UpdateGoal = Partial<CreateGoal>;
 
 export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean }
-export type UpdateProject = Partial<CreateProject>;
+export type UpdateProject = Partial<CreateProject> & { backlog_list_id?: Id | null };
 
 export interface CreateTask {
   name: string; parent?: ParentRef | null; description?: string; status?: TaskStatus;
   deadline?: DateStr | null; pinned?: boolean;
-  backlog_list_id?: Id | null;   // create only: drop the new task into a backlog list (appended at the end)
+  backlog_list_id?: Id | null;   // append to a named list, or use null for general
 }
-export type UpdateTask = Partial<Omit<CreateTask, 'backlog_list_id'>>;
+export type UpdateTask = Partial<CreateTask>;
 
 export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_ids?: Id[]; pinned?: boolean }
-export type UpdateStep = Partial<CreateStep>;
+export type UpdateStep = Partial<CreateStep> & { task_id?: Id };
 export interface ReorderSteps { step_ids: Id[] }   // every step of the task, in the new order
 
 export interface CreateRoutine {
@@ -111,7 +112,7 @@ export interface CreateRoutine {
 }
 export type UpdateRoutine = Partial<CreateRoutine>;
 
-export interface SetTick { value: TickValue }
+export interface SetTick { value: TickValue | 'clear' }
 
 export interface CreateComment { body: string }
 export type UpdateComment = CreateComment;
@@ -299,9 +300,11 @@ export interface RoutineDetail extends Routine {
 
 Create defaults: goal `draft`/`violet`, project `todo`, task `todo` with no parent, step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
 
-**Ticks.** `PUT` stores `(value, manual = date < today, ticked_at = now)`. A date after today returns `400`. Any date up to today may be ticked, including unscheduled days (a make-up workout). Focus "undo" is a `DELETE` of today's tick. The routine page's click cycle (check → failed → skipped → clear) is client-side and maps to `PUT`, `PUT`, `PUT`, `DELETE`.
+**Step moves.** PATCH a step with a different `task_id` to append it to the destination task.
 
-**Backlog move.** In one transaction: set the item's `backlog_list_id = list_id`, take the target list's visible items (see the membership rule) in display order without the moved item, insert the item at `index` (clamped), and rewrite `backlog_position = 0..n-1` for all of them. Undo is another move back to the old list and index, which the client remembers.
+**Ticks.** `PUT` stores `(value, manual = date < today, ticked_at = now)`. A date after today returns `400` when setting a tick. Sending `{"value":"clear"}` has the same effect as `DELETE`. Any date up to today may be ticked, including unscheduled days (a make-up workout). Focus "undo" is a `DELETE` of today's tick. The routine page's click cycle (check → failed → skipped → clear) is client-side and maps to `PUT`, `PUT`, `PUT`, `DELETE`.
+
+**Backlog move.** PATCH a project or task with `backlog_list_id` to append it to a different list. Use `null` for general. To choose a position, use `POST /api/backlog/move`. In one transaction: set the item's `backlog_list_id = list_id`, take the target list's visible items (see the membership rule) in display order without the moved item, insert the item at `index` (clamped), and rewrite `backlog_position = 0..n-1` for all of them. Undo is another move back to the old list and index, which the client remembers.
 
 **Delete list.** In one transaction: set `backlog_list_id = NULL, backlog_position = NULL` on its projects and tasks (they move to the end of the general list), then delete the list.
 
@@ -412,24 +415,39 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 ## MCP tools
 
-The rmcp server uses streamable HTTP at `/mcp`. Tools call the same Rust functions as the REST handlers, and each tool returns the JSON of the REST response type as text content. Errors come back as a tool error (`is_error: true`) carrying the message. Delete, reorder and backlog moves are deliberately not exposed.
+The MCP endpoint is `/mcp` over streamable HTTP. Tools share validation and mutations with REST. Results are JSON in text content. Tool errors set `isError: true` and carry the validation or not-found message in text content.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `get_focus` | `env_id?: number, show_done?: boolean` | `Focus` |
+| `get_focus` | `env_id?: Id, show_done?: boolean, compact?: boolean` | Compact Focus by default. Pass `compact: false` for full `Focus`. |
 | `get_backlog` | | `Backlog` |
 | `list_goals` | | `GoalsPage` |
 | `list_routines` | | `RoutinesPage` |
 | `list_environments` | | `Environment[]` |
-| `get_item` | `kind: "goal"\|"project"\|"task"\|"routine", id: number` | the matching `*Detail` |
-| `search_tasks` | `q: string` | `TaskOption[]` |
+| `get_item` | `kind: ItemKind, id: Id` | The matching detail type |
+| `search_tasks` | `q: string` | Up to 20 open tasks, most recently updated first. An empty query matches all open tasks. |
 | `create_goal` | `CreateGoal` | `Goal` |
 | `create_project` | `CreateProject` | `Project` |
 | `create_task` | `CreateTask` | `Task` |
 | `create_routine` | `CreateRoutine` | `Routine` |
-| `add_step` | `task_id: number` + `CreateStep` | `Step` |
-| `update_item` | `kind: "goal"\|"project"\|"task"\|"step"\|"routine", id: number, changes: Update*` for that kind | the updated entity |
-| `add_comment` | `kind: "goal"\|"project"\|"task"\|"routine", id: number, body: string` | `Comment` |
-| `tick_routine` | `routine_id: number, date?: DateStr (default today), value: "check"\|"failed"\|"skipped"\|"clear"` | `DayTick` |
+| `add_step` | `{task_id: Id}` + `CreateStep` | `Step` |
+| `add_steps` | `{task_id: Id, steps: CreateStep[]}` | `Step[]` in input order. The batch is atomic. |
+| `update_goal` | `{id: Id}` + `UpdateGoal` | `Goal` |
+| `update_project` | `{id: Id}` + `UpdateProject` | `Project` |
+| `update_task` | `{id: Id}` + `UpdateTask` | `Task` |
+| `update_step` | `{id: Id}` + `UpdateStep` | `Step` |
+| `update_routine` | `{id: Id}` + `UpdateRoutine` | `Routine` |
+| `list_comments` | `kind: ItemKind, id: Id` | `Comment[]`, newest first |
+| `add_comment` | `kind: ItemKind, id: Id, body: string` | `Comment` |
+| `edit_comment` | `id: Id, body: string` | `Comment` |
+| `delete_comment` | `id: Id` | `{kind: "comment", id, deleted: {comments: 1}}` |
+| `delete_item` | `kind: ItemKind \| "step", id: Id` | `{kind, id, deleted}`, with nonzero counts by table name |
+| `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{tick: DayTick, today: DayTick, streak: number}` |
 
-Tool descriptions should mention the hierarchy (Goal > Project > Task > Step, routines under a goal or project), that pinning a step puts it in Focus, and that pinning a task puts it on the Board.
+`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone task. Use YYYY-MM-DD for dates. Sending `environment_ids` replaces the whole set. Send `[]` to clear it.
+
+Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups have `task: {id, name, status, deadline}` and `steps: [{id, text, status, due}]`. Routine groups have `parent: {kind, id, name, status, color?}` and `routines: [{id, name, status, today}]`, where `today` is an `EffectiveTick` value.
+
+Tick dates default to today. `tick` is the effective tick for the requested date after the write, and `today` is today's effective tick. Both reflect the same transaction as the returned streak.
+
+Deleting a goal or project deletes descendant projects, tasks, steps, routines and their comments, as well as comments on the item itself. Deleting a task deletes its steps and comments. Deleting a routine deletes its ticks and comments. Deleting a step removes its environment assignments. The `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks` and `step_environments` when present.

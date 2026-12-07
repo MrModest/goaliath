@@ -6,7 +6,7 @@ mod pages;
 mod seed;
 mod writes;
 
-use std::{env, path::PathBuf};
+use std::{collections::HashMap, env, path::PathBuf, str::FromStr};
 
 use axum::{
     Json, Router,
@@ -19,7 +19,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, get_service, patch, post, put},
 };
-use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{
     SqlitePool,
@@ -33,54 +32,39 @@ use tower_http::{
 
 use db::{Error, Kind, Result};
 
-type Body<T = Value> = std::result::Result<Json<T>, JsonRejection>;
+type Body = std::result::Result<Json<Value>, JsonRejection>;
 type RoutePath<T> = std::result::Result<Path<T>, PathRejection>;
-type Params<T> = std::result::Result<Query<T>, QueryRejection>;
+type Params = std::result::Result<Query<HashMap<String, String>>, QueryRejection>;
 
-fn body<T>(value: Body<T>) -> Result<T> {
-    value
-        .map(|Json(value)| value)
-        .map_err(|error| Error::invalid(error.body_text()))
+fn body(value: Body) -> Result<Value> {
+    let Json(value) = value.map_err(|_| Error::expected("body", "a valid JSON object"))?;
+    if !value.is_object() {
+        return Err(Error::expected("body", "an object"));
+    }
+    Ok(value)
 }
 
 fn path<T>(value: RoutePath<T>) -> Result<T> {
     value
         .map(|Path(value)| value)
-        .map_err(|error| Error::invalid(error.body_text()))
+        .map_err(|_| Error::expected("id", "an integer"))
 }
 
-fn query<T>(value: Params<T>) -> Result<T> {
+fn query(value: Params) -> Result<HashMap<String, String>> {
     value
         .map(|Query(value)| value)
-        .map_err(|error| Error::invalid(error.body_text()))
+        .map_err(|_| Error::invalid("Invalid query parameters"))
 }
 
-#[derive(Deserialize)]
-struct FocusParams {
-    env: Option<i64>,
-    #[serde(default)]
-    show_done: bool,
-}
-
-#[derive(Deserialize)]
-struct BoardParams {
-    goal: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct SearchParams {
-    #[serde(default)]
-    q: String,
-}
-
-#[derive(Deserialize)]
-struct Order {
-    step_ids: Vec<i64>,
-}
-
-#[derive(Deserialize)]
-struct Tick {
-    value: String,
+fn query_field<T: FromStr>(
+    params: &HashMap<String, String>,
+    key: &str,
+    expected: &str,
+) -> Result<Option<T>> {
+    params
+        .get(key)
+        .map(|value| value.parse().map_err(|_| Error::expected(key, expected)))
+        .transpose()
 }
 
 fn comment_kind(kind: &str) -> Result<Kind> {
@@ -89,7 +73,12 @@ fn comment_kind(kind: &str) -> Result<Kind> {
         "projects" => Ok(Kind::Project),
         "tasks" => Ok(Kind::Task),
         "routines" => Ok(Kind::Routine),
-        _ => Err(Error::invalid("Invalid comment owner")),
+        _ => Err(Error::choice(
+            "kind",
+            kind,
+            " for comments",
+            &["goals", "projects", "tasks", "routines"],
+        )),
     }
 }
 
@@ -105,20 +94,21 @@ fn api() -> Router<SqlitePool> {
         )
         .route(
             "/focus",
-            get(
-                async |State(pool): State<SqlitePool>, params: Params<FocusParams>| {
-                    let FocusParams { env, show_done } = query(params)?;
-                    pages::focus(&pool, env, show_done).await.map(Json)
-                },
-            ),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                let params = query(params)?;
+                let env = query_field(&params, "env", "an integer")?;
+                let show_done =
+                    query_field::<bool>(&params, "show_done", "a boolean")?.unwrap_or_default();
+                pages::focus(&pool, env, show_done, false).await.map(Json)
+            }),
         )
         .route(
             "/board",
-            get(
-                async |State(pool): State<SqlitePool>, params: Params<BoardParams>| {
-                    pages::board(&pool, query(params)?.goal).await.map(Json)
-                },
-            ),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                pages::board(&pool, query_field(&query(params)?, "goal", "an integer")?)
+                    .await
+                    .map(Json)
+            }),
         )
         .route(
             "/backlog",
@@ -130,11 +120,16 @@ fn api() -> Router<SqlitePool> {
         )
         .route(
             "/parents",
-            get(
-                async |State(pool): State<SqlitePool>, params: Params<pages::ParentSearch>| {
-                    pages::search_parents(&pool, query(params)?).await.map(Json)
-                },
-            ),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                let mut params = query(params)?;
+                let search = pages::ParentSearch {
+                    q: params.remove("q").unwrap_or_default(),
+                    kinds: params.remove("kinds"),
+                    exclude_project: query_field(&params, "exclude_project", "an integer")?,
+                    limit: query_field(&params, "limit", "a non-negative integer")?,
+                };
+                pages::search_parents(&pool, search).await.map(Json)
+            }),
         )
         .route(
             "/projects",
@@ -150,13 +145,11 @@ fn api() -> Router<SqlitePool> {
         )
         .route(
             "/tasks/search",
-            get(
-                async |State(pool): State<SqlitePool>, params: Params<SearchParams>| {
-                    pages::search_tasks(&pool, &query(params)?.q)
-                        .await
-                        .map(Json)
-                },
-            ),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                pages::search_tasks(&pool, query(params)?.get("q").map_or("", String::as_str))
+                    .await
+                    .map(Json)
+            }),
         )
         .route(
             "/{kind}/{id}/comments",
@@ -197,9 +190,9 @@ fn api() -> Router<SqlitePool> {
             put(
                 async |State(pool): State<SqlitePool>,
                        id: RoutePath<i64>,
-                       data: Body<Order>|
+                       data: Body|
                        -> Result<_> {
-                    writes::reorder_steps(&pool, path(id)?, body(data)?.step_ids).await?;
+                    writes::reorder_steps(&pool, path(id)?, body(data)?).await?;
                     Ok(StatusCode::NO_CONTENT)
                 },
             ),
@@ -209,26 +202,27 @@ fn api() -> Router<SqlitePool> {
             put(
                 async |State(pool): State<SqlitePool>,
                        params: RoutePath<(i64, String)>,
-                       data: Body<Tick>| {
+                       data: Body| {
                     let (id, date) = path(params)?;
-                    writes::tick(&pool, id, writes::date(&date)?, Some(&body(data)?.value))
+                    let value: String = writes::argument(&body(data)?, "value", "a string")?;
+                    writes::tick(&pool, id, Some(writes::date("date", &date)?), &value)
                         .await
-                        .map(Json)
+                        .map(|result| Json(result.tick))
                 },
             )
             .delete(
                 async |State(pool): State<SqlitePool>, params: RoutePath<(i64, String)>| {
                     let (id, date) = path(params)?;
-                    writes::tick(&pool, id, writes::date(&date)?, None)
+                    writes::tick(&pool, id, Some(writes::date("date", &date)?), "clear")
                         .await
-                        .map(Json)
+                        .map(|result| Json(result.tick))
                 },
             ),
         )
         .route(
             "/backlog/move",
             post(
-                async |State(pool): State<SqlitePool>, data: Body<writes::Move>| -> Result<_> {
+                async |State(pool): State<SqlitePool>, data: Body| -> Result<_> {
                     writes::move_backlog(&pool, body(data)?).await?;
                     Ok(StatusCode::NO_CONTENT)
                 },

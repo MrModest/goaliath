@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::Days;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, SqlitePool};
 
@@ -212,7 +212,7 @@ fn step_open(step: &Step) -> bool {
 pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
     let data = snapshot(pool).await?;
     let reference = ParentRef { kind, id };
-    let missing = || Error::missing(kind.table());
+    let missing = || kind.missing(id);
     Ok(match kind {
         Kind::Goal => extend(
             data.goals.get(&id).ok_or_else(missing)?,
@@ -353,13 +353,11 @@ pub async fn projects(pool: &SqlitePool) -> Result<Value> {
     ))
 }
 
-#[derive(Deserialize)]
 pub struct ParentSearch {
-    #[serde(default)]
-    q: String,
-    kinds: Option<String>,
-    exclude_project: Option<i64>,
-    limit: Option<usize>,
+    pub q: String,
+    pub kinds: Option<String>,
+    pub exclude_project: Option<i64>,
+    pub limit: Option<usize>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -524,7 +522,12 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
     }))
 }
 
-pub async fn focus(pool: &SqlitePool, env: Option<i64>, show_done: bool) -> Result<Value> {
+pub async fn focus(
+    pool: &SqlitePool,
+    env: Option<i64>,
+    show_done: bool,
+    compact: bool,
+) -> Result<Value> {
     let data = snapshot(pool).await?;
     let mut due = Vec::new();
     let mut pinned = Vec::new();
@@ -543,7 +546,8 @@ pub async fn focus(pool: &SqlitePool, env: Option<i64>, show_done: bool) -> Resu
             pinned_count += usize::from(open);
             pinned.push((task, step));
         }
-        if open
+        if !compact
+            && open
             && step
                 .due
                 .is_some_and(|date| date > data.today && date <= data.today + Days::new(30))
@@ -551,19 +555,6 @@ pub async fn focus(pool: &SqlitePool, env: Option<i64>, show_done: bool) -> Resu
             coming_up.push((task, step));
         }
     }
-    coming_up.sort_by_key(|(_, step)| (step.due, step.id));
-    let coming_up = coming_up
-        .iter()
-        .map(|(task, step)| {
-            extend(
-                step,
-                json!({
-                    "task": { "id": task.item.id, "name": task.item.name },
-                }),
-            )
-        })
-        .collect::<Vec<_>>();
-
     let scheduled = data.focus_routines();
     let mut routine_count = 0;
     let mut routine_groups = Vec::<(ParentRef, Vec<Value>)>::new();
@@ -573,7 +564,14 @@ pub async fn focus(pool: &SqlitePool, env: Option<i64>, show_done: bool) -> Resu
     {
         routine_count += 1;
         let parent = routine.parent.get().unwrap();
-        let summary = data.routine_summary(routine);
+        let summary = if compact {
+            json!({
+                "id": routine.item.id, "name": routine.item.name, "status": routine.item.status,
+                "today": data.calendar(routine).day(data.today).value,
+            })
+        } else {
+            data.routine_summary(routine)
+        };
         if let Some((_, group)) = routine_groups
             .iter_mut()
             .find(|(reference, _)| *reference == parent)
@@ -592,12 +590,35 @@ pub async fn focus(pool: &SqlitePool, env: Option<i64>, show_done: bool) -> Resu
                 let project = &data.projects[&parent.id];
                 (&project.item.status, project.parent.get())
             };
-            json!({
-                "parent": extend(data.crumb(parent), json!({ "status": status })),
-                "breadcrumb": data.breadcrumb(ancestor), "routines": routines,
-            })
+            let parent = extend(data.crumb(parent), json!({ "status": status }));
+            if compact {
+                json!({ "parent": parent, "routines": routines })
+            } else {
+                json!({ "parent": parent, "breadcrumb": data.breadcrumb(ancestor), "routines": routines })
+            }
         })
         .collect::<Vec<_>>();
+    let sections = json!({
+        "due": focus_groups(&data, due, |step| step.due, compact),
+        "pinned": focus_groups(&data, pinned, |step| step.pin.pinned_at.clone(), compact),
+        "routines": routines,
+    });
+    if compact {
+        return Ok(sections);
+    }
+    coming_up.sort_by_key(|(_, step)| (step.due, step.id));
+    let coming_up = coming_up
+        .iter()
+        .map(|(task, step)| {
+            extend(
+                step,
+                json!({
+                    "task": { "id": task.item.id, "name": task.item.name },
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+
     let rail_routines = scheduled
         .iter()
         .map(|r| {
@@ -606,18 +627,20 @@ pub async fn focus(pool: &SqlitePool, env: Option<i64>, show_done: bool) -> Resu
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({
-        "today": data.today, "counts": { "overdue": overdue, "due_today": due_today, "routines": routine_count, "pinned": pinned_count },
-        "due": focus_groups(&data, due, |step| step.due),
-        "pinned": focus_groups(&data, pinned, |step| step.pin.pinned_at.clone()),
-        "routines": routines, "rail": { "routines": rail_routines, "coming_up": coming_up },
-    }))
+    Ok(extend(
+        sections,
+        json!({
+            "today": data.today, "counts": { "overdue": overdue, "due_today": due_today, "routines": routine_count, "pinned": pinned_count },
+            "rail": { "routines": rail_routines, "coming_up": coming_up },
+        }),
+    ))
 }
 
 fn focus_groups<K: Ord>(
     data: &Data,
     rows: Vec<(&Task, &Step)>,
     sort_key: impl Fn(&Step) -> K,
+    compact: bool,
 ) -> Vec<Value> {
     let mut groups = Vec::<(&Task, Vec<&Step>)>::new();
     for (task, step) in rows {
@@ -628,12 +651,22 @@ fn focus_groups<K: Ord>(
         }
     }
     groups.sort_by_cached_key(|(_, steps)| steps.iter().map(|step| sort_key(step)).min());
-    groups.into_iter().map(|(task, steps)| json!({
+    groups.into_iter().map(|(task, steps)| {
+        if compact {
+            return json!({
+                "task": { "id": task.item.id, "name": task.item.name, "status": task.item.status, "deadline": task.deadline },
+                "steps": steps.into_iter().map(|step| json!({
+                    "id": step.id, "text": step.text, "status": step.status, "due": step.due,
+                })).collect::<Vec<_>>(),
+            });
+        }
+        json!({
         "task": data.task_summary(task), "breadcrumb": data.breadcrumb(task.parent.get()),
         "steps": steps.into_iter().map(|step| extend(step, json!({
             "pin_age_days": step.pin.pinned_at.as_deref().map(|stamp| (data.today - local_date(stamp)).num_days()),
         }))).collect::<Vec<_>>(),
-    })).collect()
+        })
+    }).collect()
 }
 
 pub async fn board(pool: &SqlitePool, goal: Option<i64>) -> Result<Value> {

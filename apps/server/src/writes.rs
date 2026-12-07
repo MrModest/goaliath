@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use chrono::{NaiveDate, NaiveTime, SecondsFormat, Utc};
-use serde::Deserialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
@@ -39,6 +41,7 @@ const STEP_STATUSES: &[&str] = &["todo", "wip", "done", "skip"];
 const COLORS: &[&str] = &[
     "red", "orange", "yellow", "green", "teal", "blue", "violet", "pink",
 ];
+pub const TICK_VALUES: &[&str] = &["check", "failed", "skipped", "clear"];
 
 #[derive(Clone, Copy)]
 enum Input {
@@ -52,6 +55,20 @@ enum Input {
     Parent,
     Weekdays,
     EnvironmentIds,
+}
+
+impl Input {
+    fn expected(self) -> &'static str {
+        match self {
+            Self::Text | Self::Choice(_) | Self::Date | Self::Time => "a string",
+            Self::Flag => "a boolean",
+            Self::Integer => "an integer",
+            Self::Positive => "a positive integer",
+            Self::Parent => "an object",
+            Self::Weekdays => "an array of integers from 1 to 7",
+            Self::EnvironmentIds => "an array of integers",
+        }
+    }
 }
 
 struct Field {
@@ -86,28 +103,35 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
             field("color", Choice(COLORS)),
             field("status", Choice(GOAL_STATUSES)),
         ],
-        Kind::Project => vec![
-            required("parent", Parent),
-            field("status", Choice(PROJECT_STATUSES)),
-        ],
-        Kind::Task => {
+        Kind::Project => {
             let mut fields = vec![
-                nullable("parent", Parent),
-                nullable("deadline", Date),
-                field("status", Choice(ACTIVE_STATUSES)),
+                required("parent", Parent),
+                field("status", Choice(PROJECT_STATUSES)),
             ];
-            if creating {
+            if !creating {
                 fields.push(nullable("backlog_list_id", Integer));
             }
             fields
         }
-        Kind::Step => vec![
-            required("text", Text),
-            field("status", Choice(STEP_STATUSES)),
-            nullable("due", Date),
-            field("environment_ids", EnvironmentIds),
-            field("pinned", Flag),
+        Kind::Task => vec![
+            nullable("parent", Parent),
+            nullable("deadline", Date),
+            field("status", Choice(ACTIVE_STATUSES)),
+            nullable("backlog_list_id", Integer),
         ],
+        Kind::Step => {
+            let mut fields = vec![
+                required("text", Text),
+                field("status", Choice(STEP_STATUSES)),
+                nullable("due", Date),
+                field("environment_ids", EnvironmentIds),
+                field("pinned", Flag),
+            ];
+            if !creating {
+                fields.push(field("task_id", Integer));
+            }
+            fields
+        }
         Kind::Routine => vec![
             required("parent", Parent),
             field("status", Choice(ROUTINE_STATUSES)),
@@ -153,7 +177,7 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for field in fields(kind, creating) {
-        let schema = match field.input {
+        let mut schema = match field.input {
             Text => json!({ "type": "string" }),
             Choice(options) => json!({ "type": "string", "enum": options }),
             Flag => json!({ "type": "boolean" }),
@@ -172,6 +196,23 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
                 json!({ "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 } })
             }
         };
+        if let Some(description) = match field.name {
+            "parent" if field.nullable => {
+                Some("Use {kind, id} for a goal or project, or null to remove the parent.")
+            }
+            "parent" => Some("Use {kind, id} for a goal or project."),
+            "due" | "deadline" | "anchor_date" => Some("Date in YYYY-MM-DD format."),
+            "environment_ids" => {
+                Some("Replaces the whole set of environment IDs. Send [] to clear it.")
+            }
+            "backlog_list_id" => {
+                Some("Append to this backlog list. Use null for the general backlog.")
+            }
+            "task_id" => Some("Move the step to the end of this task."),
+            _ => None,
+        } {
+            schema["description"] = json!(description);
+        }
         properties.insert(
             field.name.into(),
             if field.nullable {
@@ -187,11 +228,11 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
     object_schema(json!(properties), &required)
 }
 
-pub fn date(value: &str) -> Result<NaiveDate> {
-    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d")
-        .map_err(|_| Error::invalid("Expected a date in YYYY-MM-DD format"))?;
+pub fn date(field: &str, value: &str) -> Result<NaiveDate> {
+    let invalid = || Error::expected(field, "a date in YYYY-MM-DD format");
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| invalid())?;
     if value.len() != 10 || date.to_string() != value {
-        return Err(Error::invalid("Expected a date in YYYY-MM-DD format"));
+        return Err(invalid());
     }
     Ok(date)
 }
@@ -200,8 +241,15 @@ fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
-    serde_json::from_value(value).map_err(|error| Error::invalid(error.to_string()))
+pub fn argument<T: DeserializeOwned>(args: &Value, key: &str, expected: &str) -> Result<T> {
+    decode_argument(&args[key], key, expected)
+}
+
+fn decode_argument<T: DeserializeOwned>(value: &Value, field: &str, expected: &str) -> Result<T> {
+    if value.is_null() {
+        return Err(Error::required(field));
+    }
+    serde_json::from_value(value.clone()).map_err(|_| Error::expected(field, expected))
 }
 
 async fn validate_parent(
@@ -209,9 +257,6 @@ async fn validate_parent(
     parent: ParentRef,
     project: Option<i64>,
 ) -> Result<()> {
-    if !matches!(parent.kind, Kind::Goal | Kind::Project) {
-        return Err(Error::invalid("Parent must be a goal or project"));
-    }
     exists(conn, parent.kind, parent.id).await?;
     if let Some(id) = project.filter(|_| parent.kind == Kind::Project) {
         let cycle: bool = sqlx::query_scalar(
@@ -241,7 +286,9 @@ async fn columns(
     data: Value,
     timestamp: &str,
 ) -> Result<(Columns, Option<Vec<i64>>)> {
-    let mut input: Map<String, Value> = decode(data)?;
+    let Value::Object(mut input) = data else {
+        return Err(Error::expected("body", "an object"));
+    };
     let fields = fields(kind, id.is_none());
     if let Some(name) = input
         .keys()
@@ -255,18 +302,36 @@ async fn columns(
         let name = field.name;
         let Some(mut value) = input.remove(name) else {
             if field.required {
-                return Err(Error::invalid(format!("Missing {name}")));
+                return Err(Error::required(name));
             }
             continue;
         };
-        let invalid = || Error::invalid(format!("Invalid {name}"));
+        let invalid = || Error::expected(name, field.input.expected());
+        if field.required && value.is_null() {
+            return Err(Error::required(name));
+        }
         if matches!(field.input, Input::Parent) {
-            let parent: Option<ParentRef> = decode(value)?;
-            if let Some(parent) = parent {
+            let parent = if field.nullable && value.is_null() {
+                None
+            } else {
+                let object = value.as_object().ok_or_else(invalid)?;
+                if let Some(key) = object
+                    .keys()
+                    .find(|key| !matches!(key.as_str(), "kind" | "id"))
+                {
+                    return Err(Error::invalid(format!("Unknown field parent.{key}")));
+                }
+                let parent = ParentRef {
+                    kind: Kind::parse(
+                        &decode_argument::<String>(&value["kind"], "parent.kind", "a string")?,
+                        " for parent",
+                        &[Kind::Goal, Kind::Project],
+                    )?,
+                    id: decode_argument(&value["id"], "parent.id", "an integer")?,
+                };
                 validate_parent(conn, parent, id.filter(|_| kind == Kind::Project)).await?;
-            } else if !field.nullable {
-                return Err(invalid());
-            }
+                Some(parent)
+            };
             columns.extend([
                 (
                     "parent_goal_id",
@@ -281,27 +346,47 @@ async fn columns(
         }
         if !(field.nullable && value.is_null()) {
             match field.input {
-                Input::Text if value.is_string() => {}
-                Input::Choice(options) if value.as_str().is_some_and(|s| options.contains(&s)) => {}
+                Input::Text => {
+                    let text = value.as_str().ok_or_else(invalid)?;
+                    if matches!(name, "name" | "text" | "body") {
+                        let text = text.trim();
+                        if text.is_empty() {
+                            return Err(Error::invalid(format!("{name} must not be empty")));
+                        }
+                        value = json!(text);
+                    }
+                }
+                Input::Choice(options) => {
+                    let value = value.as_str().ok_or_else(invalid)?;
+                    if !options.contains(&value) {
+                        return Err(Error::choice(
+                            name,
+                            value,
+                            &format!(" for {}", kind.name()),
+                            options,
+                        ));
+                    }
+                }
                 Input::Flag if value.is_boolean() => {}
                 Input::Integer if value.is_i64() => {}
                 Input::Positive if value.as_i64().is_some_and(|n| n >= 1) => {}
                 Input::Date => {
-                    date(value.as_str().ok_or_else(invalid)?)?;
+                    date(name, value.as_str().ok_or_else(invalid)?)?;
                 }
                 Input::Time => {
                     let s = value.as_str().ok_or_else(invalid)?;
+                    let invalid = || Error::expected(name, "a time in HH:MM format");
                     let time = NaiveTime::parse_from_str(s, "%H:%M").map_err(|_| invalid())?;
                     if time.format("%H:%M").to_string() != s {
                         return Err(invalid());
                     }
                 }
                 Input::EnvironmentIds => {
-                    environment_ids = Some(decode(value)?);
+                    environment_ids = Some(serde_json::from_value(value).map_err(|_| invalid())?);
                     continue;
                 }
                 Input::Weekdays => {
-                    let days: Vec<u8> = decode(value)?;
+                    let days: Vec<u8> = serde_json::from_value(value).map_err(|_| invalid())?;
                     let mut mask = 0;
                     for day in days {
                         if !(1..=7).contains(&day) {
@@ -314,10 +399,12 @@ async fn columns(
                 _ => return Err(invalid()),
             }
         }
-        if name == "backlog_list_id"
-            && let Some(id) = value.as_i64()
-        {
-            exists(conn, Kind::BacklogList, id).await?;
+        if let Some(value) = value.as_i64() {
+            match name {
+                "backlog_list_id" => exists(conn, Kind::BacklogList, value).await?,
+                "task_id" => exists(conn, Kind::Task, value).await?,
+                _ => {}
+            }
         }
         if name == "pinned" && id.is_none() && value == true {
             columns.push(("pinned_at", json!(timestamp)));
@@ -333,17 +420,16 @@ async fn replace_step_environments(
     environment_ids: Vec<i64>,
 ) -> Result<()> {
     let ids = json!(environment_ids).to_string();
-    let unknown: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM json_each(?) AS requested
-            WHERE NOT EXISTS (SELECT 1 FROM environments WHERE id = requested.value)
-        )",
+    let unknown: Option<i64> = sqlx::query_scalar(
+        "SELECT requested.value FROM json_each(?) AS requested
+         WHERE NOT EXISTS (SELECT 1 FROM environments WHERE id = requested.value)
+         LIMIT 1",
     )
     .bind(&ids)
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    if unknown {
-        return Err(Error::missing(Kind::Environment.table()));
+    if let Some(id) = unknown {
+        return Err(Kind::Environment.missing(id));
     }
     sqlx::query("DELETE FROM step_environments WHERE step_id = ?")
         .bind(step_id)
@@ -379,6 +465,25 @@ fn bind(query: &mut QueryBuilder<'_, Sqlite>, value: Value) {
     }
 }
 
+async fn next_step_position(conn: &mut SqliteConnection, task_id: i64) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT coalesce(max(position), -1) + 1 FROM steps WHERE task_id = ?")
+            .bind(task_id)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+async fn append_backlog(conn: &mut SqliteConnection, list_id: Option<i64>) -> Result<usize> {
+    let members = backlog_members(conn)
+        .await?
+        .into_iter()
+        .filter(|item| item.list_id == list_id)
+        .collect::<Vec<_>>();
+    set_backlog_positions(conn, &members).await?;
+    Ok(members.len())
+}
+
 pub async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> Result<Value> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let item = insert(&mut tx, kind, data, None).await?;
@@ -398,12 +503,7 @@ pub async fn insert(
         Kind::Step => {
             let task = owner.expect("a new step needs a task").id;
             exists(conn, Kind::Task, task).await?;
-            let position: i64 = sqlx::query_scalar(
-                "SELECT coalesce(max(position), -1) + 1 FROM steps WHERE task_id = ?",
-            )
-            .bind(task)
-            .fetch_one(&mut *conn)
-            .await?;
+            let position = next_step_position(conn, task).await?;
             columns.extend([("task_id", json!(task)), ("position", json!(position))]);
         }
         Kind::Comment => {
@@ -427,13 +527,7 @@ pub async fn insert(
                 .iter()
                 .find(|(name, _)| *name == "backlog_list_id")
                 .and_then(|(_, value)| value.as_i64());
-            let members = backlog_members(conn)
-                .await?
-                .into_iter()
-                .filter(|item| item.list_id == list)
-                .collect::<Vec<_>>();
-            set_backlog_positions(conn, &members).await?;
-            columns.push(("backlog_position", json!(members.len())));
+            columns.push(("backlog_position", json!(append_backlog(conn, list).await?)));
         }
         _ => {}
     }
@@ -462,6 +556,36 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Resu
     exists(&mut tx, kind, id).await?;
     let timestamp = now();
     let (mut columns, environment_ids) = columns(&mut tx, kind, Some(id), data, &timestamp).await?;
+    if let Some(task_id) = columns
+        .iter()
+        .find(|(name, _)| *name == "task_id")
+        .and_then(|(_, value)| value.as_i64())
+    {
+        let current: i64 = sqlx::query_scalar("SELECT task_id FROM steps WHERE id = ?")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if current != task_id {
+            columns.push((
+                "position",
+                json!(next_step_position(&mut tx, task_id).await?),
+            ));
+        }
+    }
+    if let Some((_, value)) = columns.iter().find(|(name, _)| *name == "backlog_list_id") {
+        let list = value.as_i64();
+        let sql = format!("SELECT backlog_list_id FROM {} WHERE id = ?", kind.table());
+        let current: Option<i64> = sqlx::query_scalar(&sql)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if current != list {
+            columns.push((
+                "backlog_position",
+                json!(append_backlog(&mut tx, list).await?),
+            ));
+        }
+    }
     if !matches!(kind, Kind::Environment | Kind::BacklogList) {
         columns.push(("updated_at", json!(timestamp)));
     }
@@ -512,6 +636,21 @@ pub async fn add_step(pool: &SqlitePool, task_id: i64, data: Value) -> Result<Va
     Ok(item)
 }
 
+pub async fn add_steps(pool: &SqlitePool, task_id: i64, steps: Vec<Value>) -> Result<Vec<Value>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    exists(&mut tx, Kind::Task, task_id).await?;
+    let owner = Some(ParentRef {
+        kind: Kind::Task,
+        id: task_id,
+    });
+    let mut items = Vec::with_capacity(steps.len());
+    for step in steps {
+        items.push(insert(&mut tx, Kind::Step, step, owner).await?);
+    }
+    tx.commit().await?;
+    Ok(items)
+}
+
 pub async fn add_comment(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Result<Value> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let item = insert(&mut tx, Kind::Comment, data, Some(ParentRef { kind, id })).await?;
@@ -519,7 +658,30 @@ pub async fn add_comment(pool: &SqlitePool, kind: Kind, id: i64, data: Value) ->
     Ok(item)
 }
 
-pub async fn delete(pool: &SqlitePool, kind: Kind, id: i64) -> Result<()> {
+async fn delete_counts(conn: &mut SqliteConnection) -> Result<Vec<(&'static str, i64)>> {
+    // shortcut: count the actual rows removed by SQLite; use per-subtree counts if the database grows.
+    let mut counts = Vec::new();
+    for table in [
+        "goals",
+        "projects",
+        "tasks",
+        "steps",
+        "routines",
+        "comments",
+        "routine_ticks",
+        "step_environments",
+        "environments",
+        "backlog_lists",
+    ] {
+        let count = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&mut *conn)
+            .await?;
+        counts.push((table, count));
+    }
+    Ok(counts)
+}
+
+pub async fn delete(pool: &SqlitePool, kind: Kind, id: i64) -> Result<BTreeMap<&'static str, i64>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if kind == Kind::BacklogList {
         exists(&mut tx, kind, id).await?;
@@ -537,6 +699,7 @@ pub async fn delete(pool: &SqlitePool, kind: Kind, id: i64) -> Result<()> {
             sqlx::query(&sql).bind(id).execute(&mut *tx).await?;
         }
     }
+    let before = delete_counts(&mut tx).await?;
     let sql = format!("DELETE FROM {} WHERE id = ?", kind.table());
     if sqlx::query(&sql)
         .bind(id)
@@ -545,13 +708,22 @@ pub async fn delete(pool: &SqlitePool, kind: Kind, id: i64) -> Result<()> {
         .rows_affected()
         == 0
     {
-        return Err(Error::missing(kind.table()));
+        return Err(kind.missing(id));
     }
+    let after = delete_counts(&mut tx).await?;
+    let deleted = before
+        .into_iter()
+        .zip(after)
+        .filter_map(|((table, before), (_, after))| {
+            (before != after).then_some((table, before - after))
+        })
+        .collect();
     tx.commit().await?;
-    Ok(())
+    Ok(deleted)
 }
 
-pub async fn reorder_steps(pool: &SqlitePool, task_id: i64, ids: Vec<i64>) -> Result<()> {
+pub async fn reorder_steps(pool: &SqlitePool, task_id: i64, data: Value) -> Result<()> {
+    let ids: Vec<i64> = argument(&data, "step_ids", "an array of integers")?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     exists(&mut tx, Kind::Task, task_id).await?;
     let existing: Vec<i64> =
@@ -595,25 +767,23 @@ async fn set_backlog_positions(
     Ok(())
 }
 
-#[derive(Deserialize)]
-pub struct Move {
-    kind: Kind,
-    id: i64,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    list_id: Option<i64>,
-    index: i64,
-}
-
-pub async fn move_backlog(pool: &SqlitePool, movement: Move) -> Result<()> {
-    let Move {
-        kind,
-        id,
-        list_id,
-        index,
-    } = movement;
-    if !matches!(kind, Kind::Task | Kind::Project) {
-        return Err(Error::invalid("Only projects and tasks can be moved"));
-    }
+pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
+    let kind = Kind::parse(
+        &argument::<String>(&data, "kind", "a string")?,
+        " for backlog move",
+        &[Kind::Project, Kind::Task],
+    )?;
+    let id = argument(&data, "id", "an integer")?;
+    let index: i64 = argument(&data, "index", "an integer")?;
+    let list_id = match data.get("list_id") {
+        None => return Err(Error::required("list_id")),
+        Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .ok_or_else(|| Error::expected("list_id", "an integer or null"))?,
+        ),
+    };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     exists(&mut tx, kind, id).await?;
     if let Some(id) = list_id {
@@ -650,48 +820,66 @@ pub async fn move_backlog(pool: &SqlitePool, movement: Move) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct TickResult {
+    pub tick: DayTick,
+    pub today: DayTick,
+    pub streak: usize,
+}
+
 pub async fn tick(
     pool: &SqlitePool,
     id: i64,
-    day: NaiveDate,
-    value: Option<&str>,
-) -> Result<DayTick> {
+    day: Option<NaiveDate>,
+    value: &str,
+) -> Result<TickResult> {
     let today = today();
-    if let Some(value) = value {
-        if day > today {
-            return Err(Error::invalid("Cannot tick a future date"));
-        }
-        if !matches!(value, "check" | "failed" | "skipped") {
-            return Err(Error::invalid("Invalid tick value"));
-        }
+    let day = day.unwrap_or(today);
+    if !TICK_VALUES.contains(&value) {
+        return Err(Error::choice("tick value", value, "", TICK_VALUES));
+    }
+    if value != "clear" && day > today {
+        return Err(Error::invalid("Cannot tick a future date"));
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let routine: Routine = sqlx::query_as("SELECT * FROM routines WHERE id = ?")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| Error::missing("Routine"))?;
-    let tick = if let Some(value) = value {
-        sqlx::query_as(
-            "INSERT INTO routine_ticks (routine_id, date, value, manual, ticked_at) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (routine_id, date) DO UPDATE SET value = excluded.value, manual = excluded.manual, ticked_at = excluded.ticked_at
-             RETURNING date, value, manual, ticked_at",
-        ).bind(id).bind(day).bind(value).bind(day < today).bind(now()).fetch_one(&mut *tx).await?
-    } else {
+        .ok_or_else(|| Kind::Routine.missing(id))?;
+    if value == "clear" {
         sqlx::query("DELETE FROM routine_ticks WHERE routine_id = ? AND date = ?")
             .bind(id)
             .bind(day)
             .execute(&mut *tx)
             .await?;
-        Calendar {
-            schedule: routine.schedule,
-            building: routine.item.status == "building",
-            created: local_date(&routine.item.created_at),
-            today,
-            ticks: None,
-        }
-        .day(day)
+    } else {
+        sqlx::query(
+            "INSERT INTO routine_ticks (routine_id, date, value, manual, ticked_at) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (routine_id, date) DO UPDATE SET value = excluded.value, manual = excluded.manual, ticked_at = excluded.ticked_at",
+        ).bind(id).bind(day).bind(value).bind(day < today).bind(now()).execute(&mut *tx).await?;
+    }
+    let ticks: BTreeMap<_, _> = sqlx::query_as::<_, DayTick>(
+        "SELECT date, value, manual, ticked_at FROM routine_ticks WHERE routine_id = ?",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|tick| (tick.date, tick))
+    .collect();
+    let calendar = Calendar {
+        schedule: routine.schedule,
+        building: routine.item.status == "building",
+        created: local_date(&routine.item.created_at),
+        today,
+        ticks: Some(&ticks),
+    };
+    let result = TickResult {
+        tick: calendar.day(day),
+        today: calendar.day(today),
+        streak: calendar.streak(),
     };
     tx.commit().await?;
-    Ok(tick)
+    Ok(result)
 }
