@@ -415,6 +415,8 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 The MCP endpoint is `/mcp` over stateless streamable HTTP, supporting only protocol version `2026-07-28`. Requests require the `MCP-Protocol-Version` and `Mcp-Method` headers and protocol version, client capabilities and client info in `_meta`; `tools/call` also requires the tool name in `Mcp-Name`. There is no initialize handshake or session. Responses use JSON. GET and DELETE are not supported. Tools share validation and mutations with REST. Results are JSON in text content. Tool errors set `isError: true` and carry the error message in text content.
 
+Tools declare read-only, additive, in-place modification, or destructive annotations; all are limited to the local database.
+
 | Tool | Arguments | Returns |
 |---|---|---|
 | `get_focus` | `env_id?: Id, show_done?: boolean, compact?: boolean` | Compact Focus by default. Pass `compact: false` for full `Focus`. |

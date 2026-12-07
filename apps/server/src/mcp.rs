@@ -1,18 +1,18 @@
 use std::{borrow::Cow, sync::Arc};
 
+use chrono::NaiveDate;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
         ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
-        Tool,
+        Tool, ToolAnnotations,
     },
     service::RequestContext,
     transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
     },
 };
-use chrono::NaiveDate;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -75,10 +75,35 @@ pub fn service(pool: SqlitePool) -> StreamableHttpService<Mcp, NeverSessionManag
 }
 
 fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
+    let (read_only, destructive, idempotent) = match name {
+        "get_focus" | "get_backlog" | "list_goals" | "list_routines" | "list_environments"
+        | "get_item" | "search_tasks" | "list_comments" => (true, false, true),
+        "create_goal" | "create_project" | "create_task" | "create_routine" | "add_step"
+        | "add_steps" | "add_comment" => (false, false, false),
+        "update_goal" | "update_project" | "update_task" | "update_routine" | "update_step"
+        | "edit_comment" | "tick_routine" => (false, false, true),
+        "delete_item" | "delete_comment" => (false, true, true),
+        _ => panic!("missing annotations for {name}"),
+    };
+    let title = name
+        .split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().unwrap().to_uppercase().collect::<String>() + chars.as_str()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     Tool::new(
         name,
         description.to_owned(),
         schema.as_object().unwrap().clone(),
+    )
+    .with_annotations(
+        ToolAnnotations::with_title(title)
+            .read_only(read_only)
+            .destructive(destructive)
+            .idempotent(idempotent)
+            .open_world(false),
     )
 }
 
@@ -357,10 +382,11 @@ fn runs(days: &Value) -> Value {
             _ => runs.push((date, date, &day["value"])),
         }
     }
-    json!(runs
-        .into_iter()
-        .map(|(from, to, value)| json!({ "from": from, "to": to, "value": value }))
-        .collect::<Vec<_>>())
+    json!(
+        runs.into_iter()
+            .map(|(from, to, value)| json!({ "from": from, "to": to, "value": value }))
+            .collect::<Vec<_>>()
+    )
 }
 
 impl ServerHandler for Mcp {
@@ -408,6 +434,70 @@ impl ServerHandler for Mcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_list_has_annotations() {
+        let result = serde_json::to_value(ListToolsResult::with_all_items(tools())).unwrap();
+        let tools = result["tools"].as_array().unwrap();
+        let read_only = [
+            "get_focus",
+            "get_backlog",
+            "list_goals",
+            "list_routines",
+            "list_environments",
+            "get_item",
+            "search_tasks",
+            "list_comments",
+        ];
+        let additive = [
+            "create_goal",
+            "create_project",
+            "create_task",
+            "create_routine",
+            "add_step",
+            "add_steps",
+            "add_comment",
+        ];
+        let modifying = [
+            "update_goal",
+            "update_project",
+            "update_task",
+            "update_routine",
+            "update_step",
+            "edit_comment",
+            "tick_routine",
+        ];
+        let destructive = ["delete_item", "delete_comment"];
+        assert_eq!(tools.len(), 24);
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let annotations = &tool["annotations"];
+            assert!(!annotations["title"].as_str().unwrap().is_empty(), "{name}");
+            assert_eq!(
+                annotations["readOnlyHint"],
+                read_only.contains(&name),
+                "{name}"
+            );
+            assert_eq!(
+                annotations["destructiveHint"],
+                destructive.contains(&name),
+                "{name}"
+            );
+            assert_eq!(
+                annotations["idempotentHint"],
+                !additive.contains(&name),
+                "{name}"
+            );
+            assert_eq!(annotations["openWorldHint"], false, "{name}");
+            assert!(
+                read_only.contains(&name)
+                    || additive.contains(&name)
+                    || modifying.contains(&name)
+                    || destructive.contains(&name),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn routine_days_become_runs_for_mcp() {
