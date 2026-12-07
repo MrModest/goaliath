@@ -19,32 +19,35 @@ import {
   useUpdateTask,
 } from "@/lib/api"
 import type { BacklogItem, Id, TaskStatus } from "@/lib/api-types"
+import { DropLine, type Edge } from "@/components/drag"
 import { InlineName } from "./inline-name"
 
 export type List = { id: Id | null; name: string; items: BacklogItem[] }
 export const listKey = (id: List["id"]) => `list-${id ?? "general"}`
 export const sortKey = (id: List["id"]) => `sort-${listKey(id)}`
-const itemKey = ({ kind, id }: BacklogItem) => `${kind}-${id}`
+export const itemKey = ({ kind, id }: BacklogItem) => `${kind}-${id}`
 
 export function BacklogList({
   list,
   lists,
   moving,
+  dropAt,
   onMove,
 }: {
   list: List
   lists: List[]
   moving: boolean
+  dropAt: string | null
   onMove: (item: BacklogItem, from: List, to: List, index: number) => void
 }) {
-  const { setNodeRef, isOver } = useDroppable({ id: listKey(list.id) })
+  const { setNodeRef } = useDroppable({ id: listKey(list.id) })
   const create = useCreateTask()
   const [addingTask, setAddingTask] = useState(false)
 
   return (
     <section
       ref={setNodeRef}
-      className={`min-w-0 rounded-xl border border-border ${isOver ? "ring-2 ring-primary" : ""}`}
+      className={`min-w-0 rounded-xl border border-border ${dropAt === `${listKey(list.id)}|bottom` ? "drag-source" : ""}`}
     >
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
         {list.id === null ? (
@@ -68,6 +71,7 @@ export function BacklogList({
               item={item}
               destinations={lists.filter(({ id }) => id !== list.id)}
               moving={moving}
+              dropEdge={dropAt?.startsWith(`${itemKey(item)}|`) && (dropAt.split("|")[1] as Edge)}
               onMove={(target) =>
                 onMove(item, list, target, target.items.length)
               }
@@ -163,11 +167,13 @@ function BacklogRow({
   item,
   destinations,
   moving,
+  dropEdge,
   onMove,
 }: {
   item: BacklogItem
   destinations: List[]
   moving: boolean
+  dropEdge?: Edge | false
   onMove: (target: List) => void
 }) {
   const task = useUpdateTask(item.id)
@@ -177,8 +183,6 @@ function BacklogRow({
     setActivatorNodeRef,
     attributes,
     listeners,
-    transform,
-    transition,
     isDragging,
   } = useSortable({
     id: itemKey(item),
@@ -190,14 +194,9 @@ function BacklogRow({
   return (
     <li
       ref={setNodeRef}
-      style={{
-        transform: transform
-          ? `translate3d(${transform.x}px, ${transform.y}px, 0)`
-          : undefined,
-        transition,
-      }}
-      className={`relative grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 border-t border-border bg-background px-3 py-2 text-sm md:grid-cols-[auto_minmax(0,5fr)_minmax(0,4fr)_7rem_2rem] md:gap-x-3 md:py-1 ${isDragging ? "z-10 shadow-md ring-1 ring-primary" : ""}`}
+      className={`relative grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 border-t border-border bg-background px-3 py-2 text-sm md:grid-cols-[auto_minmax(0,5fr)_minmax(0,4fr)_7rem_2rem] md:gap-x-3 md:py-1 ${isDragging ? "drag-source" : ""}`}
     >
+      <DropLine edge={dropEdge} />
       <button
         type="button"
         ref={setActivatorNodeRef}

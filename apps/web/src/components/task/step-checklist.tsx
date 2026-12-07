@@ -2,6 +2,8 @@ import { useState } from "react"
 import {
   closestCenter,
   DndContext,
+  DragOverlay,
+  type DragMoveEvent,
   KeyboardSensor,
   PointerSensor,
   useSensor,
@@ -17,6 +19,7 @@ import {
 import { GripVertical, Plus, Trash2 } from "lucide-react"
 import { DatePicker, EnvMultiSelect, PinButton, StepCircle } from "@/components"
 import { StepPreview } from "@/components/chips"
+import { DropLine, edgeOf, finalIndex, type Edge } from "@/components/drag"
 import {
   useCreateStep,
   useDeleteStep,
@@ -46,6 +49,16 @@ export function StepChecklist({
   )
   const structureBusy = create.isPending || reorder.isPending
   const parsed = parseStep(entry, environments, today)
+  const [dragging, setDragging] = useState<Step | null>(null)
+  const [drop, setDrop] = useState<{ id: number; edge: Edge } | null>(null)
+
+  function resolveDrop({ active, over }: DragMoveEvent) {
+    if (!over) return null
+    const from = ids.indexOf(Number(active.id))
+    const edge = edgeOf(active, over)
+    const to = finalIndex(from, ids.indexOf(Number(over.id)) + Number(edge === "bottom"))
+    return from < 0 || to === from ? null : { id: Number(over.id), edge, from, to }
+  }
 
   return (
     <section aria-labelledby="task-steps">
@@ -62,12 +75,27 @@ export function StepChecklist({
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
-        onDragEnd={({ active, over }) => {
-          if (!over || active.id === over.id || structureBusy) return
-          const from = ids.indexOf(Number(active.id))
-          const to = ids.indexOf(Number(over.id))
-          if (from >= 0 && to >= 0)
-            reorder.mutate({ step_ids: arrayMove(ids, from, to) })
+        onDragStart={({ active }) =>
+          setDragging(task.steps.find(({ id }) => id === active.id) ?? null)
+        }
+        onDragMove={(event) =>
+          setDrop((current) => {
+            const next = resolveDrop(event)
+            return current?.id === next?.id && current?.edge === next?.edge
+              ? current
+              : next && { id: next.id, edge: next.edge }
+          })
+        }
+        onDragCancel={() => {
+          setDragging(null)
+          setDrop(null)
+        }}
+        onDragEnd={(event) => {
+          setDragging(null)
+          setDrop(null)
+          const next = resolveDrop(event)
+          if (next && !structureBusy)
+            reorder.mutate({ step_ids: arrayMove(ids, next.from, next.to) })
         }}
       >
         <SortableContext items={ids} strategy={verticalListSortingStrategy}>
@@ -79,10 +107,18 @@ export function StepChecklist({
                 environments={environments}
                 today={today}
                 structureBusy={structureBusy}
+                dropEdge={drop?.id === step.id && drop.edge}
               />
             ))}
           </ul>
         </SortableContext>
+        <DragOverlay dropAnimation={null}>
+          {dragging && (
+            <div className="drag-preview">
+              <span>{dragging.text}</span>
+            </div>
+          )}
+        </DragOverlay>
       </DndContext>
       {reorder.error && (
         <p className="field-error" role="alert">
@@ -141,11 +177,13 @@ function StepRow({
   environments,
   today,
   structureBusy,
+  dropEdge,
 }: {
   step: Step
   environments: Environment[]
   today: DateStr
   structureBusy: boolean
+  dropEdge?: Edge | false
 }) {
   const update = useUpdateStep(step.id)
   const remove = useDeleteStep(step.id)
@@ -153,9 +191,6 @@ function StepRow({
   const complete = step.status === "done" || step.status === "skip"
   const busy = remove.isPending
   const sortable = useSortable({ id: step.id, disabled: busy || structureBusy })
-  const transform = sortable.transform
-    ? `translate3d(${sortable.transform.x}px, ${sortable.transform.y}px, 0)`
-    : undefined
 
   function deleteStep() {
     if (!busy && !structureBusy && window.confirm(`Delete “${step.text}”?`)) {
@@ -166,13 +201,9 @@ function StepRow({
   return (
     <li
       ref={sortable.setNodeRef}
-      className="group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1.5 hover:bg-muted/30"
-      style={{
-        transform,
-        transition: sortable.transition,
-        zIndex: sortable.isDragging ? 1 : undefined,
-      }}
+      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1.5 hover:bg-muted/30 ${sortable.isDragging ? "drag-source" : ""}`}
     >
+      <DropLine edge={dropEdge} />
       <button
         type="button"
         ref={sortable.setActivatorNodeRef}

@@ -352,7 +352,12 @@ export function useCreateStep(taskId: Api.Id) {
   return useWrite<Api.CreateStep, Api.Step>("POST", `/tasks/${taskId}/steps`)
 }
 export function useReorderSteps(taskId: Api.Id) {
-  return useWrite<Api.ReorderSteps, void>("PUT", `/tasks/${taskId}/steps/order`)
+  return useWrite<Api.ReorderSteps, void>("PUT", `/tasks/${taskId}/steps/order`, {
+    optimistic: (client, { step_ids }) =>
+      client.setQueryData<Api.TaskDetail>(["api", `/tasks/${taskId}`], (task) =>
+        task && { ...task, steps: step_ids.flatMap((id) => task.steps.filter((step) => step.id === id)) }
+      ),
+  })
 }
 export function useUpdateStep(id: Api.Id) {
   return useWrite<Api.UpdateStep, Api.Step>("PATCH", `/steps/${id}`, {
@@ -476,7 +481,24 @@ export function useParents(
   })
 }
 export function useMoveBacklogItem() {
-  return useWrite<Api.BacklogMove, void>("POST", "/backlog/move")
+  return useWrite<Api.BacklogMove, void>("POST", "/backlog/move", {
+    optimistic: (client, { kind, id, list_id, index }) =>
+      client.setQueryData<Api.Backlog>(["api", "/backlog"], (data) => {
+        if (!data) return data
+        let moved: Api.BacklogItem | undefined
+        const take = (items: Api.BacklogItem[]) =>
+          items.filter((item) => {
+            if (item.kind !== kind || item.id !== id) return true
+            moved = item
+            return false
+          })
+        const general = take(data.general)
+        const lists = data.lists.map((list) => ({ ...list, items: take(list.items) }))
+        if (!moved) return data
+        ;(list_id === null ? general : lists.find((list) => list.id === list_id)?.items)?.splice(index, 0, moved)
+        return { general, lists }
+      }),
+  })
 }
 
 export function useTask(id: Api.Id, enabled = true) {

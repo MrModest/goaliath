@@ -14,9 +14,10 @@ use axum::{
         Path, Query, State,
         rejection::{JsonRejection, PathRejection, QueryRejection},
     },
-    http::StatusCode,
+    http::{StatusCode, header},
+    middleware,
     response::{IntoResponse, Response},
-    routing::{any, get, patch, post, put},
+    routing::{any, get, get_service, patch, post, put},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -25,6 +26,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use tower_http::{
+    compression::CompressionLayer,
     cors::CorsLayer,
     services::{ServeDir, ServeFile},
 };
@@ -323,11 +325,53 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = env::var_os("GOALIATH_STATIC_DIR").map(PathBuf::from) {
         // Missing hashed assets must 404, not fall back to index.html (stale tabs after a redeploy).
         app = app
-            .nest_service("/assets", ServeDir::new(dir.join("assets")))
-            .fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html"))));
+            .nest_service(
+                "/assets",
+                get_service(
+                    ServeDir::new(dir.join("assets"))
+                        .precompressed_br()
+                        .precompressed_gzip(),
+                )
+                .layer(middleware::map_response(
+                    |mut response: Response| async move {
+                        if response.status().is_success() {
+                            response.headers_mut().insert(
+                                header::CACHE_CONTROL,
+                                "public, max-age=31536000, immutable".parse().unwrap(),
+                            );
+                        }
+                        response
+                    },
+                )),
+            )
+            .fallback_service(
+                get_service(
+                    ServeDir::new(&dir)
+                        .precompressed_br()
+                        .precompressed_gzip()
+                        .fallback(
+                            ServeFile::new(dir.join("index.html"))
+                                .precompressed_br()
+                                .precompressed_gzip(),
+                        ),
+                )
+                .layer(middleware::map_response(
+                    |mut response: Response| async move {
+                        response
+                            .headers_mut()
+                            .insert(header::CACHE_CONTROL, "no-cache".parse().unwrap());
+                        response
+                    },
+                )),
+            );
     }
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("Goaliath listening on {}", listener.local_addr()?);
-    axum::serve(listener, app.layer(CorsLayer::permissive())).await?;
+    axum::serve(
+        listener,
+        app.layer(CompressionLayer::new())
+            .layer(CorsLayer::permissive()),
+    )
+    .await?;
     Ok(())
 }

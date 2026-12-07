@@ -8,7 +8,7 @@ import { useCreateProject, useCreateRoutine, useCreateTask, useUpdateProject, us
 import type { Breadcrumb as Crumbs, GoalColor, ParentRef, TreeNode } from "@/lib/api-types"
 import { DeleteMenu, type DetailDeletion } from "./delete-menu"
 
-export function DetailLayout({ breadcrumb, header, description, properties, children, comments, commentsRight = false, mobilePropertiesLast = false, deletion }: { breadcrumb: ReactNode; header: ReactNode; description: ReactNode; properties?: ReactNode; children: ReactNode; comments: ReactNode; commentsRight?: boolean; mobilePropertiesLast?: boolean; deletion?: DetailDeletion }) {
+export function DetailLayout({ breadcrumb, header, description, properties, children, comments, mobilePropertiesLast = false, deletion }: { breadcrumb: ReactNode; header: ReactNode; description: ReactNode; properties?: ReactNode; children: ReactNode; comments: ReactNode; mobilePropertiesLast?: boolean; deletion?: DetailDeletion }) {
   const columns = mobilePropertiesLast ? "lg:grid-cols-[minmax(0,1fr)_300px]" : "md:grid-cols-[minmax(0,1fr)_300px]"
   return <div className={`mx-auto grid max-w-7xl gap-8 p-5 md:p-8 ${columns}`}>
     <div className="min-w-0">
@@ -21,9 +21,9 @@ export function DetailLayout({ breadcrumb, header, description, properties, chil
       <div className="mb-6">{description}</div>
       {!mobilePropertiesLast && <div className="mb-6 md:hidden">{properties}</div>}
       {children}
-      {!commentsRight && <div className="mt-8">{comments}</div>}
+      <div className="mt-8">{comments}</div>
     </div>
-    <aside className="space-y-6"><div className={mobilePropertiesLast ? undefined : "hidden md:block"}>{properties}</div>{commentsRight && comments}</aside>
+    <aside className="space-y-6"><div className={mobilePropertiesLast ? undefined : "hidden md:block"}>{properties}</div></aside>
   </div>
 }
 
@@ -54,16 +54,16 @@ export function Title({ name, onSave }: { name: string; onSave: (name: string) =
 
 export { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect }
 
-export function Contents({ nodes }: { nodes: TreeNode[] }) {
+export function Contents({ nodes, folded = false }: { nodes: TreeNode[]; folded?: boolean }) {
   return <div className="tree">
     <div className="tree-head"><span>Name</span><span>Status</span><span>Progress</span><span className="text-center">Pin</span></div>
-    {nodes.map(node => <Node key={`${node.kind}:${node.id}`} node={node} />)}
+    {nodes.map(node => <Node key={`${node.kind}:${node.id}`} node={node} folded={folded} />)}
     {!nodes.length && <p className="empty-state">Nothing here yet. Add a task, project or routine below.</p>}
   </div>
 }
 
-function Node({ node, depth = 0 }: { node: TreeNode; depth?: number }) {
-  const [open, setOpen] = useState(true)
+function Node({ node, depth = 0, folded }: { node: TreeNode; depth?: number; folded: boolean }) {
+  const [open, setOpen] = useState(!folded)
   const project = useUpdateProject(node.id), task = useUpdateTask(node.id), routine = useUpdateRoutine(node.id)
   const update = (patch: { pinned: boolean }) => node.kind === "project" ? project.mutate(patch) : node.kind === "task" ? task.mutate(patch) : routine.mutate(patch)
   const done = node.status === "done" || node.status === "cancelled" || node.status === "accomplished"
@@ -83,7 +83,7 @@ function Node({ node, depth = 0 }: { node: TreeNode; depth?: number }) {
       <div className="max-md:hidden">{node.kind === "routine" ? <span className="text-xs text-muted-foreground">{node.streak} in a row</span> : <ProgressBar progress={node.progress} />}</div>
       <div className="flex justify-center"><PinButton pinned={node.pinned} onChange={pinned => update({ pinned })} /></div>
     </div>
-    {node.kind === "project" && open && node.children.map(child => <Node key={`${child.kind}:${child.id}`} node={child} depth={depth + 1} />)}
+    {node.kind === "project" && open && node.children.map(child => <Node key={`${child.kind}:${child.id}`} node={child} depth={depth + 1} folded={folded} />)}
   </>
 }
 

@@ -50,7 +50,7 @@ export function BoardColumn({
       id={`board-panel-${column.id}`}
       ref={setNodeRef}
       aria-label={columnLabels[column.id]}
-      className={`${selected ? "" : "hidden"} min-h-32 min-w-0 space-y-2 rounded-xl md:block md:bg-muted/40 md:p-2 ${isOver ? "ring-2 ring-primary" : ""}`}
+      className={`${selected ? "" : "hidden"} min-h-32 min-w-0 space-y-2 rounded-xl md:block md:bg-sunken md:p-2 ${isOver ? "ring-2 ring-primary" : ""}`}
     >
       <h2 className="hidden flex-wrap items-center gap-1 px-1 py-1 md:flex">
         {statuses.map((status) => (
