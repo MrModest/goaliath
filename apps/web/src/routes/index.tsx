@@ -32,16 +32,23 @@ function pinHoveredStep(event: KeyboardEvent) {
     event.metaKey ||
     event.ctrlKey ||
     event.altKey
-  ) return
+  )
+    return
 
   const target = event.target
   if (
     target instanceof HTMLElement &&
     (target.isContentEditable || target.closest("input, textarea, select"))
-  ) return
-  if (document.querySelector("dialog[open], [role='dialog'][aria-modal='true']")) return
+  )
+    return
+  if (
+    document.querySelector("dialog[open], [role='dialog'][aria-modal='true']")
+  )
+    return
 
-  const pin = document.querySelector<HTMLButtonElement>(".focus-step:hover .pin-button")
+  const pin = document.querySelector<HTMLButtonElement>(
+    ".focus-step:hover .pin-button"
+  )
   if (pin) {
     event.preventDefault()
     pin.click()
@@ -64,8 +71,11 @@ function FocusPage() {
   const open = (step: { status: string }) =>
     step.status === "todo" || step.status === "wip"
   const due = data?.due.flatMap((group) => group.steps).filter(open) ?? []
-  const overdue = due.filter((step) => step.due && step.due < data!.today).length
-  const pinned = data?.pinned.flatMap((group) => group.steps).filter(open).length ?? 0
+  const overdue = data
+    ? due.filter((step) => step.due && step.due < data.today).length
+    : 0
+  const pinned =
+    data?.pinned.flatMap((group) => group.steps).filter(open).length ?? 0
 
   function reportError(error: Error) {
     setWriteError(error.message)
@@ -78,7 +88,9 @@ function FocusPage() {
           <h1>Focus</h1>
           {data && (
             <p className="focus-summary">
-              <time dateTime={data.today}>{dateFormat.format(new Date(data.today))}</time>
+              <time dateTime={data.today}>
+                {dateFormat.format(new Date(data.today))}
+              </time>
               <span data-overdue={overdue > 0}>{overdue} overdue</span>
               <span>{due.length - overdue} due today</span>
               <span>{data.counts.routines} routines</span>
@@ -89,7 +101,11 @@ function FocusPage() {
 
         <div className="focus-toolbar">
           <nav className="focus-filters" aria-label="Task environment">
-            <Link to="/" search={{}} aria-current={env === undefined ? "true" : undefined}>
+            <Link
+              to="/"
+              search={{}}
+              activeOptions={{ exact: true, includeSearch: true }}
+            >
               Anywhere
             </Link>
             {environments.map((environment) => (
@@ -97,15 +113,20 @@ function FocusPage() {
                 key={environment.id}
                 to="/"
                 search={{ env: environment.id }}
-                aria-current={env === environment.id ? "true" : undefined}
+                activeOptions={{ exact: true, includeSearch: true }}
               >
-                <span aria-hidden="true">{environment.emoji}</span> {environment.name}
+                <span aria-hidden="true">{environment.emoji}</span>{" "}
+                {environment.name}
               </Link>
             ))}
           </nav>
           <div className="focus-visibility">
             Done steps {showDone ? "visible" : "hidden"} ·{" "}
-            <button type="button" className="text-action" onClick={() => setShowDone(!showDone)}>
+            <button
+              type="button"
+              className="text-action"
+              onClick={() => setShowDone(!showDone)}
+            >
               {showDone ? "Hide" : "Show"}
             </button>
           </div>
@@ -114,16 +135,28 @@ function FocusPage() {
         {writeError && (
           <div className="focus-error" role="alert">
             <span>{writeError}</span>
-            <button type="button" className="text-action" onClick={() => setWriteError(undefined)}>
+            <button
+              type="button"
+              className="text-action"
+              onClick={() => setWriteError(undefined)}
+            >
               Dismiss
             </button>
           </div>
         )}
-        {isPending && <p className="focus-empty" role="status">Loading Focus…</p>}
+        {isPending && (
+          <p className="focus-empty" role="status">
+            Loading Focus…
+          </p>
+        )}
         {error && (
           <div className="focus-error" role="alert">
             <span>{error.message}</span>
-            <button type="button" className="text-action" onClick={() => void refetch()}>
+            <button
+              type="button"
+              className="text-action"
+              onClick={() => void refetch()}
+            >
               Retry
             </button>
           </div>
@@ -158,9 +191,15 @@ function FocusPage() {
               </h2>
               <div className="focus-cards">
                 {data.routines.map((group) => (
-                  <FocusRoutineCard key={`${group.parent.kind}:${group.parent.id}`} group={group} onError={reportError} />
+                  <FocusRoutineCard
+                    key={`${group.parent.kind}:${group.parent.id}`}
+                    group={group}
+                    onError={reportError}
+                  />
                 ))}
-                {!data.routines.length && <p className="focus-empty">No routines scheduled.</p>}
+                {!data.routines.length && (
+                  <p className="focus-empty">No routines scheduled.</p>
+                )}
               </div>
             </section>
             <section aria-labelledby="focus-pinned">

@@ -1,0 +1,218 @@
+import { useDraggable, useDroppable } from "@dnd-kit/core"
+import { Link } from "@tanstack/react-router"
+import { GripVertical, MessageSquare, Pin } from "lucide-react"
+import {
+  Breadcrumb,
+  DueChip,
+  KindIcon,
+  StatusBadge,
+  StatusSelect,
+  StepSegments,
+} from "@/components"
+import type {
+  Board,
+  BoardColumnId,
+  Breadcrumb as Crumbs,
+  DateStr,
+  TaskStatus,
+  TaskSummary,
+} from "@/lib/api-types"
+
+export const columnStatuses = {
+  todo: ["todo"],
+  in_progress: ["in_progress"],
+  paused_blocked: ["paused", "blocked"],
+  done_cancelled: ["done", "cancelled"],
+} as const satisfies Record<BoardColumnId, readonly TaskStatus[]>
+
+export const columnLabels: Record<BoardColumnId, string> = {
+  todo: "To do",
+  in_progress: "In progress",
+  paused_blocked: "Paused / Blocked",
+  done_cancelled: "Done / Cancelled",
+}
+
+export function BoardColumn({
+  column,
+  selected,
+  today,
+  changeStatus,
+  busy,
+}: {
+  column: Board["columns"][number]
+  selected: boolean
+  today: DateStr
+  changeStatus: (status: TaskStatus, taskId: number) => void
+  busy: boolean
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: column.id })
+  const statuses = columnStatuses[column.id]
+  return (
+    <section
+      id={`board-panel-${column.id}`}
+      ref={setNodeRef}
+      aria-label={columnLabels[column.id]}
+      className={`${selected ? "" : "hidden"} min-h-32 min-w-0 space-y-2 rounded-xl md:block md:bg-muted/40 md:p-2 ${isOver ? "ring-2 ring-primary" : ""}`}
+    >
+      <h2 className="hidden flex-wrap items-center gap-1 px-1 py-1 md:flex">
+        {statuses.map((status) => (
+          <StatusBadge key={status} status={status} />
+        ))}
+        <span className="ml-auto text-xs text-muted-foreground">
+          {column.task_count}
+          {column.id === "done_cancelled" && " this week"}
+        </span>
+      </h2>
+      {column.items.map((item) =>
+        item.kind === "task" ? (
+          <TaskCard
+            key={`task-${item.task.id}`}
+            task={item.task}
+            crumbs={item.breadcrumb}
+            today={today}
+            statuses={statuses}
+            changeStatus={changeStatus}
+            busy={busy}
+          />
+        ) : (
+          <div
+            key={`project-${item.project.id}`}
+            className="space-y-2 rounded-xl border border-primary/25 bg-primary/7 p-2"
+          >
+            <div className="space-y-0.5 px-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <Link
+                  to="/projects/$projectId"
+                  params={{ projectId: String(item.project.id) }}
+                  className="flex min-w-0 items-center gap-1.5 text-sm font-semibold wrap-anywhere hover:underline"
+                >
+                  <KindIcon kind="project" />
+                  {item.project.name}
+                </Link>
+                <StatusBadge status={item.project.status} />
+              </div>
+              <Breadcrumb items={item.breadcrumb} />
+            </div>
+            {item.tasks.map((task) => (
+              <TaskCard
+                key={task.id}
+                task={task}
+                today={today}
+                statuses={statuses}
+                changeStatus={changeStatus}
+                busy={busy}
+              />
+            ))}
+          </div>
+        )
+      )}
+      {!column.items.length && (
+        <p className="px-2 py-4 text-sm text-muted-foreground">No tasks</p>
+      )}
+    </section>
+  )
+}
+
+function TaskCard({
+  task,
+  crumbs,
+  statuses,
+  today,
+  changeStatus,
+  busy,
+}: {
+  task: TaskSummary
+  crumbs?: Crumbs
+  statuses: readonly TaskStatus[]
+  today: DateStr
+  changeStatus: (status: TaskStatus, taskId: number) => void
+  busy: boolean
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    isDragging,
+  } = useDraggable({ id: task.id, disabled: busy, data: { name: task.name } })
+  return (
+    <article
+      ref={setNodeRef}
+      onMouseDown={(event) => {
+        if (
+          window.matchMedia("(min-width: 48rem)").matches &&
+          !(
+            event.target instanceof Element &&
+            event.target.closest("a, .status-select")
+          )
+        ) {
+          listeners?.onMouseDown?.(event)
+        }
+      }}
+      style={
+        transform
+          ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` }
+          : undefined
+      }
+      className={`relative space-y-2 rounded-lg border border-border bg-card px-2.5 py-2.5 text-card-foreground md:cursor-grab md:active:cursor-grabbing ${isDragging ? "z-20 shadow-lg" : ""}`}
+    >
+      {crumbs &&
+        (crumbs.length ? (
+          <Breadcrumb items={crumbs} />
+        ) : (
+          <p className="text-xs text-muted-foreground">No goal or project</p>
+        ))}
+      <div className="flex items-start gap-1.5">
+        <KindIcon kind="task" className="mt-0.5 shrink-0" />
+        <Link
+          to="/tasks/$taskId"
+          params={{ taskId: String(task.id) }}
+          draggable={false}
+          className={`min-w-0 flex-1 cursor-pointer text-sm font-medium wrap-anywhere hover:underline ${task.status === "done" || task.status === "cancelled" ? "text-muted-foreground line-through" : ""}`}
+        >
+          {task.name}
+        </Link>
+        <button
+          type="button"
+          ref={setActivatorNodeRef}
+          {...attributes}
+          onKeyDown={(event) => listeners?.onKeyDown?.(event)}
+          aria-label={`Move ${task.name}`}
+          className="hidden shrink-0 cursor-grab text-muted-foreground md:block"
+        >
+          <GripVertical size={14} aria-hidden="true" />
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+        {statuses.length > 1 && (
+          <StatusSelect
+            kind="task"
+            status={task.status}
+            options={statuses}
+            disabled={busy}
+            onChange={(status) => changeStatus(status, task.id)}
+          />
+        )}
+        <StepSegments statuses={task.step_statuses} />
+        <span title="Steps complete">
+          {task.progress.done}/{task.progress.total}
+        </span>
+        <span className="inline-flex items-center gap-0.5" title="Comments">
+          <MessageSquare size={12} aria-hidden="true" />{" "}
+          <span className="sr-only">Comments: </span>
+          {task.comment_count}
+        </span>
+        <DueChip due={task.deadline} today={today} />
+        <span
+          className="ml-auto inline-flex items-center gap-0.5 text-primary"
+          title="Pinned steps"
+        >
+          <Pin size={12} aria-hidden="true" />{" "}
+          <span className="sr-only">Pinned steps: </span>
+          {task.pinned_step_count}
+        </span>
+      </div>
+    </article>
+  )
+}

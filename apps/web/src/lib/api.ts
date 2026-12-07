@@ -126,6 +126,13 @@ export function useCreateTask() {
 export function useUpdateTask(id: Api.Id) {
   return useWrite<Api.UpdateTask, Api.Task>("PATCH", `/tasks/${id}`)
 }
+export function useUpdateTaskStatus() {
+  return useWrite<{ id: Api.Id; status: Api.TaskStatus }, Api.Task>(
+    "PATCH",
+    ({ id }) => `/tasks/${id}`,
+    { mutationKey: ["task-status"], body: ({ status }) => ({ status }) }
+  )
+}
 export function useDeleteTask(id: Api.Id) {
   return useWrite<void, void>("DELETE", `/tasks/${id}`)
 }
