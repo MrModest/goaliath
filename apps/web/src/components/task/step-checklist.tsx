@@ -16,6 +16,7 @@ import {
 } from "@dnd-kit/sortable"
 import { CalendarDays, GripVertical, MapPin, Plus, Trash2 } from "lucide-react"
 import { DueChip, EnvChip, PinButton, StepCircle } from "@/components"
+import { StepPreview } from "@/components/chips"
 import {
   useCreateStep,
   useDeleteStep,
@@ -44,6 +45,7 @@ export function StepChecklist({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   )
   const structureBusy = create.isPending || reorder.isPending
+  const parsed = parseStep(entry, environments, today)
 
   return (
     <section aria-labelledby="task-steps">
@@ -92,7 +94,6 @@ export function StepChecklist({
         onSubmit={(event) => {
           event.preventDefault()
           if (structureBusy || !entry.trim()) return
-          const parsed = parseStep(entry, environments, today)
           if (!parsed.text) {
             setEntryError("Enter step text along with any date or environment.")
             return
@@ -123,6 +124,9 @@ export function StepChecklist({
           }}
         />
       </form>
+      <div className="ml-6">
+        <StepPreview step={parsed} today={today} environments={environments} />
+      </div>
       {(entryError || create.error) && (
         <p className="field-error" role="alert">
           {entryError || create.error?.message}

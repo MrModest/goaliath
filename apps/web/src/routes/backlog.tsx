@@ -12,7 +12,7 @@ import {
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable"
 import { createFileRoute } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
-import { toast, Toaster } from "sonner"
+import { toast } from "sonner"
 import {
   BacklogList,
   listKey,
@@ -20,7 +20,6 @@ import {
   type List,
 } from "@/components/backlog/backlog-list"
 import { InlineName } from "@/components/backlog/inline-name"
-import { useTheme } from "@/components/theme-provider"
 import { useBacklog, useCreateBacklogList, useMoveBacklogItem } from "@/lib/api"
 import type { BacklogItem } from "@/lib/api-types"
 
@@ -32,7 +31,6 @@ function BacklogPage() {
   const move = useMoveBacklogItem()
   const moveInFlight = useRef(false)
   const [addingList, setAddingList] = useState(false)
-  const { theme } = useTheme()
   const lists: List[] = backlog.data
     ? [
         { id: null, name: "Backlog", items: backlog.data.general },
@@ -164,11 +162,6 @@ function BacklogPage() {
           )}
         </>
       )}
-      <Toaster
-        theme={theme}
-        position="bottom-center"
-        mobileOffset={{ bottom: 76 }}
-      />
     </div>
   )
 }

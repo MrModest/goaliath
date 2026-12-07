@@ -77,3 +77,24 @@ export function PinButton({
     </button>
   )
 }
+
+export function StepPreview({
+  step,
+  today,
+  environments,
+}: {
+  step: { due: DateStr | null; environment_id: number | null }
+  today: DateStr
+  environments: readonly Environment[]
+}) {
+  if (!step.due && step.environment_id === null) return null
+  return (
+    <div className="step-preview">
+      <DueChip due={step.due} today={today} />
+      <EnvChip
+        environment={environments.find(({ id }) => id === step.environment_id)}
+        showName
+      />
+    </div>
+  )
+}

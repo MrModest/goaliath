@@ -3,13 +3,18 @@ import { Link } from "@tanstack/react-router"
 import { Breadcrumb, Comments, EnvChip, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect } from "@/components"
 import { useCreateProject, useCreateRoutine, useCreateTask, useEnvironments, useUpdateProject, useUpdateRoutine, useUpdateTask } from "@/lib/api"
 import type { Breadcrumb as Crumbs, GoalColor, ParentRef, TreeNode } from "@/lib/api-types"
+import { DeleteMenu, type DetailDeletion } from "./delete-menu"
 
-export function DetailLayout({ breadcrumb, header, description, properties, children, comments, commentsRight = false, mobilePropertiesLast = false }: { breadcrumb: ReactNode; header: ReactNode; description: ReactNode; properties?: ReactNode; children: ReactNode; comments: ReactNode; commentsRight?: boolean; mobilePropertiesLast?: boolean }) {
+export function DetailLayout({ breadcrumb, header, description, properties, children, comments, commentsRight = false, mobilePropertiesLast = false, deletion }: { breadcrumb: ReactNode; header: ReactNode; description: ReactNode; properties?: ReactNode; children: ReactNode; comments: ReactNode; commentsRight?: boolean; mobilePropertiesLast?: boolean; deletion?: DetailDeletion }) {
   const columns = mobilePropertiesLast ? "lg:grid-cols-[minmax(0,1fr)_280px]" : "md:grid-cols-[minmax(0,1fr)_280px]"
   return <div className={`mx-auto grid max-w-7xl gap-6 p-5 md:p-8 ${columns}`}>
     <div className="min-w-0">
       {breadcrumb}
-      <div className="my-5">{header}</div>
+      <div className="my-5 flex items-start gap-2">
+        <div className="min-w-0 flex-1">{header}</div>
+        {deletion && <DeleteMenu {...deletion} />}
+      </div>
+      {deletion?.mutation.error && <p className="field-error" role="alert">{deletion.mutation.error.message}</p>}
       <div className="mb-6">{description}</div>
       {!mobilePropertiesLast && <div className="mb-6 md:hidden">{properties}</div>}
       {children}

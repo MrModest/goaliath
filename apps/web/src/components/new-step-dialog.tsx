@@ -5,10 +5,11 @@ import { Button } from "@workspace/ui/components/button"
 import { useCreateStep, useSidebar, useTask, useTaskSearch } from "@/lib/api"
 import { parseStep } from "@/lib/parse-step"
 import type { TaskOption } from "@/lib/api-types"
-import { DueChip, EnvChip } from "./chips"
+import { StepPreview } from "./chips"
 import { KindIcon } from "./kind-icon"
 
 const lastTaskKey = "goaliath:last-step-task"
+const pinKey = "goaliath:pin-new-step"
 
 function readLastTask() {
   try {
@@ -19,8 +20,22 @@ function readLastTask() {
   }
 }
 
-function NewStepForm({ close }: { close: () => void }) {
-  const [lastTask] = useState(readLastTask)
+function NewStepForm({
+  close,
+  taskId,
+}: {
+  close: () => void
+  taskId?: number
+}) {
+  const [currentTask] = useState(taskId)
+  const [lastTask] = useState(() => currentTask ?? readLastTask())
+  const [pinned, setPinned] = useState(() => {
+    try {
+      return localStorage.getItem(pinKey) === "true"
+    } catch {
+      return false
+    }
+  })
   const [selection, setSelection] = useState<TaskOption | null>(null)
   const [text, setText] = useState("")
   const [search, setSearch] = useState("")
@@ -31,8 +46,8 @@ function NewStepForm({ close }: { close: () => void }) {
   const task =
     selection ??
     (savedTask &&
-    savedTask.status !== "done" &&
-    savedTask.status !== "cancelled"
+    (currentTask !== undefined ||
+      (savedTask.status !== "done" && savedTask.status !== "cancelled"))
       ? savedTask
       : null)
   const create = useCreateStep(task?.id ?? 0)
@@ -47,16 +62,19 @@ function NewStepForm({ close }: { close: () => void }) {
       onSubmit={(event) => {
         event.preventDefault()
         if (!task || !step?.text || create.isPending) return
-        create.mutate(step, {
-          onSuccess: () => {
-            try {
-              localStorage.setItem(lastTaskKey, String(task.id))
-            } catch {
-              // A browser can disable localStorage.
-            }
-            close()
-          },
-        })
+        create.mutate(
+          { ...step, pinned },
+          {
+            onSuccess: () => {
+              try {
+                localStorage.setItem(lastTaskKey, String(task.id))
+              } catch {
+                // A browser can disable localStorage.
+              }
+              close()
+            },
+          }
+        )
       }}
     >
       <div className="dialog-heading">
@@ -83,16 +101,8 @@ function NewStepForm({ close }: { close: () => void }) {
         readOnly={create.isPending}
         onChange={(event) => setText(event.target.value)}
       />
-      {step && today && (step.due || step.environment_id != null) && (
-        <div className="step-preview">
-          <DueChip due={step.due} today={today} />
-          <EnvChip
-            environment={environments.find(
-              (environment) => environment.id === step.environment_id
-            )}
-            showName
-          />
-        </div>
+      {step && today && (
+        <StepPreview step={step} today={today} environments={environments} />
       )}
       <label htmlFor="step-task-search">
         Task{task ? <span className="muted"> · {task.name}</span> : ""}
@@ -147,6 +157,23 @@ function NewStepForm({ close }: { close: () => void }) {
           {(create.error ?? results.error ?? sidebar.error)?.message}
         </p>
       )}
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={pinned}
+          disabled={create.isPending}
+          onChange={(event) => {
+            const checked = event.currentTarget.checked
+            setPinned(checked)
+            try {
+              localStorage.setItem(pinKey, String(checked))
+            } catch {
+              // A browser can disable localStorage.
+            }
+          }}
+        />
+        Pin to Focus
+      </label>
       <div className="dialog-actions">
         <Button
           type="button"
@@ -170,9 +197,11 @@ function NewStepForm({ close }: { close: () => void }) {
 export function NewStepDialog({
   open,
   onOpenChange,
+  taskId,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  taskId?: number
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -195,7 +224,9 @@ export function NewStepDialog({
           onOpenChange(false)
       }}
     >
-      {open && <NewStepForm close={() => onOpenChange(false)} />}
+      {open && (
+        <NewStepForm close={() => onOpenChange(false)} taskId={taskId} />
+      )}
     </dialog>
   )
 }

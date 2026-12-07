@@ -53,9 +53,10 @@ function useWrite<TBody, TResult>(
   method: string,
   path: string | ((body: TBody) => string),
   options?: {
-    mutationKey: string[]
+    mutationKey?: string[]
     scope?: { id: string }
     body?: (input: TBody) => unknown
+    awaitInvalidation?: boolean
   }
 ) {
   const client = useQueryClient()
@@ -67,7 +68,10 @@ function useWrite<TBody, TResult>(
         method,
         body: options?.body ? options.body(input) : input,
       }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["api"] }),
+    onSuccess: () => {
+      const refresh = client.invalidateQueries({ queryKey: ["api"] })
+      if (options?.awaitInvalidation !== false) return refresh
+    },
   })
 }
 
@@ -109,7 +113,7 @@ export function useUpdateGoal(id: Api.Id) {
   return useWrite<Api.UpdateGoal, Api.Goal>("PATCH", `/goals/${id}`)
 }
 export function useDeleteGoal(id: Api.Id) {
-  return useWrite<void, void>("DELETE", `/goals/${id}`)
+  return useDeleteDetail("goals", id)
 }
 export function useCreateProject() {
   return useWrite<Api.CreateProject, Api.Project>("POST", "/projects")
@@ -118,7 +122,7 @@ export function useUpdateProject(id: Api.Id) {
   return useWrite<Api.UpdateProject, Api.Project>("PATCH", `/projects/${id}`)
 }
 export function useDeleteProject(id: Api.Id) {
-  return useWrite<void, void>("DELETE", `/projects/${id}`)
+  return useDeleteDetail("projects", id)
 }
 export function useCreateTask() {
   return useWrite<Api.CreateTask, Api.Task>("POST", "/tasks")
@@ -134,7 +138,7 @@ export function useUpdateTaskStatus() {
   )
 }
 export function useDeleteTask(id: Api.Id) {
-  return useWrite<void, void>("DELETE", `/tasks/${id}`)
+  return useDeleteDetail("tasks", id)
 }
 export function useCreateStep(taskId: Api.Id) {
   return useWrite<Api.CreateStep, Api.Step>("POST", `/tasks/${taskId}/steps`)
@@ -158,7 +162,12 @@ export function useUpdateRoutine(id: Api.Id) {
   return useWrite<Api.UpdateRoutine, Api.Routine>("PATCH", `/routines/${id}`)
 }
 export function useDeleteRoutine(id: Api.Id) {
-  return useWrite<void, void>("DELETE", `/routines/${id}`)
+  return useDeleteDetail("routines", id)
+}
+
+function useDeleteDetail(kind: Api.CommentableKind, id: Api.Id) {
+  // Leave the deleted item's route before its active detail queries can retry a 404.
+  return useWrite<void, void>("DELETE", `/${kind}/${id}`, { awaitInvalidation: false })
 }
 
 export function useSetTick(id: Api.Id) {

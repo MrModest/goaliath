@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react"
-import { createRootRoute, Link, Outlet } from "@tanstack/react-router"
+import { useEffect, useRef, useState } from "react"
+import { createRootRoute, Link, Outlet, useMatch } from "@tanstack/react-router"
 import {
   ClipboardList,
   Columns3,
@@ -12,6 +12,8 @@ import {
   Target,
 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
+import { Toaster } from "sonner"
+import { EnvironmentEditor } from "@/components/environment-editor"
 import { useTheme } from "@/components/theme-provider"
 import { KindIcon } from "@/components/kind-icon"
 import { NewStepDialog } from "@/components/new-step-dialog"
@@ -59,10 +61,138 @@ function Navigation({
   )
 }
 
-function Shell() {
+function SidebarSections({
+  data,
+  error,
+  isPending,
+  onEdit,
+  onNavigate,
+}: {
+  data?: SidebarData
+  error: Error | null
+  isPending: boolean
+  onEdit: () => void
+  onNavigate?: () => void
+}) {
+  return (
+    <>
+      {error && (
+        <p className="sidebar-error" role="status">
+          {error.message}
+        </p>
+      )}
+      <section className="sidebar-section">
+        <h2>
+          <Pin size={13} /> Pinned
+        </h2>
+        <ul className="sidebar-list">
+          {data?.pinned.map(({ goal, projects }) => (
+            <li key={goal.id}>
+              <Link
+                onClick={onNavigate}
+                to="/goals/$goalId"
+                params={{ goalId: String(goal.id) }}
+                className={goal.pinned ? undefined : "muted"}
+              >
+                <KindIcon kind="goal" color={goal.color} />
+                <span className="sidebar-name">{goal.name}</span>
+                {goal.pinned && (
+                  <span className="sidebar-count">
+                    {Math.round(
+                      (100 * goal.progress.done) / (goal.progress.total || 1)
+                    )}
+                    %
+                  </span>
+                )}
+              </Link>
+              {!!projects.length && (
+                <ul className="sidebar-projects">
+                  {projects.map((project) => (
+                    <li key={project.id}>
+                      <Link
+                        onClick={onNavigate}
+                        to="/projects/$projectId"
+                        params={{ projectId: String(project.id) }}
+                      >
+                        <KindIcon kind="project" />
+                        <span className="sidebar-name">{project.name}</span>
+                        <span className="sidebar-count">
+                          {project.progress.done}/{project.progress.total}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+        {isPending && <p role="status">Loading sidebar…</p>}
+        {data?.pinned.length === 0 && <p>No pinned items yet</p>}
+        <Link className="sidebar-all-goals" to="/goals" onClick={onNavigate}>
+          All goals →
+        </Link>
+      </section>
+      <section className="sidebar-section">
+        <h2>
+          <ClipboardList size={13} /> Task environments
+          <button
+            type="button"
+            className="text-action ml-auto normal-case"
+            onClick={onEdit}
+          >
+            Edit
+          </button>
+        </h2>
+        <ul className="sidebar-list">
+          {data?.environments.map((environment) => (
+            <li key={environment.id}>
+              <Link
+                onClick={onNavigate}
+                to="/"
+                search={{ env: environment.id }}
+                activeOptions={{ exact: true, includeSearch: true }}
+                activeProps={{ className: "active" }}
+              >
+                <span aria-hidden="true">{environment.emoji}</span>
+                <span className="sidebar-name">{environment.name}</span>
+                <span className="sidebar-count">{environment.count}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+        {data?.environments.length === 0 && <p>No environments yet</p>}
+      </section>
+    </>
+  )
+}
+
+function ThemeToggle() {
   const { theme, setTheme } = useTheme()
+  return (
+    <button
+      className="theme-toggle"
+      type="button"
+      onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+    >
+      {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}{" "}
+      {theme === "dark" ? "Light theme" : "Dark theme"}
+    </button>
+  )
+}
+
+function Shell() {
+  const { theme } = useTheme()
   const { data, isPending, error } = useSidebar()
   const [newStepOpen, setNewStepOpen] = useState(false)
+  const more = useRef<HTMLDialogElement>(null)
+  const environmentEditor = useRef<HTMLDialogElement>(null)
+  const taskId = useMatch({
+    from: "/tasks/$taskId",
+    shouldThrow: false,
+    select: (match) => Number(match.params.taskId),
+  })
+  const editEnvironments = () => environmentEditor.current?.showModal()
 
   useEffect(() => {
     function quickAdd(event: KeyboardEvent) {
@@ -111,92 +241,56 @@ function Shell() {
           <Plus size={16} /> New step <kbd>Q</kbd>
         </Button>
         <Navigation counts={data?.counts} />
-        {error && (
-          <p className="sidebar-error" role="status">
-            {error.message}
-          </p>
-        )}
-        <section className="sidebar-section">
-          <h2>
-            <Pin size={13} /> Pinned
-          </h2>
-          <ul className="sidebar-list">
-            {data?.pinned.map(({ goal, projects }) => (
-              <li key={goal.id}>
-                <Link
-                  to="/goals/$goalId"
-                  params={{ goalId: String(goal.id) }}
-                  className={goal.pinned ? undefined : "muted"}
-                >
-                  <KindIcon kind="goal" color={goal.color} />
-                  <span className="sidebar-name">{goal.name}</span>
-                  {goal.pinned && (
-                    <span className="sidebar-count">
-                      {Math.round(
-                        (100 * goal.progress.done) / (goal.progress.total || 1)
-                      )}
-                      %
-                    </span>
-                  )}
-                </Link>
-                {!!projects.length && (
-                  <ul className="sidebar-projects">
-                    {projects.map((project) => (
-                      <li key={project.id}>
-                        <Link
-                          to="/projects/$projectId"
-                          params={{ projectId: String(project.id) }}
-                        >
-                          <KindIcon kind="project" />
-                          <span className="sidebar-name">{project.name}</span>
-                          <span className="sidebar-count">
-                            {project.progress.done}/{project.progress.total}
-                          </span>
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            ))}
-          </ul>
-          {isPending && <p role="status">Loading sidebar…</p>}
-          {data?.pinned.length === 0 && <p>No pinned items yet</p>}
-          <Link className="sidebar-all-goals" to="/goals">
-            All goals →
-          </Link>
-        </section>
-        <section className="sidebar-section">
-          <h2>
-            <ClipboardList size={13} /> Task environments
-          </h2>
-          <ul className="sidebar-list">
-            {data?.environments.map((environment) => (
-              <li key={environment.id}>
-                <Link
-                  to="/"
-                  search={{ env: environment.id }}
-                  activeOptions={{ exact: true, includeSearch: true }}
-                  activeProps={{ className: "active" }}
-                >
-                  <span aria-hidden="true">{environment.emoji}</span>
-                  <span className="sidebar-name">{environment.name}</span>
-                  <span className="sidebar-count">{environment.count}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-          {data?.environments.length === 0 && <p>No environments yet</p>}
-        </section>
-        <button
-          className="theme-toggle"
-          type="button"
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-        >
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}{" "}
-          {theme === "dark" ? "Light theme" : "Dark theme"}
-        </button>
+        <SidebarSections
+          data={data}
+          error={error}
+          isPending={isPending}
+          onEdit={editEnvironments}
+        />
+        <ThemeToggle />
       </aside>
+      <header className="mobile-header">
+        <div className="brand">
+          <span className="brand-mark">G</span> Goaliath
+        </div>
+        <Button
+          type="button"
+          size="icon"
+          variant="ghost"
+          aria-label="More"
+          onClick={() => more.current?.showModal()}
+        >
+          <span className="text-xl" aria-hidden="true">
+            ⋯
+          </span>
+        </Button>
+      </header>
+      <dialog
+        ref={more}
+        className="new-step-dialog"
+        aria-labelledby="mobile-more-title"
+      >
+        <div className="dialog-heading">
+          <h2 id="mobile-more-title">More</h2>
+          <form method="dialog">
+            <Button type="submit" variant="ghost" size="sm">
+              Close
+            </Button>
+          </form>
+        </div>
+        <SidebarSections
+          data={data}
+          error={error}
+          isPending={isPending}
+          onEdit={editEnvironments}
+          onNavigate={() => more.current?.close()}
+        />
+        <ThemeToggle />
+      </dialog>
+      <EnvironmentEditor
+        dialog={environmentEditor}
+        environments={data?.environments ?? []}
+      />
       <main className="content">
         <Outlet />
       </main>
@@ -209,7 +303,16 @@ function Shell() {
         <Plus size={24} />
       </Button>
       <Navigation mobile />
-      <NewStepDialog open={newStepOpen} onOpenChange={setNewStepOpen} />
+      <NewStepDialog
+        open={newStepOpen}
+        onOpenChange={setNewStepOpen}
+        taskId={taskId}
+      />
+      <Toaster
+        theme={theme}
+        position="bottom-center"
+        mobileOffset={{ bottom: 76 }}
+      />
     </div>
   )
 }

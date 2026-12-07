@@ -15,7 +15,13 @@ import {
 } from "@/components/detail"
 import { ParentSelect } from "@/components/routine/parent-select"
 import { StepChecklist } from "@/components/task/step-checklist"
-import { useEnvironments, useSidebar, useTask, useUpdateTask } from "@/lib/api"
+import {
+  useDeleteTask,
+  useEnvironments,
+  useSidebar,
+  useTask,
+  useUpdateTask,
+} from "@/lib/api"
 
 export const Route = createFileRoute("/tasks/$taskId")({ component: TaskPage })
 
@@ -25,6 +31,7 @@ function TaskPage() {
   const environments = useEnvironments()
   const sidebar = useSidebar()
   const update = useUpdateTask(id)
+  const remove = useDeleteTask(id)
   if (!task) return <p className="p-5">{error?.message ?? "Loading task…"}</p>
 
   const status = (
@@ -51,6 +58,12 @@ function TaskPage() {
 
   return (
     <DetailLayout
+      deletion={{
+        kind: "task",
+        name: task.name,
+        parent: task.parent,
+        mutation: remove,
+      }}
       mobilePropertiesLast
       breadcrumb={<Breadcrumb items={task.breadcrumb} />}
       header={

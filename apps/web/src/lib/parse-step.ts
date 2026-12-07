@@ -39,9 +39,7 @@ export function parseStep(
       }
 
       if (due) return match
-      const weekday = weekdays.findIndex(
-        (day) => word === day || word === day.slice(0, 3)
-      )
+      const weekday = weekdays.indexOf(word)
       if (word !== "today" && word !== "tomorrow" && weekday < 0) return match
       const date = new Date(`${today}T00:00:00Z`)
       const offset =

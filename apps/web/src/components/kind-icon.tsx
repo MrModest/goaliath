@@ -2,6 +2,17 @@ import { ClipboardList, RefreshCw, Rocket, Target } from "lucide-react"
 import { cn } from "@workspace/ui/lib/utils"
 import type { GoalColor } from "@/lib/api-types"
 
+export const goalColors: GoalColor[] = [
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "teal",
+  "blue",
+  "violet",
+  "pink",
+]
+
 const icons = {
   goal: Target,
   project: Rocket,

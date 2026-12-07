@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router"
 import { Check, X } from "lucide-react"
+import { toast } from "sonner"
 import {
   Breadcrumb,
   DueChip,
@@ -18,6 +19,7 @@ import type {
   FocusStep,
   FocusTaskGroup,
   RoutineSummary,
+  UpdateStep,
 } from "@/lib/api-types"
 
 type ErrorHandler = (error: Error) => void
@@ -26,12 +28,14 @@ function FocusStepRow({
   step,
   today,
   environment,
+  showDone,
   showPinAge,
   onError,
 }: {
   step: FocusStep
   today: DateStr
   environment?: Environment
+  showDone: boolean
   showPinAge?: boolean
   onError: ErrorHandler
 }) {
@@ -41,6 +45,44 @@ function FocusStepRow({
     ? (pin.variables.pinned ?? step.pinned)
     : step.pinned
 
+  async function change(
+    mutation: typeof status,
+    patch: UpdateStep,
+    field: "status" | "pin",
+    undo?: { label: string; patch: UpdateStep }
+  ) {
+    const id = `focus-${field}-${step.id}`
+    toast.dismiss(id)
+    try {
+      await mutation.mutateAsync(patch)
+      if (undo) {
+        toast(undo.label, {
+          id,
+          action: {
+            label: "Undo",
+            onClick: async (event) => {
+              event.preventDefault()
+              try {
+                await mutation.mutateAsync(undo.patch)
+                toast.dismiss(id)
+              } catch (error) {
+                toast.error(
+                  error instanceof Error
+                    ? error.message
+                    : "Could not undo step change"
+                )
+              }
+            },
+          },
+        })
+      }
+    } catch (error) {
+      onError(
+        error instanceof Error ? error : new Error("Could not update step")
+      )
+    }
+  }
+
   return (
     <li
       className="focus-row focus-step"
@@ -49,8 +91,16 @@ function FocusStepRow({
     >
       <StepCircle
         status={step.status}
+        disabled={status.isPending}
         onChange={(value) =>
-          void status.mutateAsync({ status: value }).catch(onError)
+          void change(
+            status,
+            { status: value },
+            "status",
+            !showDone && (value === "done" || value === "skip")
+              ? { label: "Done", patch: { status: step.status } }
+              : undefined
+          )
         }
       />
       <span className="focus-step-text">{step.text}</span>
@@ -59,9 +109,17 @@ function FocusStepRow({
         <DueChip due={step.due} today={today} />
         <PinButton
           pinned={pinned}
+          disabled={pin.isPending}
           pinAgeDays={showPinAge ? (step.pin_age_days ?? 0) : undefined}
           onChange={(value) =>
-            void pin.mutateAsync({ pinned: value }).catch(onError)
+            void change(
+              pin,
+              { pinned: value },
+              "pin",
+              !value && (!step.due || step.due > today)
+                ? { label: "Unpinned", patch: { pinned: step.pinned } }
+                : undefined
+            )
           }
         />
       </div>
@@ -117,6 +175,7 @@ export function FocusTaskCard({
               (environment) => environment.id === step.environment_id
             )}
             showPinAge={showPinAge}
+            showDone={showDone}
             onError={onError}
           />
         ))}

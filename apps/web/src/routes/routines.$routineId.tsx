@@ -22,6 +22,7 @@ import {
 } from "@/components/routine/week-grid"
 import {
   useClearTick,
+  useDeleteRoutine,
   useRoutine,
   useSetTick,
   useUpdateRoutine,
@@ -55,6 +56,7 @@ function RoutinePage() {
   const id = Number(Route.useParams().routineId)
   const { data: routine, error } = useRoutine(id)
   const update = useUpdateRoutine(id)
+  const remove = useDeleteRoutine(id)
   const tick = useSetTick(id)
   const clear = useClearTick(id)
   if (!routine)
@@ -95,6 +97,12 @@ function RoutinePage() {
 
   return (
     <DetailLayout
+      deletion={{
+        kind: "routine",
+        name: routine.name,
+        parent: routine.parent,
+        mutation: remove,
+      }}
       mobilePropertiesLast
       breadcrumb={<Breadcrumb items={routine.breadcrumb} />}
       header={
