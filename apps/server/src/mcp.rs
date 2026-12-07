@@ -135,10 +135,14 @@ fn tools() -> Vec<Tool> {
             "Create a routine under a goal or project with an optional schedule.",
             entity_schema(Kind::Routine, true),
         ),
-        tool("add_step", "Append a step to a task.", add_step),
+        tool(
+            "add_step",
+            "Append a step to a task with optional environment_ids.",
+            add_step,
+        ),
         tool(
             "update_item",
-            "Patch a goal, project, task, step or routine. Omitted fields keep their values and null clears nullable fields.",
+            "Patch a goal, project, task, step or routine. Omitted fields keep their values and null clears nullable fields. A step’s environment_ids replaces its entire environment set.",
             update,
         ),
         tool(

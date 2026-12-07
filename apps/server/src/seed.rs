@@ -301,7 +301,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     ] {
         let due = due.map(|offset| today + TimeDelta::days(offset));
         let id = new_id(&mut tx, Kind::Step, json!({
-            "text": text, "status": status, "environment_id": environments[env], "due": due, "pinned": pin_age.is_some(),
+            "text": text, "status": status, "environment_ids": [environments[env]], "due": due, "pinned": pin_age.is_some(),
         }), Some(tasks[task])).await?;
         if let Some(age) = pin_age {
             sqlx::query("UPDATE steps SET pinned_at = ? WHERE id = ?")

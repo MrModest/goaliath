@@ -171,7 +171,8 @@ pub struct Step {
     text: String,
     pub status: String,
     pub due: Option<NaiveDate>,
-    pub environment_id: Option<i64>,
+    #[sqlx(json)]
+    pub environment_ids: Vec<i64>,
     position: i64,
     #[sqlx(flatten)]
     #[serde(flatten)]
@@ -225,8 +226,16 @@ pub async fn exists(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<
     Ok(())
 }
 
+const STEP_SELECT: &str = "SELECT steps.*, (
+    SELECT json_group_array(environment_id ORDER BY environment_id)
+    FROM step_environments WHERE step_id = steps.id
+) AS environment_ids FROM steps";
+
 pub async fn entity(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<Value> {
-    let sql = format!("SELECT * FROM {} WHERE id = ?", kind.table());
+    let sql = match kind {
+        Kind::Step => format!("{STEP_SELECT} WHERE id = ?"),
+        _ => format!("SELECT * FROM {} WHERE id = ?", kind.table()),
+    };
     macro_rules! read {
         ($ty:ty) => {{
             let row = sqlx::query_as::<_, $ty>(&sql)
@@ -333,7 +342,7 @@ impl Data {
         let tasks = items!("tasks", Task);
         let routines = items!("routines", Routine);
         let mut steps = HashMap::<_, Vec<Step>>::new();
-        for step in sqlx::query_as::<_, Step>("SELECT * FROM steps ORDER BY position, id")
+        for step in sqlx::query_as::<_, Step>(&format!("{STEP_SELECT} ORDER BY position, id"))
             .fetch_all(&mut *conn)
             .await?
         {

@@ -51,6 +51,7 @@ enum Input {
     Time,
     Parent,
     Weekdays,
+    EnvironmentIds,
 }
 
 struct Field {
@@ -104,7 +105,7 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
             required("text", Text),
             field("status", Choice(STEP_STATUSES)),
             nullable("due", Date),
-            nullable("environment_id", Integer),
+            field("environment_ids", EnvironmentIds),
             field("pinned", Flag),
         ],
         Kind::Routine => vec![
@@ -166,6 +167,7 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
                 }),
                 &["kind", "id"],
             ),
+            EnvironmentIds => json!({ "type": "array", "items": { "type": "integer" } }),
             Weekdays => {
                 json!({ "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 } })
             }
@@ -238,7 +240,7 @@ async fn columns(
     id: Option<i64>,
     data: Value,
     timestamp: &str,
-) -> Result<Columns> {
+) -> Result<(Columns, Option<Vec<i64>>)> {
     let mut input: Map<String, Value> = decode(data)?;
     let fields = fields(kind, id.is_none());
     if let Some(name) = input
@@ -248,6 +250,7 @@ async fn columns(
         return Err(Error::invalid(format!("Unknown field {name}")));
     }
     let mut columns = Vec::new();
+    let mut environment_ids = None;
     for field in fields {
         let name = field.name;
         let Some(mut value) = input.remove(name) else {
@@ -293,6 +296,10 @@ async fn columns(
                         return Err(invalid());
                     }
                 }
+                Input::EnvironmentIds => {
+                    environment_ids = Some(decode(value)?);
+                    continue;
+                }
                 Input::Weekdays => {
                     let days: Vec<u8> = decode(value)?;
                     let mut mask = 0;
@@ -307,19 +314,50 @@ async fn columns(
                 _ => return Err(invalid()),
             }
         }
-        if let Some(id) = value.as_i64() {
-            match name {
-                "environment_id" => exists(conn, Kind::Environment, id).await?,
-                "backlog_list_id" => exists(conn, Kind::BacklogList, id).await?,
-                _ => {}
-            }
+        if name == "backlog_list_id"
+            && let Some(id) = value.as_i64()
+        {
+            exists(conn, Kind::BacklogList, id).await?;
         }
         if name == "pinned" && id.is_none() && value == true {
             columns.push(("pinned_at", json!(timestamp)));
         }
         columns.push((name, value));
     }
-    Ok(columns)
+    Ok((columns, environment_ids))
+}
+
+async fn replace_step_environments(
+    conn: &mut SqliteConnection,
+    step_id: i64,
+    environment_ids: Vec<i64>,
+) -> Result<()> {
+    let ids = json!(environment_ids).to_string();
+    let unknown: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM json_each(?) AS requested
+            WHERE NOT EXISTS (SELECT 1 FROM environments WHERE id = requested.value)
+        )",
+    )
+    .bind(&ids)
+    .fetch_one(&mut *conn)
+    .await?;
+    if unknown {
+        return Err(Error::missing(Kind::Environment.table()));
+    }
+    sqlx::query("DELETE FROM step_environments WHERE step_id = ?")
+        .bind(step_id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "INSERT INTO step_environments (step_id, environment_id)
+         SELECT DISTINCT ?, value FROM json_each(?)",
+    )
+    .bind(step_id)
+    .bind(ids)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 // Column names come from fields() and fixed internal names. All values are bound.
@@ -355,7 +393,7 @@ pub async fn insert(
     owner: Option<ParentRef>,
 ) -> Result<Value> {
     let timestamp = now();
-    let mut columns = columns(conn, kind, None, data, &timestamp).await?;
+    let (mut columns, environment_ids) = columns(conn, kind, None, data, &timestamp).await?;
     match kind {
         Kind::Step => {
             let task = owner.expect("a new step needs a task").id;
@@ -413,6 +451,9 @@ pub async fn insert(
     }
     query.push(")");
     let id = query.build().execute(&mut *conn).await?.last_insert_rowid();
+    if let Some(ids) = environment_ids {
+        replace_step_environments(conn, id, ids).await?;
+    }
     entity(conn, kind, id).await
 }
 
@@ -420,7 +461,7 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Resu
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     exists(&mut tx, kind, id).await?;
     let timestamp = now();
-    let mut columns = columns(&mut tx, kind, Some(id), data, &timestamp).await?;
+    let (mut columns, environment_ids) = columns(&mut tx, kind, Some(id), data, &timestamp).await?;
     if !matches!(kind, Kind::Environment | Kind::BacklogList) {
         columns.push(("updated_at", json!(timestamp)));
     }
@@ -447,6 +488,9 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Resu
     }
     query.push(" WHERE id = ").push_bind(id);
     query.build().execute(&mut *tx).await?;
+    if let Some(ids) = environment_ids {
+        replace_step_environments(&mut tx, id, ids).await?;
+    }
     let item = entity(&mut tx, kind, id).await?;
     tx.commit().await?;
     Ok(item)

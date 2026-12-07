@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use tower_http::{
     cors::CorsLayer,
@@ -125,6 +125,14 @@ fn api() -> Router<SqlitePool> {
         .route(
             "/goals",
             get(async |State(pool): State<SqlitePool>| pages::goals(&pool).await.map(Json)),
+        )
+        .route(
+            "/parents",
+            get(
+                async |State(pool): State<SqlitePool>, params: Params<pages::ParentSearch>| {
+                    pages::search_parents(&pool, query(params)?).await.map(Json)
+                },
+            ),
         )
         .route(
             "/projects",
@@ -288,11 +296,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let addr = env::var("GOALIATH_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let filename = env::var_os("GOALIATH_DB").unwrap_or_else(|| "./goaliath.db".into());
     let pool = SqlitePoolOptions::new()
+        .max_connections(5)
         .connect_with(
             SqliteConnectOptions::new()
                 .filename(filename)
                 .create_if_missing(true)
-                .foreign_keys(true),
+                .foreign_keys(true)
+                .journal_mode(SqliteJournalMode::Wal)
+                .synchronous(SqliteSynchronous::Normal),
         )
         .await?;
     sqlx::migrate!().run(&pool).await?;

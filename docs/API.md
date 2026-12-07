@@ -1,6 +1,6 @@
 # Goaliath API contract
 
-The source of truth for the server (`apps/server`) and the web app (`apps/web`). `docs/SPEC.md` describes the product, and this file defines the wire format and the derived logic. The schema lives in `apps/server/migrations/0001_init.sql`.
+The source of truth for the server (`apps/server`) and the web app (`apps/web`). `docs/SPEC.md` describes the product, and this file defines the wire format and the derived logic. The schema lives in `apps/server/migrations/`.
 
 ## Conventions
 
@@ -69,7 +69,7 @@ export interface Task {
 }
 export interface Step {
   id: Id; task_id: Id; text: string; status: StepStatus; due: DateStr | null;
-  environment_id: Id | null; position: number;
+  environment_ids: Id[]; position: number;
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Routine {
@@ -101,7 +101,7 @@ export interface CreateTask {
 }
 export type UpdateTask = Partial<Omit<CreateTask, 'backlog_list_id'>>;
 
-export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_id?: Id | null; pinned?: boolean }
+export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_ids?: Id[]; pinned?: boolean }
 export type UpdateStep = Partial<CreateStep>;
 export interface ReorderSteps { step_ids: Id[] }   // every step of the task, in the new order
 
@@ -153,6 +153,9 @@ export type TreeNode =
   | ({ kind: 'routine' } & RoutineSummary);
 
 /** For pickers. */
+export interface ParentsResponse {
+  items: Array<{ kind: 'goal' | 'project'; id: Id; name: string; color: GoalColor | null; path: string }>;
+}
 export interface ProjectOption { id: Id; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
 export interface TaskOption { id: Id; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
 
@@ -249,7 +252,8 @@ export interface RoutineDetail extends Routine {
 | GET | `/api/backlog` | `Backlog` |
 | GET | `/api/goals` | `GoalsPage` |
 | GET | `/api/goals/:id` | `GoalDetail` |
-| GET | `/api/projects` | `ProjectOption[]` (all projects, for the parent picker, ordered by breadcrumb then name) |
+| GET | `/api/parents?q=<text>&kinds=goal,project&exclude_project=<id>&limit=20` | `ParentsResponse` (all params optional) |
+| GET | `/api/projects` | `ProjectOption[]` (all projects, ordered by breadcrumb then name) |
 | GET | `/api/projects/:id` | `ProjectDetail` |
 | GET | `/api/tasks/search?q=<text>` | `TaskOption[]` |
 | GET | `/api/tasks/:id` | `TaskDetail` |
@@ -287,7 +291,7 @@ export interface RoutineDetail extends Routine {
 | DELETE | `/api/comments/:id` | | 204 |
 | POST | `/api/environments` | `CreateEnvironment` | `Environment` |
 | PATCH | `/api/environments/:id` | `UpdateEnvironment` | `Environment` |
-| DELETE | `/api/environments/:id` | | 204 (steps keep existing with `environment_id = null`) |
+| DELETE | `/api/environments/:id` | | 204 (removes this environment from every step) |
 | POST | `/api/backlog/lists` | `CreateBacklogList` | `BacklogList` (`position = max + 1`) |
 | PATCH | `/api/backlog/lists/:id` | `UpdateBacklogList` | `BacklogList` |
 | DELETE | `/api/backlog/lists/:id` | | 204 (see below) |
@@ -313,6 +317,15 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 - **Breadcrumb** of an item: walk the parents up to the root goal and list them root first, excluding the item. A task with no parent has `[]`.
 - **Root goal** of a project, task or routine is `breadcrumb[0]` when it is a goal crumb. A parentless task has none.
 - **Descendants** of a goal or project: everything reachable through `parent_*` links, including nested projects at any depth.
+
+- **Step environments**: `environment_ids` is a distinct, ascending list of environment IDs. On create, omission defaults to `[]`. On PATCH, omit the field to keep the current set or send an array to replace it. Send `[]` to clear the set. Task `environment_ids` is the distinct, ascending union across all of its steps.
+
+### Parent search
+
+- `q` defaults to an empty string. Match a case-insensitive substring in the item's name or path.
+- `kinds` defaults to `goal,project`. Pass `goal` or `project` to restrict the result. `exclude_project` removes the given project and all its descendants.
+- `path` joins ancestor names root first with ` › `, excluding the item itself. Goals have an empty path and projects have `color: null`.
+- Name prefix matches come first, then goals before projects, then case-insensitive name, with id breaking ties. For an empty query, all names qualify as prefix matches. Return the first `limit` items (default 20).
 
 ### Progress
 
@@ -357,7 +370,7 @@ Start at today. If today is `pending`, start at yesterday instead. Walk backward
 ### Focus
 
 Before applying the env filter, drop steps whose task is `done` or `cancelled`.
-`env` filter: when given, only steps with that `environment_id` take part (routines are unaffected).
+`env` filter: when given, only steps whose `environment_ids` contains that ID take part (routines are unaffected).
 
 - **Due**: open steps with `due <= today`.
 - **Pinned**: open pinned steps that are not in Due.
@@ -373,7 +386,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 - `counts.focus` = open Due steps + open Pinned steps (no env filter) + routines today whose today value is `pending`.
 - `counts.board` = pinned open tasks. `counts.goals` = open goals. `counts.routines` = routines with status `building`. `counts.backlog` = all backlog items (general plus lists).
 - **pinned**: every goal that is pinned **or** has a pinned descendant project. `goal.pinned` tells the UI whether to mute it. `projects` is the pinned descendant projects of that goal, flat, ordered by `pinned_at`. Goals are ordered by id.
-- **environments[].count**: the number of steps in Due ∪ Pinned (open, no env filter) with that environment.
+- **environments[].count**: the number of steps in Due ∪ Pinned (open, no env filter) with that environment. A step contributes once to each of its environments.
 
 ### Board
 

@@ -30,8 +30,8 @@ Common fields: `name`, `description` (Markdown), `status`, `pinned` + `pinned_at
 
 - A Goal also has a `color`, picked from a small palette. Its color tints the goal's icon everywhere.
 - A Task also has an optional `deadline` (a date).
-- A Step has `text`, an optional `due` date, an optional `environment_id` and a `position` (manual order within its task).
-- A Task environment has a `name` and an `emoji` (Home 🏠, Computer 💻, Phone 📞, Town 🏙). It is a user-editable list, and **only steps carry one**. A task shows the set of its steps' environments.
+- A Step has `text`, an optional `due` date, zero or more environments (`environment_ids`) and a `position` (manual order within its task).
+- A Task environment has a `name` and an `emoji` (Home 🏠, Computer 💻, Phone 📞, Town 🏙). It is a user-editable list, and **only steps carry them** (multi-choice). Tasks, projects and goals show no environments.
 - A Routine also has a schedule: `weekdays` (a set of Mon to Sun), `every_n_weeks` (default 1, an anchor date for "every other Sat") and an optional `time` (shown only). It also has ticks.
 - A Backlog list has a `name`, a `position`, and ordered items, each a project or a task. An item belongs to at most one list. An item in no list sits in the general Backlog, ordered by a `backlog_position`.
 
@@ -43,7 +43,7 @@ You store only explicit ticks: `(routine_id, date, value: check|failed|skipped, 
 3. otherwise, if the date is before today: `failed` (it shows as "not ticked", a dashed red outline, which is different from an explicit failure);
 4. otherwise, for today: `pending`.
 
-- `manual` is true when a user set a past day by hand. It shows as an orange dot.
+- `manual` is recorded when a user sets a past day by hand, but it isn't shown in the UI.
 - The **streak** counts consecutive `check` days going back from today, or from yesterday if today is pending. `skipped` days don't break it.
 - The **success rate** is checks / (checks + fails) over the last 5 weeks.
 - "Today" means the server's local date (the `TZ` env var).
@@ -87,3 +87,6 @@ Text input with the same `@env` and date parsing, plus a task picker (it searche
 
 ## Skipped for the prototype
 A History/activity tab, attachments, the Android widget, a native app, auth, notifications and search.
+
+## UI controls
+The controls follow Jira's look: compact styled selects, a searchable async parent picker, and styled date and time pickers. Native `<select>` and date/time inputs are not used. Every toggle is optimistic.

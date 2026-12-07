@@ -1,9 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::Days;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
+use sqlx::{FromRow, SqlitePool};
 
 use crate::{
     db::{
@@ -94,7 +94,7 @@ impl Data {
         };
         let environment_ids = steps
             .iter()
-            .filter_map(|step| step.environment_id)
+            .flat_map(|step| step.environment_ids.iter().copied())
             .collect::<BTreeSet<_>>();
         let pinned_step_count = steps
             .iter()
@@ -199,7 +199,7 @@ impl Data {
             .flat_map(move |task| {
                 self.steps(task.item.id)
                     .iter()
-                    .filter(move |step| env.is_none_or(|id| step.environment_id == Some(id)))
+                    .filter(move |step| env.is_none_or(|id| step.environment_ids.contains(&id)))
                     .map(move |step| (task, step))
             })
     }
@@ -353,6 +353,70 @@ pub async fn projects(pool: &SqlitePool) -> Result<Value> {
     ))
 }
 
+#[derive(Deserialize)]
+pub struct ParentSearch {
+    #[serde(default)]
+    q: String,
+    kinds: Option<String>,
+    exclude_project: Option<i64>,
+    limit: Option<usize>,
+}
+
+#[derive(FromRow, Serialize)]
+struct ParentOption {
+    kind: String,
+    id: i64,
+    name: String,
+    color: Option<String>,
+    path: String,
+}
+
+pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<Value> {
+    let kinds = search.kinds.as_deref().unwrap_or("goal,project");
+    let kinds = kinds.split(',').map(str::trim).collect::<Vec<_>>();
+    if kinds
+        .iter()
+        .any(|kind| !matches!(*kind, "goal" | "project"))
+    {
+        return Err(Error::invalid("kinds must contain goal, project, or both"));
+    }
+
+    let parents = sqlx::query_as::<_, ParentOption>(
+        "WITH RECURSIVE parents(kind, id, name, color, path) AS (
+            SELECT 'goal', id, name, color, '' FROM goals
+            UNION ALL
+            SELECT 'project', p.id, p.name, NULL,
+                CASE WHEN a.kind = 'goal' THEN a.name ELSE a.path || ' › ' || a.name END
+            FROM parents a JOIN projects p ON
+                (a.kind = 'goal' AND p.parent_goal_id = a.id)
+                OR (a.kind = 'project' AND p.parent_project_id = a.id)
+            WHERE p.id IS NOT ?1
+        ) SELECT * FROM parents",
+    )
+    .bind(search.exclude_project)
+    .fetch_all(pool)
+    .await?;
+
+    let q = search.q.to_lowercase();
+    let mut matches = parents
+        .into_iter()
+        .filter(|parent| kinds.contains(&parent.kind.as_str()))
+        .filter_map(|parent| {
+            let name = parent.name.to_lowercase();
+            let prefix = name.starts_with(&q);
+            (prefix || name.contains(&q) || parent.path.to_lowercase().contains(&q))
+                .then(|| ((!prefix, parent.kind == "project", name, parent.id), parent))
+        })
+        .collect::<Vec<_>>();
+    matches.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    let items = matches
+        .into_iter()
+        .take(search.limit.unwrap_or(20))
+        .map(|(_, parent)| parent)
+        .collect::<Vec<_>>();
+    Ok(json!({ "items": items }))
+}
+
 pub async fn search_tasks(pool: &SqlitePool, q: &str) -> Result<Value> {
     let mut tx = pool.begin().await?;
     let escaped = q.replace('!', "!!").replace('%', "!%").replace('_', "!_");
@@ -416,7 +480,7 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
     for (_, step) in data.focus_steps(None).filter(|(_, step)| step_open(step)) {
         if step.pin.pinned || step.due.is_some_and(|date| date <= data.today) {
             focus += 1;
-            if let Some(id) = step.environment_id {
+            for &id in &step.environment_ids {
                 *environment_counts.entry(id).or_default() += 1;
             }
         }
