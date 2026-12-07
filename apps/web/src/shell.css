@@ -26,3 +26,17 @@
   .mobile-nav a.active .nav-icon { background: color-mix(in oklch, var(--primary) 45%, var(--sidebar)); }
   .floating-add { position: fixed; right: 20px; bottom: calc(86px + env(safe-area-inset-bottom)); display: grid; width: 52px; height: 52px; border-radius: 16px; opacity: 1 !important; box-shadow: 0 5px 16px #0004; }
 }
+
+.sidebar { overflow-y: auto; }
+.sidebar-nav a { padding-block: 6px; }
+.sidebar-nav a:hover, .sidebar-list a:hover, .sidebar-list a.active { background: var(--sidebar-accent); }
+.sidebar-count { margin-left: auto; color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; font-weight: 400; }
+.sidebar-section { margin: 22px 4px 0; }
+.sidebar-section h2 { margin: 0 6px 6px; }
+.sidebar-section p, .sidebar-error { margin: 6px; color: var(--muted-foreground); font-size: 12px; }
+.sidebar-list a { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 5px; font-size: 13px; }
+.sidebar-list .sidebar-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sidebar-projects { padding-left: 17px; }
+.sidebar-all-goals { display: block; padding: 5px 6px; color: var(--muted-foreground); font-size: 12px; }
+.sidebar-all-goals:hover { color: var(--foreground); }
+.theme-toggle { padding-top: 16px; }

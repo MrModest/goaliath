@@ -1,0 +1,13 @@
+services:
+  goaliath:
+    build: .
+    ports:
+      - "3000:3000"
+    volumes:
+      - goaliath-data:/data
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+    restart: unless-stopped
+
+volumes:
+  goaliath-data:

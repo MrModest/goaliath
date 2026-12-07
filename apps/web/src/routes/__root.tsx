@@ -1,42 +1,217 @@
+import { useEffect, useState } from "react"
 import { createRootRoute, Link, Outlet } from "@tanstack/react-router"
-import { ClipboardList, Columns3, List, Moon, Pin, Plus, RefreshCw, Sun, Target } from "lucide-react"
+import {
+  ClipboardList,
+  Columns3,
+  List,
+  Moon,
+  Pin,
+  Plus,
+  RefreshCw,
+  Sun,
+  Target,
+} from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { useTheme } from "@/components/theme-provider"
+import { KindIcon } from "@/components/kind-icon"
+import { NewStepDialog } from "@/components/new-step-dialog"
+import { useSidebar } from "@/lib/api"
+import type { Sidebar as SidebarData } from "@/lib/api-types"
 
 const nav = [
-  { to: "/", label: "Focus", icon: Pin },
-  { to: "/board", label: "Board", icon: Columns3 },
-  { to: "/goals", label: "Goals", icon: Target },
-  { to: "/routines", label: "Routines", icon: RefreshCw },
-  { to: "/backlog", label: "Backlog", icon: List },
+  { to: "/", key: "focus", label: "Focus", icon: Pin },
+  { to: "/board", key: "board", label: "Board", icon: Columns3 },
+  { to: "/goals", key: "goals", label: "Goals", icon: Target },
+  { to: "/routines", key: "routines", label: "Routines", icon: RefreshCw },
+  { to: "/backlog", key: "backlog", label: "Backlog", icon: List },
 ] as const
 
-function Navigation({ mobile = false }: { mobile?: boolean }) {
+function Navigation({
+  mobile = false,
+  counts,
+}: {
+  mobile?: boolean
+  counts?: SidebarData["counts"]
+}) {
   const items = mobile ? [nav[0], nav[1], nav[4], nav[2], nav[3]] : nav
-  return <nav className={mobile ? "mobile-nav" : "sidebar-nav"} aria-label="Main navigation">
-    {items.map(({ to, label, icon: Icon }) => <Link key={to} to={to} activeOptions={{ exact: to === "/" }} activeProps={{ className: "active" }}>
-      <span className="nav-icon"><Icon size={18} /></span><span>{label}</span>
-    </Link>)}
-  </nav>
+  return (
+    <nav
+      className={mobile ? "mobile-nav" : "sidebar-nav"}
+      aria-label="Main navigation"
+    >
+      {items.map(({ to, key, label, icon: Icon }) => (
+        <Link
+          key={to}
+          to={to}
+          activeOptions={{ exact: to === "/" }}
+          activeProps={{ className: "active" }}
+        >
+          <span className="nav-icon">
+            <Icon size={18} />
+          </span>
+          <span>{label}</span>
+          {!mobile && counts && (
+            <span className="sidebar-count">{counts[key]}</span>
+          )}
+        </Link>
+      ))}
+    </nav>
+  )
 }
 
 function Shell() {
   const { theme, setTheme } = useTheme()
-  return <div className="shell">
-    <aside className="sidebar">
-      <div className="brand"><span className="brand-mark">G</span> Goaliath</div>
-      <Button className="new-step" disabled title="Coming soon"><Plus size={16} /> New step <kbd>Q</kbd></Button>
-      <Navigation />
-      <section className="sidebar-section"><h2><Pin size={13} /> Pinned</h2><p>No pinned items yet</p></section>
-      <section className="sidebar-section"><h2><ClipboardList size={13} /> Task environments</h2><p>No environments yet</p></section>
-      <button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-        {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />} {theme === "dark" ? "Light theme" : "Dark theme"}
-      </button>
-    </aside>
-    <main className="content"><Outlet /></main>
-    <Button className="floating-add" size="icon" disabled title="Coming soon" aria-label="New step (coming soon)"><Plus size={24} /></Button>
-    <Navigation mobile />
-  </div>
+  const { data, isPending, error } = useSidebar()
+  const [newStepOpen, setNewStepOpen] = useState(false)
+
+  useEffect(() => {
+    function quickAdd(event: KeyboardEvent) {
+      if (
+        event.key.toLowerCase() !== "q" ||
+        event.repeat ||
+        event.isComposing ||
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        newStepOpen
+      )
+        return
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest("input, textarea, select, dialog"))
+      )
+        return
+      if (
+        document.querySelector(
+          "dialog[open], [role='dialog'][aria-modal='true']"
+        )
+      )
+        return
+      event.preventDefault()
+      setNewStepOpen(true)
+    }
+    window.addEventListener("keydown", quickAdd)
+    return () => window.removeEventListener("keydown", quickAdd)
+  }, [newStepOpen])
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark">G</span> Goaliath
+        </div>
+        <Button
+          className="new-step"
+          onClick={() => setNewStepOpen(true)}
+          aria-keyshortcuts="Q"
+        >
+          <Plus size={16} /> New step <kbd>Q</kbd>
+        </Button>
+        <Navigation counts={data?.counts} />
+        {error && (
+          <p className="sidebar-error" role="status">
+            {error.message}
+          </p>
+        )}
+        <section className="sidebar-section">
+          <h2>
+            <Pin size={13} /> Pinned
+          </h2>
+          <ul className="sidebar-list">
+            {data?.pinned.map(({ goal, projects }) => (
+              <li key={goal.id}>
+                <Link
+                  to="/goals/$goalId"
+                  params={{ goalId: String(goal.id) }}
+                  className={goal.pinned ? undefined : "muted"}
+                >
+                  <KindIcon kind="goal" color={goal.color} />
+                  <span className="sidebar-name">{goal.name}</span>
+                  {goal.pinned && (
+                    <span className="sidebar-count">
+                      {Math.round(
+                        (100 * goal.progress.done) / (goal.progress.total || 1)
+                      )}
+                      %
+                    </span>
+                  )}
+                </Link>
+                {!!projects.length && (
+                  <ul className="sidebar-projects">
+                    {projects.map((project) => (
+                      <li key={project.id}>
+                        <Link
+                          to="/projects/$projectId"
+                          params={{ projectId: String(project.id) }}
+                        >
+                          <KindIcon kind="project" />
+                          <span className="sidebar-name">{project.name}</span>
+                          <span className="sidebar-count">
+                            {project.progress.done}/{project.progress.total}
+                          </span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+          {isPending && <p role="status">Loading sidebar…</p>}
+          {data?.pinned.length === 0 && <p>No pinned items yet</p>}
+          <Link className="sidebar-all-goals" to="/goals">
+            All goals →
+          </Link>
+        </section>
+        <section className="sidebar-section">
+          <h2>
+            <ClipboardList size={13} /> Task environments
+          </h2>
+          <ul className="sidebar-list">
+            {data?.environments.map((environment) => (
+              <li key={environment.id}>
+                <Link
+                  to="/"
+                  search={{ env: environment.id }}
+                  activeOptions={{ exact: true, includeSearch: true }}
+                  activeProps={{ className: "active" }}
+                >
+                  <span aria-hidden="true">{environment.emoji}</span>
+                  <span className="sidebar-name">{environment.name}</span>
+                  <span className="sidebar-count">{environment.count}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {data?.environments.length === 0 && <p>No environments yet</p>}
+        </section>
+        <button
+          className="theme-toggle"
+          type="button"
+          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+        >
+          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}{" "}
+          {theme === "dark" ? "Light theme" : "Dark theme"}
+        </button>
+      </aside>
+      <main className="content">
+        <Outlet />
+      </main>
+      <Button
+        className="floating-add"
+        size="icon"
+        aria-label="New step"
+        onClick={() => setNewStepOpen(true)}
+      >
+        <Plus size={24} />
+      </Button>
+      <Navigation mobile />
+      <NewStepDialog open={newStepOpen} onOpenChange={setNewStepOpen} />
+    </div>
+  )
 }
 
 export const Route = createRootRoute({ component: Shell })

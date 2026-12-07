@@ -1,0 +1,423 @@
+:root {
+  color-scheme: light;
+  --meta-blue: #2857a1;
+  --meta-green: #13724b;
+  --meta-red: #ac3631;
+  --meta-amber: #8a5708;
+  --meta-teal: #087c7b;
+  --meta-violet: #6444bc;
+}
+.dark {
+  color-scheme: dark;
+  --meta-blue: #8bafff;
+  --meta-green: #71d9a4;
+  --meta-red: #ff8c83;
+  --meta-amber: #f0bf74;
+  --meta-teal: #54d9d4;
+  --meta-violet: #b6a4ff;
+}
+.muted {
+  color: var(--muted-foreground);
+}
+.kind-icon {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.kind-icon[data-kind="goal"] {
+  color: var(--meta-violet);
+}
+.kind-icon[data-kind="project"] {
+  color: var(--meta-blue);
+}
+.kind-icon[data-kind="routine"] {
+  color: var(--meta-teal);
+}
+.kind-icon[data-color="red"] {
+  color: var(--meta-red);
+}
+.kind-icon[data-color="orange"] {
+  color: light-dark(#a54c13, #f69950);
+}
+.kind-icon[data-color="yellow"] {
+  color: var(--meta-amber);
+}
+.kind-icon[data-color="green"] {
+  color: var(--meta-green);
+}
+.kind-icon[data-color="teal"] {
+  color: var(--meta-teal);
+}
+.kind-icon[data-color="blue"] {
+  color: var(--meta-blue);
+}
+.kind-icon[data-color="violet"] {
+  color: var(--meta-violet);
+}
+.kind-icon[data-color="pink"] {
+  color: light-dark(#a52667, #ef8fc4);
+}
+.breadcrumb {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.breadcrumb ol,
+.breadcrumb li,
+.breadcrumb a {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.breadcrumb a:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+
+.status-badge,
+.meta-chip {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.status-badge {
+  border-radius: 999px;
+}
+.meta-chip {
+  border-radius: 4px;
+}
+.status-badge:is(
+  [data-status="in_progress"],
+  [data-status="building"],
+  [data-status="wip"]
+) {
+  --tone: var(--meta-blue);
+}
+.status-badge:is([data-status="done"], [data-status="accomplished"]),
+.due-chip[data-state="today"] {
+  --tone: var(--meta-green);
+}
+.status-badge:is([data-status="blocked"], [data-status="failed"]),
+.due-chip[data-state="overdue"] {
+  --tone: var(--meta-red);
+}
+.status-badge[data-status="paused"] {
+  --tone: var(--meta-amber);
+}
+.status-badge[data-status="formalized"] {
+  --tone: var(--meta-violet);
+}
+:is(.status-badge, .meta-chip) {
+  color: var(--tone, var(--muted-foreground));
+  background: color-mix(in srgb, var(--tone, var(--muted)) 15%, var(--muted));
+}
+.status-badge[data-status="draft"] {
+  border-color: var(--muted-foreground);
+  border-style: dashed;
+  background: transparent;
+}
+.status-badge[data-status="cancelled"] {
+  text-decoration: line-through;
+}
+.status-select,
+.step-options {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+}
+.status-select select,
+.step-options select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  cursor: pointer;
+  opacity: 0;
+}
+:is(.status-select, .step-options):focus-within {
+  outline: 2px solid var(--ring);
+  border-radius: 4px;
+}
+:is(.status-select, .step-options):has(select:disabled) {
+  opacity: 0.6;
+}
+
+.step-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  vertical-align: middle;
+}
+.step-circle {
+  display: grid;
+  width: 19px;
+  height: 19px;
+  place-items: center;
+  border: 2px solid var(--muted-foreground);
+  border-radius: 50%;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.step-circle[data-status="wip"] {
+  border-color: var(--meta-blue);
+  background: linear-gradient(90deg, var(--meta-blue) 50%, transparent 50%);
+}
+.step-circle[data-status="done"] {
+  border-color: #31ad74;
+  background: #31ad74;
+  color: #0b2f20;
+}
+.step-circle:is(:focus-visible, :hover) {
+  outline: 1px solid var(--ring);
+  outline-offset: 2px;
+}
+.step-circle:disabled {
+  opacity: 0.6;
+}
+.step-options {
+  padding: 3px 1px;
+  color: var(--muted-foreground);
+}
+.pin-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 3px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  cursor: pointer;
+}
+.pin-button[aria-pressed="true"] svg {
+  color: var(--meta-violet);
+}
+.pin-button[data-old="true"],
+.pin-button[data-old="true"] svg {
+  color: var(--meta-red);
+}
+.pin-button:hover {
+  background: var(--muted);
+}
+.pin-button:disabled {
+  opacity: 0.6;
+}
+.progress {
+  display: inline-flex;
+  min-width: 70px;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.progress progress {
+  width: 100%;
+  height: 5px;
+  overflow: hidden;
+  appearance: none;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.progress progress::-webkit-progress-bar {
+  background: var(--muted);
+}
+.progress progress::-webkit-progress-value {
+  background: var(--meta-violet);
+}
+.progress progress::-moz-progress-bar {
+  background: var(--meta-violet);
+}
+.step-segments {
+  display: flex;
+  min-width: 50px;
+  gap: 2px;
+}
+.step-segments span {
+  height: 5px;
+  flex: 1;
+  background: var(--muted);
+  border-radius: 2px;
+}
+.step-segments [data-status="wip"] {
+  background: var(--meta-blue);
+}
+.step-segments [data-status="done"] {
+  background: var(--meta-green);
+}
+.step-segments [data-status="skip"] {
+  background: var(--muted-foreground);
+}
+
+.markdown {
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.markdown > * + * {
+  margin-top: 0.55em;
+}
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.12em;
+  font-weight: 650;
+}
+.markdown ul,
+.markdown ol {
+  padding-left: 1.4em;
+}
+.markdown ul {
+  list-style: disc;
+}
+.markdown ol {
+  list-style: decimal;
+}
+.markdown a {
+  color: var(--meta-blue);
+  text-decoration: underline;
+}
+.markdown blockquote {
+  border-inline-start: 2px solid var(--border);
+  padding-inline-start: 0.75em;
+  color: var(--muted-foreground);
+}
+.markdown code {
+  background: var(--muted);
+  border-radius: 3px;
+  padding: 0.1em 0.2em;
+}
+.markdown pre {
+  overflow: auto;
+  background: var(--muted);
+  padding: 0.65em;
+  border-radius: 5px;
+}
+.markdown pre code {
+  padding: 0;
+}
+.markdown th,
+.markdown td {
+  padding: 0.25em 0.6em;
+  border: 1px solid var(--border);
+}
+.markdown-editor .markdown {
+  cursor: text;
+}
+.text-action {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+.text-action:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+
+.field-control {
+  display: block;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+}
+.field-control:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+.field-error {
+  color: var(--meta-red);
+  font-size: 12px;
+}
+.comments {
+  display: grid;
+  gap: 12px;
+}
+.comments form {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+.comments .comment-row {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.comment-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.new-step-dialog {
+  inset: 0;
+  margin: auto;
+  width: min(440px, calc(100vw - 28px));
+  max-height: min(90dvh, 640px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 12px 40px #0005;
+}
+.new-step-dialog::backdrop {
+  background: #0008;
+}
+.new-step-form {
+  display: grid;
+  gap: 8px;
+}
+.new-step-form label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.dialog-heading,
+.dialog-actions,
+.step-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dialog-heading {
+  justify-content: space-between;
+}
+.dialog-heading h2 {
+  font-size: 17px;
+  font-weight: 650;
+}
+.dialog-actions {
+  justify-content: end;
+}
+.step-task-results {
+  max-height: 174px;
+  overflow: auto;
+  font-size: 13px;
+}
+.step-task-results button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  text-align: left;
+}
+.step-task-results button:is([aria-pressed="true"], :hover) {
+  background: var(--muted);
+}
+.step-task-results small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}

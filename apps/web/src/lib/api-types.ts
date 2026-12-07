@@ -1,0 +1,214 @@
+// ---------- primitives ----------
+export type Id = number;
+export type DateStr = string;      // "YYYY-MM-DD"
+export type Timestamp = string;    // RFC3339 UTC, "2026-12-07T09:12:00Z"
+
+export type GoalStatus = 'draft' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type ProjectStatus = 'draft' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type TaskStatus = 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type StepStatus = 'todo' | 'wip' | 'done' | 'skip';
+export type RoutineStatus = 'draft' | 'paused' | 'building' | 'accomplished' | 'failed';
+export type GoalColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'pink';
+
+/** Stored tick values. */
+export type TickValue = 'check' | 'failed' | 'skipped';
+/** Effective value of a day. 'missed' = scheduled, past, not ticked (counts as a failure; drawn as a dashed red outline). */
+export type EffectiveTick = 'check' | 'failed' | 'missed' | 'skipped' | 'pending' | 'future';
+
+/** ISO weekday: 1 = Mon ... 7 = Sun. */
+export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export type CommentableKind = 'goals' | 'projects' | 'tasks' | 'routines';
+
+export interface ParentRef { kind: 'goal' | 'project'; id: Id }
+
+/** Ancestors only, root goal first, the item itself excluded. `color` is set only on goal crumbs. */
+export interface Crumb { kind: 'goal' | 'project'; id: Id; name: string; color?: GoalColor }
+export type Breadcrumb = Crumb[];
+
+export interface Progress { done: number; total: number }
+
+export interface ApiError { error: string }
+
+// ---------- entities (returned by create / update) ----------
+export interface Goal {
+  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor;
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Project {
+  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef;
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Task {
+  id: Id; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
+  deadline: DateStr | null;
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Step {
+  id: Id; task_id: Id; text: string; status: StepStatus; due: DateStr | null;
+  environment_id: Id | null; position: number;
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Routine {
+  id: Id; name: string; description: string; status: RoutineStatus; parent: ParentRef;
+  weekdays: Weekday[];          // sorted ascending
+  every_n_weeks: number;        // >= 1
+  anchor_date: DateStr;
+  time: string | null;          // "HH:MM", display only
+  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
+}
+export interface Comment { id: Id; body: string; created_at: Timestamp; updated_at: Timestamp }
+export interface Environment { id: Id; name: string; emoji: string }
+export interface BacklogList { id: Id; name: string; position: number }
+
+/** One day of a routine. `manual`/`ticked_at` come from the stored tick (false/null when none). */
+export interface DayTick { date: DateStr; value: EffectiveTick; manual: boolean; ticked_at: Timestamp | null }
+
+// ---------- request bodies ----------
+export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean }
+export type UpdateGoal = Partial<CreateGoal>;
+
+export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean }
+export type UpdateProject = Partial<CreateProject>;
+
+export interface CreateTask {
+  name: string; parent?: ParentRef | null; description?: string; status?: TaskStatus;
+  deadline?: DateStr | null; pinned?: boolean;
+  backlog_list_id?: Id | null;   // create only: drop the new task into a backlog list (appended at the end)
+}
+export type UpdateTask = Partial<Omit<CreateTask, 'backlog_list_id'>>;
+
+export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_id?: Id | null; pinned?: boolean }
+export type UpdateStep = Partial<CreateStep>;
+export interface ReorderSteps { step_ids: Id[] }   // every step of the task, in the new order
+
+export interface CreateRoutine {
+  name: string; parent: ParentRef; description?: string; status?: RoutineStatus; pinned?: boolean;
+  weekdays?: Weekday[]; every_n_weeks?: number; anchor_date?: DateStr; time?: string | null;
+}
+export type UpdateRoutine = Partial<CreateRoutine>;
+
+export interface SetTick { value: TickValue }
+
+export interface CreateComment { body: string }
+export type UpdateComment = CreateComment;
+
+export interface CreateEnvironment { name: string; emoji: string }
+export type UpdateEnvironment = Partial<CreateEnvironment>;
+
+export interface CreateBacklogList { name: string }
+export type UpdateBacklogList = Partial<{ name: string; position: number }>;
+export interface BacklogMove {
+  kind: 'project' | 'task'; id: Id;
+  list_id: Id | null;   // null = the general Backlog
+  index: number;        // 0-based index among the target list's visible items, after removing the moved item
+}
+
+// ---------- shared summaries ----------
+export interface TaskSummary {
+  id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null;
+  progress: Progress;              // steps done+skip / all steps
+  step_statuses: StepStatus[];     // in step order, for the segment bar
+  environment_ids: Id[];           // distinct, from the task's steps (any status), ascending
+  comment_count: number;
+  pinned_step_count: number;       // pinned steps with status todo|wip
+  updated_at: Timestamp;
+}
+export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; progress: Progress }
+export interface RoutineSummary {
+  id: Id; name: string; status: RoutineStatus; pinned: boolean;
+  schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
+  time: string | null;
+  scheduled_today: boolean;
+  today: DayTick;
+  streak: number;
+}
+
+export type TreeNode =
+  | ({ kind: 'project'; children: TreeNode[] } & ProjectSummary)
+  | ({ kind: 'task' } & TaskSummary)
+  | ({ kind: 'routine' } & RoutineSummary);
+
+/** For pickers. */
+export interface ProjectOption { id: Id; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
+export interface TaskOption { id: Id; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
+
+// ---------- GET /api/sidebar ----------
+export interface Sidebar {
+  today: DateStr;
+  counts: { focus: number; board: number; goals: number; routines: number; backlog: number };
+  pinned: Array<{
+    goal: { id: Id; name: string; color: GoalColor; pinned: boolean; progress: Progress };
+    projects: Array<{ id: Id; name: string; progress: Progress }>;
+  }>;
+  environments: Array<Environment & { count: number }>;
+}
+
+// ---------- GET /api/focus ----------
+export interface FocusStep extends Step { pin_age_days: number | null }   // null when not pinned
+export interface FocusTaskGroup { task: TaskSummary; breadcrumb: Breadcrumb; steps: FocusStep[] }
+export interface FocusRoutineGroup {
+  parent: Crumb & { status: GoalStatus | ProjectStatus };
+  breadcrumb: Breadcrumb;          // ancestors of the parent (empty for a goal)
+  routines: RoutineSummary[];
+}
+export interface Focus {
+  today: DateStr;
+  counts: { overdue: number; due_today: number; routines: number; pinned: number };
+  due: FocusTaskGroup[];
+  routines: FocusRoutineGroup[];
+  pinned: FocusTaskGroup[];
+  rail: {
+    routines: Array<{ id: Id; name: string; week: DayTick[] }>;   // week = Mon..Sun of the current week (7)
+    coming_up: Array<Step & { task: { id: Id; name: string } }>;
+  };
+}
+
+// ---------- GET /api/board ----------
+export type BoardColumnId = 'todo' | 'in_progress' | 'paused_blocked' | 'done_cancelled';
+export type BoardItem =
+  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
+  | { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb };
+export interface Board {
+  today: DateStr;
+  columns: Array<{ id: BoardColumnId; task_count: number; items: BoardItem[] }>;   // always 4, in this order
+}
+
+// ---------- GET /api/backlog ----------
+export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb }
+export interface Backlog {
+  general: BacklogItem[];
+  lists: Array<BacklogList & { items: BacklogItem[] }>;
+}
+
+// ---------- goals ----------
+export interface GoalRow {
+  id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean;
+  progress: Progress;
+  contents: { projects: number; routines: number; tasks: number };
+  pinned_projects: Array<{ id: Id; name: string }>;
+  last_activity: Timestamp;
+}
+export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }> }
+export interface GoalDetail extends Goal { progress: Progress; children: TreeNode[] }
+
+// ---------- projects / tasks ----------
+export interface ProjectDetail extends Project {
+  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[];
+}
+export interface TaskDetail extends Task {
+  breadcrumb: Breadcrumb; progress: Progress; environment_ids: Id[]; pinned_step_count: number; steps: Step[];
+}
+
+// ---------- routines ----------
+export interface RoutineRow extends RoutineSummary { breadcrumb: Breadcrumb; week: DayTick[] }
+export interface RoutinesPage { today: DateStr; groups: Array<{ status: RoutineStatus; routines: RoutineRow[] }> }
+export interface RoutineDetail extends Routine {
+  breadcrumb: Breadcrumb;
+  schedule_text: string;
+  streak: number;
+  success_rate: number | null;     // 0..1, null when there were no checks or failures
+  done_5w: Progress;               // checks / (checks + failed + missed) over the 35-day window
+  today: DayTick;
+  days: DayTick[];                 // 35 days: Monday 4 weeks ago .. Sunday of this week
+}

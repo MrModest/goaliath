@@ -6,6 +6,7 @@ import { ThemeProvider } from "@/components/theme-provider"
 import { routeTree } from "./routeTree.gen"
 import "@workspace/ui/globals.css"
 import "./shell.css"
+import "./shared.css"
 
 const router = createRouter({ routeTree })
 const queryClient = new QueryClient()
