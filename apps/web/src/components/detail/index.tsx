@@ -5,7 +5,8 @@ import { useCreateProject, useCreateRoutine, useCreateTask, useEnvironments, use
 import type { Breadcrumb as Crumbs, GoalColor, ParentRef, TreeNode } from "@/lib/api-types"
 
 export function DetailLayout({ breadcrumb, header, description, properties, children, comments, commentsRight = false, mobilePropertiesLast = false }: { breadcrumb: ReactNode; header: ReactNode; description: ReactNode; properties?: ReactNode; children: ReactNode; comments: ReactNode; commentsRight?: boolean; mobilePropertiesLast?: boolean }) {
-  return <div className="mx-auto grid max-w-7xl gap-6 p-5 md:grid-cols-[minmax(0,1fr)_280px] md:p-8">
+  const columns = mobilePropertiesLast ? "lg:grid-cols-[minmax(0,1fr)_280px]" : "md:grid-cols-[minmax(0,1fr)_280px]"
+  return <div className={`mx-auto grid max-w-7xl gap-6 p-5 md:p-8 ${columns}`}>
     <div className="min-w-0">
       {breadcrumb}
       <div className="my-5">{header}</div>
