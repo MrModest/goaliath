@@ -195,7 +195,7 @@ function NewStepForm({
         />
         Pin to Focus
       </label>
-      <div className="dialog-actions">
+      <div className="dialog-actions dialog-footer">
         <Button
           type="button"
           variant="outline"

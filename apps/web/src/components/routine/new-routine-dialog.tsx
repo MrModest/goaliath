@@ -29,7 +29,7 @@ export function NewRoutineDialog() {
       <dialog
         ref={dialog}
         aria-labelledby="new-routine-heading"
-        className="fixed inset-0 m-auto max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto rounded-lg border border-border bg-popover p-5 text-popover-foreground backdrop:bg-black/60"
+        className="routine-dialog rounded-lg border border-border bg-popover p-5 text-popover-foreground backdrop:bg-black/60"
         onCancel={(event) => {
           if (create.isPending) event.preventDefault()
         }}
@@ -111,7 +111,7 @@ export function NewRoutineDialog() {
               {create.error.message}
             </p>
           )}
-          <div className="flex justify-end gap-2">
+          <div className="dialog-footer flex justify-end gap-2 !-bottom-5 !pb-5">
             <Button
               type="button"
               variant="outline"

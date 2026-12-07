@@ -388,12 +388,28 @@
   font-size: 11px;
 }
 
-.new-step-dialog {
+/* resizes-content in the viewport meta makes dvh shrink with Android's keyboard. */
+dialog {
+  --dialog-top: max(12px, env(safe-area-inset-top) + 12px);
   inset: 0;
-  margin: auto;
-  width: min(440px, calc(100vw - 28px));
-  max-height: min(90dvh, 640px);
-  overflow: auto;
+  margin: var(--dialog-top) auto auto;
+  width: calc(100vw - 24px);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - var(--dialog-top) - 12px);
+  overflow-y: auto;
+}
+@media (min-width: 640px) {
+  dialog { --dialog-top: 12vh; }
+  dialog.routine-dialog { max-width: 24rem; }
+}
+.dialog-footer {
+  position: sticky;
+  bottom: -16px;
+  padding: 8px 0 16px;
+  background: var(--popover);
+}
+.new-step-dialog {
+  max-width: 440px;
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 10px;

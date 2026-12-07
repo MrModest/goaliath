@@ -23,6 +23,7 @@
 
 /* Native modal dialogs (quick add, More, environments, new routine): fade + slight scale, backdrop fade. */
 dialog {
+  transform-origin: top center;
   opacity: 0;
   transform: scale(0.96);
   transition: opacity 0.12s ease-out, transform 0.12s ease-out, overlay 0.12s allow-discrete, display 0.12s allow-discrete;
