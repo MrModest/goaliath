@@ -8,10 +8,10 @@ export function Breadcrumb({ items }: { items: Crumbs }) {
   return (
     <nav className="breadcrumb" aria-label="Breadcrumb">
       <ol>
-        {items.map(({ kind, id, name, color }, index) => {
+        {items.map(({ kind, id, name }, index) => {
           const label = (
             <>
-              <KindIcon kind={kind} color={color} size={13} />
+              <KindIcon kind={kind} size={13} />
               {name}
             </>
           )

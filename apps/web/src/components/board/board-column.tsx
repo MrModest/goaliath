@@ -1,3 +1,4 @@
+import { useCallback } from "react"
 import { useDraggable, useDroppable } from "@dnd-kit/core"
 import { Link } from "@tanstack/react-router"
 import { GripVertical, MessageSquare, Pin } from "lucide-react"
@@ -9,6 +10,7 @@ import {
   StatusSelect,
   StepSegments,
 } from "@/components"
+import { useListMotion } from "@/lib/motion"
 import type {
   Board,
   BoardColumnId,
@@ -37,18 +39,29 @@ export function BoardColumn({
   selected,
   today,
   changeStatus,
+  hiddenTask,
 }: {
   column: Board["columns"][number]
   selected: boolean
   today: DateStr
   changeStatus: (status: TaskStatus, taskId: number) => void
+  /** A card just dropped elsewhere: hidden here until the move lands, so it doesn't snap back and fade out. */
+  hiddenTask?: number
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id })
+  const [cards] = useListMotion()
+  const ref = useCallback(
+    (node: HTMLElement | null) => {
+      setNodeRef(node)
+      cards(node)
+    },
+    [setNodeRef, cards]
+  )
   const statuses = columnStatuses[column.id]
   return (
     <section
       id={`board-panel-${column.id}`}
-      ref={setNodeRef}
+      ref={ref}
       aria-label={columnLabels[column.id]}
       className={`${selected ? "" : "hidden"} min-h-32 min-w-0 space-y-2 rounded-xl md:block md:bg-sunken md:p-2 ${isOver ? "ring-2 ring-primary" : ""}`}
     >
@@ -70,36 +83,17 @@ export function BoardColumn({
             today={today}
             statuses={statuses}
             changeStatus={changeStatus}
+            hidden={item.task.id === hiddenTask}
           />
         ) : (
-          <div
+          <ProjectCard
             key={`project-${item.project.id}`}
-            className="space-y-2 rounded-xl border border-primary/25 bg-primary/7 p-2"
-          >
-            <div className="space-y-0.5 px-0.5">
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <Link
-                  to="/projects/$projectId"
-                  params={{ projectId: String(item.project.id) }}
-                  className="flex min-w-0 items-center gap-1.5 text-sm font-semibold wrap-anywhere hover:underline"
-                >
-                  <KindIcon kind="project" />
-                  {item.project.name}
-                </Link>
-                <StatusBadge status={item.project.status} />
-              </div>
-              <Breadcrumb items={item.breadcrumb} />
-            </div>
-            {item.tasks.map((task) => (
-              <TaskCard
-                key={task.id}
-                task={task}
-                today={today}
-                statuses={statuses}
-                changeStatus={changeStatus}
-              />
-            ))}
-          </div>
+            item={item}
+            today={today}
+            statuses={statuses}
+            changeStatus={changeStatus}
+            hiddenTask={hiddenTask}
+          />
         )
       )}
       {!column.items.length && (
@@ -109,18 +103,67 @@ export function BoardColumn({
   )
 }
 
+function ProjectCard({
+  item,
+  today,
+  statuses,
+  changeStatus,
+  hiddenTask,
+}: {
+  item: Extract<Board["columns"][number]["items"][number], { kind: "project" }>
+  today: DateStr
+  statuses: readonly TaskStatus[]
+  changeStatus: (status: TaskStatus, taskId: number) => void
+  hiddenTask?: number
+}) {
+  const [tasks] = useListMotion()
+  return (
+    <div
+      ref={tasks}
+      className="space-y-2 rounded-xl border border-primary/25 bg-primary/7 p-2"
+    >
+      <div className="space-y-0.5 px-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: String(item.project.id) }}
+            className="flex min-w-0 items-center gap-1.5 text-sm font-semibold wrap-anywhere hover:underline"
+          >
+            <KindIcon kind="project" />
+            {item.project.name}
+          </Link>
+          <StatusBadge status={item.project.status} />
+        </div>
+        <Breadcrumb items={item.breadcrumb} />
+      </div>
+      {item.tasks.map((task) => (
+        <TaskCard
+          key={task.id}
+          task={task}
+          today={today}
+          statuses={statuses}
+          changeStatus={changeStatus}
+          hidden={task.id === hiddenTask}
+        />
+      ))}
+    </div>
+  )
+}
+
 function TaskCard({
   task,
   crumbs,
   statuses,
   today,
   changeStatus,
+  hidden,
 }: {
   task: TaskSummary
   crumbs?: Crumbs
   statuses: readonly TaskStatus[]
   today: DateStr
   changeStatus: (status: TaskStatus, taskId: number) => void
+  hidden?: boolean
 }) {
   const {
     attributes,
@@ -149,7 +192,7 @@ function TaskCard({
           ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` }
           : undefined
       }
-      className={`relative space-y-2 rounded-lg border border-border bg-card px-2.5 py-2.5 text-card-foreground md:cursor-grab md:active:cursor-grabbing ${isDragging ? "z-20 shadow-lg" : ""}`}
+      className={`relative space-y-2 rounded-lg border border-border bg-card px-2.5 py-2.5 text-card-foreground md:cursor-grab md:active:cursor-grabbing ${isDragging ? "z-20 shadow-lg" : ""} ${hidden ? "invisible" : ""}`}
     >
       {crumbs &&
         (crumbs.length ? (

@@ -53,7 +53,7 @@ export function DeleteMenu({ kind, name, parent, mutation }: DetailDeletion) {
       >
         ⋯
       </summary>
-      <div className="absolute right-0 z-10 rounded-md border border-border bg-popover p-1 shadow">
+      <div className="absolute right-0 z-10 origin-top-right animate-in rounded-md border border-border bg-popover p-1 shadow duration-150 fade-in-0 zoom-in-95">
         <Button
           type="button"
           variant="ghost"

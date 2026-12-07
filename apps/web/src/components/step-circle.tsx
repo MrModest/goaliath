@@ -6,6 +6,7 @@ import {
   SelectTrigger,
 } from "@workspace/ui/components/select"
 import type { StepStatus } from "@/lib/api-types"
+import { pop } from "@/lib/motion"
 import { statusLabels } from "./status"
 
 const next: Record<StepStatus, StepStatus> = {
@@ -32,12 +33,16 @@ export function StepCircle({
         data-status={status}
         disabled={disabled}
         aria-label={`Step: ${statusLabels[status]}. Set to ${statusLabels[next[status]]}`}
-        onClick={() => onChange(next[status])}
+        onClick={(event) => {
+          if (next[status] === "done") pop(event.currentTarget)
+          onChange(next[status])
+        }}
       >
-        {status === "done" && (
-          <Check size={12} aria-hidden="true" strokeWidth={3} />
+        {status === "skip" ? (
+          <Minus size={12} aria-hidden="true" />
+        ) : (
+          <Check className="step-check" size={12} aria-hidden="true" strokeWidth={3} />
         )}
-        {status === "skip" && <Minus size={12} aria-hidden="true" />}
       </button>
       <Select
         value={status}

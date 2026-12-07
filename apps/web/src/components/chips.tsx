@@ -1,5 +1,6 @@
 import { Pin } from "lucide-react"
 import type { DateStr, Environment } from "@/lib/api-types"
+import { pop } from "@/lib/motion"
 import { EnvironmentIcon } from "./environment-icon"
 
 const dueFormat = new Intl.DateTimeFormat(undefined, {
@@ -65,7 +66,10 @@ export function PinButton({
       aria-pressed={pinned}
       data-old={pinned && (pinAgeDays ?? 0) > 10}
       disabled={disabled}
-      onClick={() => onChange(!pinned)}
+      onClick={(event) => {
+        pop(event.currentTarget.querySelector("svg"), "rotate(-20deg) scale(1.2)")
+        onChange(!pinned)
+      }}
     >
       {pinned && pinAgeDays != null && (
         <span>{pinAgeDays === 0 ? "new" : `${pinAgeDays}d`}</span>

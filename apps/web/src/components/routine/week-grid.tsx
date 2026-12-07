@@ -1,4 +1,5 @@
 import type { DateStr, DayTick, EffectiveTick } from "@/lib/api-types"
+import { pop } from "@/lib/motion"
 
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 const dayStyle: Record<EffectiveTick, string> = {
@@ -65,7 +66,10 @@ export function WeekGrid({
             title={label}
             className={`${style} aspect-square min-h-8 rounded-md text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring enabled:cursor-pointer enabled:hover:brightness-125`}
             disabled={day.value === "future"}
-            onClick={() => onDayClick(day)}
+            onClick={(event) => {
+              pop(event.currentTarget)
+              onDayClick(day)
+            }}
           >
             <span className="absolute top-0.5 left-1 text-[10px]">
               {Number(day.date.slice(-2))}

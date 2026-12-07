@@ -21,6 +21,7 @@ import {
 import type { BacklogItem, Id, TaskStatus } from "@/lib/api-types"
 import { DropLine, type Edge } from "@/components/drag"
 import { InlineName } from "./inline-name"
+import { useListMotion } from "@/lib/motion"
 
 export type List = { id: Id | null; name: string; items: BacklogItem[] }
 export const listKey = (id: List["id"]) => `list-${id ?? "general"}`
@@ -43,6 +44,7 @@ export function BacklogList({
   const { setNodeRef } = useDroppable({ id: listKey(list.id) })
   const create = useCreateTask()
   const [addingTask, setAddingTask] = useState(false)
+  const [rows] = useListMotion()
 
   return (
     <section
@@ -64,7 +66,7 @@ export function BacklogList({
         items={list.items.map(itemKey)}
         strategy={verticalListSortingStrategy}
       >
-        <ul>
+        <ul ref={rows}>
           {list.items.map((item) => (
             <BacklogRow
               key={itemKey(item)}

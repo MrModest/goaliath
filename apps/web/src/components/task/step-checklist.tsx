@@ -28,6 +28,7 @@ import {
 } from "@/lib/api"
 import type { DateStr, Environment, Step, TaskDetail } from "@/lib/api-types"
 import { parseStep } from "@/lib/parse-step"
+import { useListMotion } from "@/lib/motion"
 
 export function StepChecklist({
   task,
@@ -51,6 +52,7 @@ export function StepChecklist({
   const parsed = parseStep(entry, environments, today)
   const [dragging, setDragging] = useState<Step | null>(null)
   const [drop, setDrop] = useState<{ id: number; edge: Edge } | null>(null)
+  const [list] = useListMotion()
 
   function resolveDrop({ active, over }: DragMoveEvent) {
     if (!over) return null
@@ -99,7 +101,7 @@ export function StepChecklist({
         }}
       >
         <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-          <ul className="divide-y divide-border border-y border-border">
+          <ul ref={list} className="divide-y divide-border border-y border-border">
             {task.steps.map((step) => (
               <StepRow
                 key={step.id}
@@ -201,7 +203,7 @@ function StepRow({
   return (
     <li
       ref={sortable.setNodeRef}
-      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1.5 hover:bg-muted/30 ${sortable.isDragging ? "drag-source" : ""}`}
+      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1.5 transition-colors duration-100 hover:bg-muted/30 ${sortable.isDragging ? "drag-source" : ""}`}
     >
       <DropLine edge={dropEdge} />
       <button
@@ -222,7 +224,7 @@ function StepRow({
       {draft === null ? (
         <button
           type="button"
-          className={`min-w-0 cursor-text py-1 text-left text-sm [overflow-wrap:anywhere] max-lg:col-span-2 ${complete ? "text-muted-foreground line-through" : ""}`}
+          className={`min-w-0 cursor-text py-1 text-left text-sm [overflow-wrap:anywhere] line-through transition-[color,text-decoration-color] duration-150 ease-out max-lg:col-span-2 ${complete ? "text-muted-foreground" : "decoration-transparent"}`}
           onClick={() => {
             update.reset()
             setDraft(step.text)

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react"
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { CalendarDays, Pin, RefreshCw } from "lucide-react"
+import { CalendarDays, Pin } from "lucide-react"
+import { KindIcon } from "@/components"
 import { useFocus, useSidebar } from "@/lib/api"
+import { useListMotion } from "@/lib/motion"
 import { EnvironmentIcon } from "@/components/environment-icon"
 import { FocusRoutineCard, FocusTaskCard } from "@/components/focus/cards"
 import { FocusRail } from "@/components/focus/rail"
@@ -63,6 +65,9 @@ function FocusPage() {
   const { data: sidebar } = useSidebar()
   const { data, error, isPending, refetch } = useFocus({ env, show_done: true })
   const environments = sidebar?.environments ?? []
+  const [dueList] = useListMotion()
+  const [routineList] = useListMotion()
+  const [pinnedList] = useListMotion()
 
   useEffect(() => {
     window.addEventListener("keydown", pinHoveredStep)
@@ -171,7 +176,7 @@ function FocusPage() {
                 <CalendarDays size={14} aria-hidden="true" /> Due
                 <span>{due.length}</span>
               </h2>
-              <div className="focus-cards">
+              <div className="focus-cards" ref={dueList}>
                 {data.due.map((group) => (
                   <FocusTaskCard
                     key={group.task.id}
@@ -189,10 +194,10 @@ function FocusPage() {
             </section>
             <section aria-labelledby="focus-routines">
               <h2 id="focus-routines" className="focus-section-heading">
-                <RefreshCw size={14} aria-hidden="true" /> Routines today
+                <KindIcon kind="routine" size={14} /> Routines today
                 <span>{data.counts.routines}</span>
               </h2>
-              <div className="focus-cards">
+              <div className="focus-cards" ref={routineList}>
                 {data.routines.map((group) => (
                   <FocusRoutineCard
                     key={`${group.parent.kind}:${group.parent.id}`}
@@ -210,7 +215,7 @@ function FocusPage() {
                 <Pin size={14} aria-hidden="true" /> Pinned
                 <span>{pinned}</span>
               </h2>
-              <div className="focus-cards">
+              <div className="focus-cards" ref={pinnedList}>
                 {data.pinned.map((group) => (
                   <FocusTaskCard
                     key={group.task.id}

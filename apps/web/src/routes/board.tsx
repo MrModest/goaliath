@@ -36,6 +36,7 @@ function BoardPage() {
   const goals = useGoals()
   const goalOptions = goals.data?.groups.flatMap((group) => group.goals) ?? []
   const [selected, setSelected] = useState<BoardColumnId>("todo")
+  const [landing, setLanding] = useState<{ id: number; to: BoardColumnId }>()
   const move = useUpdateTaskStatus()
   const columns = board.data?.columns ?? []
   const today = board.data?.today
@@ -77,10 +78,10 @@ function BoardPage() {
           }
           options={[
             { value: "", label: "Any goal" },
-            ...goalOptions.map(({ id, name, color }) => ({
+            ...goalOptions.map(({ id, name }) => ({
               value: String(id),
               label: name,
-              icon: <KindIcon kind="goal" color={color} size={14} />,
+              icon: <KindIcon kind="goal" size={14} />,
             })),
           ]}
           placeholder={goal === undefined ? "Any goal" : `Goal ${goal}`}
@@ -95,7 +96,7 @@ function BoardPage() {
       {today && (
         <>
           <div
-            className="grid grid-cols-4 border-b border-border md:hidden"
+            className="relative grid grid-cols-4 border-b border-border md:hidden"
             role="tablist"
             aria-label="Task status"
           >
@@ -108,7 +109,7 @@ function BoardPage() {
                 aria-selected={selected === id}
                 aria-controls={`board-panel-${id}`}
                 tabIndex={selected === id ? 0 : -1}
-                className="flex min-w-0 flex-col items-center justify-center gap-0.5 border-b-2 border-transparent px-0.5 py-2 text-center text-xs font-medium text-muted-foreground aria-selected:border-primary aria-selected:text-primary"
+                className="flex min-w-0 flex-col items-center justify-center gap-0.5 px-0.5 py-2 text-center text-xs font-medium text-muted-foreground aria-selected:text-primary"
                 onClick={() => setSelected(id)}
                 onKeyDown={(event) => {
                   const offset =
@@ -130,6 +131,13 @@ function BoardPage() {
                 <span className="text-muted-foreground">{task_count}</span>
               </button>
             ))}
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-px left-0 h-0.5 w-1/4 bg-primary transition-transform duration-200 ease-out"
+              style={{
+                transform: `translateX(${Math.max(0, columns.findIndex(({ id }) => id === selected)) * 100}%)`,
+              }}
+            />
           </div>
           <DndContext
             sensors={sensors}
@@ -147,11 +155,12 @@ function BoardPage() {
                   ? item.task.id === taskId
                   : item.tasks.some(({ id }) => id === taskId)
               )
-              if (!alreadyInTarget)
-                move.mutate({
-                  status: columnStatuses[target.id][0],
-                  id: taskId,
-                })
+              if (alreadyInTarget) return
+              setLanding({ id: taskId, to: target.id })
+              move.mutate(
+                { status: columnStatuses[target.id][0], id: taskId },
+                { onSettled: () => setLanding(undefined) }
+              )
             }}
           >
             <div className="md:grid md:grid-cols-4 md:items-stretch md:gap-2">
@@ -163,6 +172,9 @@ function BoardPage() {
                   today={today}
                   changeStatus={(status, taskId) =>
                     move.mutate({ status, id: taskId })
+                  }
+                  hiddenTask={
+                    landing && landing.to !== column.id ? landing.id : undefined
                   }
                 />
               ))}

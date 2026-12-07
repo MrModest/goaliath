@@ -3,10 +3,8 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { KindIcon, PinButton, ProgressBar, StatusBadge } from "@/components"
-import { colorOptions } from "@/components/kind-icon"
-import { OptionSelect } from "@/components/pickers"
 import { useCreateGoal, useGoals, useUpdateGoal } from "@/lib/api"
-import type { GoalColor, GoalRow, GoalStatus } from "@/lib/api-types"
+import type { GoalRow, GoalStatus } from "@/lib/api-types"
 
 export const Route = createFileRoute("/goals/")({ component: GoalsPage })
 
@@ -74,7 +72,6 @@ function NewGoal({ close }: { close: () => void }) {
   const create = useCreateGoal()
   const navigate = useNavigate()
   const [name, setName] = useState("")
-  const [color, setColor] = useState<GoalColor>("blue")
   return (
     <div
       className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
@@ -88,7 +85,7 @@ function NewGoal({ close }: { close: () => void }) {
           e.preventDefault()
           if (!name.trim() || create.isPending) return
           try {
-            const goal = await create.mutateAsync({ name: name.trim(), color })
+            const goal = await create.mutateAsync({ name: name.trim() })
             close()
             void navigate({ to: "/goals/$goalId", params: { goalId: String(goal.id) } })
           } catch {
@@ -107,17 +104,6 @@ function NewGoal({ close }: { close: () => void }) {
             autoFocus
           />
         </label>
-        <div className="space-y-1">
-          <span>Color</span>
-          <OptionSelect
-            label="Goal color"
-            heading="Color"
-            value={color}
-            options={colorOptions}
-            onChange={(next) => setColor(next as GoalColor)}
-            className="w-full"
-          />
-        </div>
         {create.error && <p className="field-error" role="alert">{create.error.message}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" size="lg" variant="ghost" onClick={close}>
@@ -143,7 +129,7 @@ function Goal({ goal }: { goal: GoalRow }) {
           to="/goals/$goalId"
           params={{ goalId: String(goal.id) }}
         >
-          <KindIcon kind="goal" color={goal.color} />
+          <KindIcon kind="goal" />
           <span className="truncate">{goal.name}</span>
         </Link>
         {goal.pinned_projects.length > 0 && (

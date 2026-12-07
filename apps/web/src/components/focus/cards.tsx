@@ -1,3 +1,4 @@
+import { useState } from "react"
 import { Link } from "@tanstack/react-router"
 import { Check, X } from "lucide-react"
 import { toast } from "sonner"
@@ -12,6 +13,7 @@ import {
   StepCircle,
 } from "@/components"
 import { useClearTick, useSetTick, useUpdateStep } from "@/lib/api"
+import { pop, reducedMotion, useListMotion } from "@/lib/motion"
 import type {
   DateStr,
   Environment,
@@ -41,6 +43,9 @@ function FocusStepRow({
 }) {
   const status = useUpdateStep(step.id)
   const pin = useUpdateStep(step.id)
+  // A step about to leave Focus shows its new state briefly, then collapses out.
+  const [preview, setPreview] = useState<UpdateStep>({})
+  const shown = { ...step, ...preview }
 
   async function change(
     mutation: typeof status,
@@ -51,6 +56,10 @@ function FocusStepRow({
     const id = `focus-${field}-${step.id}`
     toast.dismiss(id)
     try {
+      if (undo && !reducedMotion()) {
+        setPreview(patch)
+        await new Promise((resolve) => setTimeout(resolve, 150))
+      }
       await mutation.mutateAsync(patch)
       if (undo) {
         toast(undo.label, {
@@ -77,17 +86,19 @@ function FocusStepRow({
       onError(
         error instanceof Error ? error : new Error("Could not update step")
       )
+    } finally {
+      setPreview({})
     }
   }
 
   return (
     <li
       className="focus-row focus-step"
-      data-status={step.status}
+      data-status={shown.status}
       aria-keyshortcuts="P"
     >
       <StepCircle
-        status={step.status}
+        status={shown.status}
         onChange={(value) =>
           void change(
             status,
@@ -106,7 +117,7 @@ function FocusStepRow({
         ))}
         <DueChip due={step.due} today={today} />
         <PinButton
-          pinned={step.pinned}
+          pinned={shown.pinned}
           pinAgeDays={showPinAge ? (step.pin_age_days ?? 0) : undefined}
           onChange={(value) =>
             void change(
@@ -140,6 +151,7 @@ export function FocusTaskCard({
   onError: ErrorHandler
 }) {
   const { task, breadcrumb } = group
+  const [list] = useListMotion()
   const steps = group.steps.filter(
     (step) => showDone || step.status === "todo" || step.status === "wip"
   )
@@ -162,7 +174,7 @@ export function FocusTaskCard({
           <ProgressBar progress={task.progress} />
         </div>
       </header>
-      <ul>
+      <ul ref={list}>
         {steps.map((step) => (
           <FocusStepRow
             key={step.id}
@@ -212,11 +224,11 @@ function FocusRoutineRow({
         data-status={checked ? "done" : undefined}
         aria-label={`Check ${routine.name}`}
         aria-pressed={checked}
-        onClick={() =>
-          checked
-            ? undo()
-            : void setTick.mutateAsync({ date, value: "check" }).catch(onError)
-        }
+        onClick={(event) => {
+          if (checked) return undo()
+          pop(event.currentTarget)
+          void setTick.mutateAsync({ date, value: "check" }).catch(onError)
+        }}
       >
         {checked && <Check size={13} strokeWidth={3} aria-hidden="true" />}
         {failed && <X size={13} strokeWidth={3} aria-hidden="true" />}
@@ -283,7 +295,7 @@ export function FocusRoutineCard({
     <article className="focus-card">
       <header className="focus-card-header">
         <div className="focus-card-title">
-          <KindIcon kind={parent.kind} color={parent.color} />
+          <KindIcon kind={parent.kind} />
           <h3>
             {parent.kind === "goal" ? (
               <Link to="/goals/$goalId" params={{ goalId: String(parent.id) }}>

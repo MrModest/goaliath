@@ -1,5 +1,9 @@
 :root {
   color-scheme: light;
+  --kind-goal: #6444bc;
+  --kind-project: #2857a1;
+  --kind-task: #13724b;
+  --kind-routine: #087c7b;
   --meta-blue: #2857a1;
   --meta-green: #13724b;
   --meta-red: #ac3631;
@@ -9,6 +13,10 @@
 }
 .dark {
   color-scheme: dark;
+  --kind-goal: #c4a4ff;
+  --kind-project: #8bafff;
+  --kind-task: #71d9a4;
+  --kind-routine: #54d9d4;
   --meta-blue: #8bafff;
   --meta-green: #71d9a4;
   --meta-red: #ff8c83;
@@ -18,43 +26,6 @@
 }
 .muted {
   color: var(--muted-foreground);
-}
-.kind-icon {
-  flex: none;
-  color: var(--muted-foreground);
-}
-.kind-icon[data-kind="goal"] {
-  color: var(--meta-violet);
-}
-.kind-icon[data-kind="project"] {
-  color: var(--meta-blue);
-}
-.kind-icon[data-kind="routine"] {
-  color: var(--meta-teal);
-}
-.kind-icon[data-color="red"] {
-  color: var(--meta-red);
-}
-.kind-icon[data-color="orange"] {
-  color: light-dark(#a54c13, #f69950);
-}
-.kind-icon[data-color="yellow"] {
-  color: var(--meta-amber);
-}
-.kind-icon[data-color="green"] {
-  color: var(--meta-green);
-}
-.kind-icon[data-color="teal"] {
-  color: var(--meta-teal);
-}
-.kind-icon[data-color="blue"] {
-  color: var(--meta-blue);
-}
-.kind-icon[data-color="violet"] {
-  color: var(--meta-violet);
-}
-.kind-icon[data-color="pink"] {
-  color: light-dark(#a52667, #ef8fc4);
 }
 .breadcrumb {
   color: var(--muted-foreground);
@@ -190,22 +161,6 @@
 .picker-clear:disabled {
   opacity: 0.4;
 }
-.color-dot {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  border-radius: 50%;
-  background: currentColor;
-}
-.color-dot[data-color="red"] { color: var(--meta-red); }
-.color-dot[data-color="orange"] { color: light-dark(#a54c13, #f69950); }
-.color-dot[data-color="yellow"] { color: var(--meta-amber); }
-.color-dot[data-color="green"] { color: var(--meta-green); }
-.color-dot[data-color="teal"] { color: var(--meta-teal); }
-.color-dot[data-color="blue"] { color: var(--meta-blue); }
-.color-dot[data-color="violet"] { color: var(--meta-violet); }
-.color-dot[data-color="pink"] { color: light-dark(#a52667, #ef8fc4); }
-
 .step-control {
   display: inline-flex;
   align-items: center;

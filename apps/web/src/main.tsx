@@ -7,6 +7,7 @@ import { routeTree } from "./routeTree.gen"
 import "@workspace/ui/globals.css"
 import "./shell.css"
 import "./shared.css"
+import "./motion.css"
 
 // After a redeploy, an open tab's lazy route chunks are gone: reload to get the new build (at most every 10s, so no loop).
 window.addEventListener("vite:preloadError", () => {
@@ -16,7 +17,7 @@ window.addEventListener("vite:preloadError", () => {
   window.location.reload()
 })
 
-const router = createRouter({ routeTree })
+const router = createRouter({ routeTree, defaultViewTransition: true })
 // Writes are optimistic and refetch in the background, so cached pages can be reused for a while.
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 10_000, refetchOnWindowFocus: true } },

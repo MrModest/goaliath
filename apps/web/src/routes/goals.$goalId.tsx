@@ -14,9 +14,6 @@ import {
   Title,
 } from "@/components/detail"
 import { useDeleteGoal, useGoal, useUpdateGoal } from "@/lib/api"
-import { colorOptions } from "@/components/kind-icon"
-import { OptionSelect } from "@/components/pickers"
-import type { GoalColor } from "@/lib/api-types"
 
 export const Route = createFileRoute("/goals/$goalId")({ component: GoalPage })
 
@@ -52,7 +49,7 @@ function GoalPage() {
       }
       header={
         <div className="flex flex-wrap items-center gap-2.5">
-          <KindIcon kind="goal" color={goal.color} size={24} />
+          <KindIcon kind="goal" size={24} />
           <Title
             key={id}
             name={goal.name}
@@ -78,16 +75,6 @@ function GoalPage() {
         <PropertiesPanel>
           <PropRow label="Status">{status}</PropRow>
           <PropRow label="Sidebar pin">{pin}</PropRow>
-          <PropRow label="Color">
-            <OptionSelect
-              label="Goal color"
-              heading="Color"
-              value={goal.color}
-              options={colorOptions}
-              onChange={(color) => update.mutate({ color: color as GoalColor })}
-              className="w-full"
-            />
-          </PropRow>
           <PropRow label="Created">
             {new Date(goal.created_at).toLocaleDateString()}
           </PropRow>

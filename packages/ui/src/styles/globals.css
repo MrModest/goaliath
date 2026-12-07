@@ -217,12 +217,15 @@
     box-shadow: var(--menu-shadow);
     outline: none;
     transform-origin: var(--transform-origin);
-    transition: opacity 0.1s, transform 0.1s;
+    transition: opacity 0.15s ease-out, transform 0.15s ease-out;
   }
   .ui-menu[data-starting-style],
   .ui-menu[data-ending-style] {
     opacity: 0;
-    transform: translateY(-2px);
+    transform: scale(0.96);
+  }
+  .ui-menu[data-ending-style] {
+    transition-duration: 0.1s;
   }
   .ui-menu-item {
     position: relative;

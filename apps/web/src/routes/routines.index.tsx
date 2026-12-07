@@ -147,7 +147,7 @@ function RoutineListRow({
                 } as const))}
             className="inline-flex items-center gap-1 hover:underline"
           >
-            <KindIcon kind={parent.kind} color={parent.color} size={13} />
+            <KindIcon kind={parent.kind} size={13} />
             <span className="min-w-0 [overflow-wrap:anywhere]">
               {parent.name}
             </span>

@@ -1,0 +1,106 @@
+/* Motion: fast (100–200ms), ease-out, no overshoot. Lists animate via auto-animate, pops via lib/motion.ts. */
+
+@layer base {
+  :where(a, button, summary, [role="tab"]) {
+    transition-property: color, background-color, border-color, text-decoration-color, opacity, box-shadow;
+    transition-duration: 100ms;
+    transition-timing-function: ease-out;
+  }
+}
+
+.mobile-nav .nav-icon,
+.focus-row,
+.list-row,
+.tree-row,
+.status-badge,
+.meta-chip,
+.step-segments span {
+  transition: color 0.15s ease-out, background-color 0.15s ease-out, border-color 0.15s ease-out;
+}
+.focus-row {
+  transition-duration: 0.1s;
+}
+
+/* Native modal dialogs (quick add, More, environments, new routine): fade + slight scale, backdrop fade. */
+dialog {
+  opacity: 0;
+  transform: scale(0.96);
+  transition: opacity 0.12s ease-out, transform 0.12s ease-out, overlay 0.12s allow-discrete, display 0.12s allow-discrete;
+}
+dialog[open] {
+  opacity: 1;
+  transform: none;
+  transition-duration: 0.16s;
+}
+@starting-style {
+  dialog[open] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+dialog::backdrop {
+  opacity: 0;
+  transition: opacity 0.12s ease-out, overlay 0.12s allow-discrete, display 0.12s allow-discrete;
+}
+dialog[open]::backdrop {
+  opacity: 1;
+  transition-duration: 0.16s;
+}
+@starting-style {
+  dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* Step circle: color fills, the check scales in; done text strikes through with a fade. */
+.step-circle {
+  transition: background-color 0.15s ease-out, border-color 0.15s ease-out, color 0.15s ease-out;
+}
+.step-circle > .step-check {
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity 0.15s ease-out, transform 0.15s ease-out;
+}
+.step-circle[data-status="done"] > .step-check {
+  opacity: 1;
+  transform: none;
+}
+.focus-step-text,
+.focus-routine-name {
+  text-decoration-line: line-through;
+  text-decoration-color: transparent;
+  transition: color 0.15s ease-out, text-decoration-color 0.15s ease-out;
+}
+.focus-step[data-status="done"] .focus-step-text,
+.focus-step[data-status="skip"] .focus-step-text,
+.focus-routine[data-tick="check"] .focus-routine-name {
+  text-decoration-color: currentColor;
+}
+
+.progress progress::-webkit-progress-value {
+  transition: width 0.2s ease-out;
+}
+
+/* Route change: a short cross-fade (TanStack Router `defaultViewTransition`). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 120ms;
+  animation-timing-function: ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after,
+  ::backdrop {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

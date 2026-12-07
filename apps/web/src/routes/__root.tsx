@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { createRootRoute, Link, Outlet, useMatch } from "@tanstack/react-router"
 import {
-  ClipboardList,
   Columns3,
   List,
   Moon,
@@ -50,7 +49,7 @@ function Navigation({
           activeProps={{ className: "active" }}
         >
           <span className="nav-icon">
-            <Icon size={18} />
+            {key === "goals" ? <KindIcon kind="goal" size={18} /> : key === "routines" ? <KindIcon kind="routine" size={18} /> : <Icon size={18} />}
           </span>
           <span>{label}</span>
           {!mobile && counts && (
@@ -95,7 +94,7 @@ function SidebarSections({
                 params={{ goalId: String(goal.id) }}
                 className={goal.pinned ? undefined : "muted"}
               >
-                <KindIcon kind="goal" color={goal.color} />
+                <KindIcon kind="goal" />
                 <span className="sidebar-name">{goal.name}</span>
                 {goal.pinned && (
                   <span className="sidebar-count">
@@ -136,7 +135,7 @@ function SidebarSections({
       </section>
       <section className="sidebar-section">
         <h2>
-          <ClipboardList size={13} /> Task environments
+          <KindIcon kind="task" size={13} /> Task environments
           <button
             type="button"
             className="text-action ml-auto normal-case"

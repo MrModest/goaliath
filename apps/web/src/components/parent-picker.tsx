@@ -14,7 +14,7 @@ import {
 } from "@workspace/ui/components/combobox"
 import { cn } from "@workspace/ui/lib/utils"
 import { useParents } from "@/lib/api"
-import type { GoalColor, Id, ParentOption, ParentRef } from "@/lib/api-types"
+import type { Id, ParentOption, ParentRef } from "@/lib/api-types"
 import { KindIcon } from "./kind-icon"
 
 /** What the trigger shows: a breadcrumb crumb or a picked option. */
@@ -22,7 +22,6 @@ export interface ParentChoice {
   kind: "goal" | "project"
   id: Id
   name: string
-  color?: GoalColor | null
 }
 
 type Item = ParentOption | typeof none
@@ -71,7 +70,7 @@ export function ParentPicker({
   }, [parents.data, allowNone])
 
   const selected: Item | null = shown
-    ? { ...shown, color: shown.color ?? null, path: "" }
+    ? { ...shown, color: null, path: "" }
     : allowNone
       ? none
       : null
@@ -97,7 +96,7 @@ export function ParentPicker({
         const choice =
           item.kind === "none"
             ? null
-            : { kind: item.kind, id: item.id, name: item.name, color: item.color }
+            : { kind: item.kind, id: item.id, name: item.name }
         setShown(choice)
         onChange(choice && { kind: choice.kind, id: choice.id }, choice)
       }}
@@ -108,7 +107,7 @@ export function ParentPicker({
       >
         {shown ? (
           <>
-            <KindIcon kind={shown.kind} color={shown.color ?? undefined} size={14} />
+            <KindIcon kind={shown.kind} size={14} />
             <span className="truncate">{shown.name}</span>
           </>
         ) : (
@@ -137,7 +136,7 @@ export function ParentPicker({
                       <span className="text-muted-foreground">No parent</span>
                     ) : (
                       <>
-                        <KindIcon kind={item.kind} color={item.color ?? undefined} size={14} />
+                        <KindIcon kind={item.kind} size={14} />
                         <span className="max-w-[65%] min-w-0 truncate">{item.name}</span>
                         {item.path && (
                           <span className="ml-auto min-w-0 truncate pl-2 text-xs text-muted-foreground">
