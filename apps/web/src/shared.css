@@ -568,6 +568,11 @@
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+@media (max-width: 767px) {
+  .properties-panel {
+    padding-inline: 8px;
+  }
+}
 .properties-panel > h2 {
   margin-bottom: 6px;
   color: var(--muted-foreground);

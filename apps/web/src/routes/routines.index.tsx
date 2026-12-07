@@ -18,7 +18,7 @@ function RoutinesPage() {
   ).length
 
   return (
-    <div className="mx-auto max-w-7xl p-4 md:p-8">
+    <div className="mx-auto max-w-7xl md:p-8">
       <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Routines</h1>
@@ -133,7 +133,7 @@ function RoutineListRow({
           </p>
         )}
       </td>
-      <td className="min-w-0 text-xs text-muted-foreground max-md:col-span-3 max-md:col-start-1 max-md:row-start-3 max-md:pl-6 md:pr-3">
+      <td className="min-w-0 text-xs text-muted-foreground max-md:col-span-3 max-md:col-start-1 max-md:row-start-3 md:pr-3">
         {parent && (
           <Link
             {...(parent.kind === "goal"
@@ -154,7 +154,7 @@ function RoutineListRow({
           </Link>
         )}
       </td>
-      <td className="max-md:col-start-1 max-md:row-start-2 max-md:pl-6 md:pr-3">
+      <td className="max-md:col-start-1 max-md:row-start-2 md:pr-3">
         <WeekGrid days={routine.week} today={today} />
       </td>
       <td className="text-xs whitespace-nowrap text-muted-foreground max-md:col-span-2 max-md:col-start-2 max-md:row-start-2 md:pr-3">

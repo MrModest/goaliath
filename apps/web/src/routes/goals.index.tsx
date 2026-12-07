@@ -18,7 +18,7 @@ function GoalsPage() {
   const closed = [...group("done"), ...group("cancelled")]
 
   return (
-    <main className="mx-auto max-w-6xl p-5 md:p-8">
+    <main className="mx-auto max-w-6xl md:p-8">
       <div className="mb-6 flex items-center justify-between">
         <h1 className="text-2xl font-bold">Goals</h1>
         <Button size="lg" onClick={() => setOpen(true)}>

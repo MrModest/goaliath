@@ -10,7 +10,7 @@ import { DeleteMenu, type DetailDeletion } from "./delete-menu"
 
 export function DetailLayout({ breadcrumb, header, description, properties, children, comments, mobilePropertiesLast = false, deletion }: { breadcrumb: ReactNode; header: ReactNode; description: ReactNode; properties?: ReactNode; children: ReactNode; comments: ReactNode; mobilePropertiesLast?: boolean; deletion?: DetailDeletion }) {
   const columns = mobilePropertiesLast ? "lg:grid-cols-[minmax(0,1fr)_300px]" : "md:grid-cols-[minmax(0,1fr)_300px]"
-  return <div className={`mx-auto grid max-w-7xl gap-8 p-5 md:p-8 ${columns}`}>
+  return <div className={`mx-auto grid max-w-7xl gap-8 md:p-8 ${columns}`}>
     <div className="min-w-0">
       {breadcrumb}
       <div className="mt-3 mb-5 flex items-start gap-2">
