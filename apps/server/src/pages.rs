@@ -1,0 +1,623 @@
+use std::collections::{BTreeSet, HashMap};
+
+use chrono::Days;
+use serde::Serialize;
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+
+use crate::{
+    db::{
+        BacklogList, Data, Error, Item, Kind, ParentRef, Project, Result, Routine, Step, Task,
+        backlog_members, environments_in, open,
+    },
+    logic::{Progress, local_date, success},
+};
+
+fn extend(base: impl Serialize, extra: Value) -> Value {
+    let mut value = json!(base);
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    value
+}
+
+#[derive(Serialize)]
+struct Crumb<'a> {
+    #[serde(flatten)]
+    reference: ParentRef,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<&'a str>,
+}
+
+impl Data {
+    fn crumb(&self, reference: ParentRef) -> Crumb<'_> {
+        let (name, color) = match reference.kind {
+            Kind::Goal => {
+                let goal = &self.goals[&reference.id];
+                (goal.item.name.as_str(), Some(goal.color.as_str()))
+            }
+            Kind::Project => (self.projects[&reference.id].item.name.as_str(), None),
+            _ => unreachable!("parent is a goal or project"),
+        };
+        Crumb {
+            reference,
+            name,
+            color,
+        }
+    }
+
+    fn breadcrumb(&self, mut parent: Option<ParentRef>) -> Vec<Crumb<'_>> {
+        let mut crumbs = Vec::new();
+        while let Some(reference) = parent {
+            crumbs.push(self.crumb(reference));
+            parent = self
+                .projects
+                .get(&reference.id)
+                .filter(|_| reference.kind == Kind::Project)
+                .and_then(|p| p.parent.get());
+        }
+        crumbs.reverse();
+        crumbs
+    }
+
+    fn under(&self, parent: Option<ParentRef>, ancestor: ParentRef) -> bool {
+        self.breadcrumb(parent)
+            .iter()
+            .any(|crumb| crumb.reference == ancestor)
+    }
+
+    fn descendant_tasks(&self, ancestor: ParentRef) -> impl Iterator<Item = &Task> {
+        self.tasks
+            .values()
+            .filter(move |task| self.under(task.parent.get(), ancestor))
+    }
+
+    fn progress(&self, ancestor: ParentRef) -> Progress {
+        let mut progress = Progress::default();
+        for task in self
+            .descendant_tasks(ancestor)
+            .filter(|task| task.item.status != "cancelled")
+        {
+            progress.total += 1;
+            progress.done += usize::from(task.item.status == "done");
+        }
+        progress
+    }
+
+    fn task_properties(&self, task: &Task) -> Value {
+        let steps = self.steps(task.item.id);
+        let progress = Progress {
+            done: steps.iter().filter(|step| !step_open(step)).count(),
+            total: steps.len(),
+        };
+        let environment_ids = steps
+            .iter()
+            .filter_map(|step| step.environment_id)
+            .collect::<BTreeSet<_>>();
+        let pinned_step_count = steps
+            .iter()
+            .filter(|step| step_open(step) && step.pin.pinned)
+            .count();
+        json!({ "progress": progress, "environment_ids": environment_ids, "pinned_step_count": pinned_step_count })
+    }
+
+    fn task_summary(&self, task: &Task) -> Value {
+        let id = task.item.id;
+        let step_statuses = self
+            .steps(id)
+            .iter()
+            .map(|step| &step.status)
+            .collect::<Vec<_>>();
+        extend(
+            self.task_properties(task),
+            json!({
+                "id": id, "name": task.item.name, "status": task.item.status, "pinned": task.item.pin.pinned,
+                "deadline": task.deadline, "step_statuses": step_statuses,
+                "comment_count": self.comment_counts.get(&id).copied().unwrap_or_default(),
+                "updated_at": task.item.updated_at,
+            }),
+        )
+    }
+
+    fn routine_summary(&self, routine: &Routine) -> Value {
+        let calendar = self.calendar(routine);
+        json!({
+            "id": routine.item.id, "name": routine.item.name, "status": routine.item.status,
+            "pinned": routine.item.pin.pinned, "time": routine.time, "schedule_text": routine.schedule.text(),
+            "scheduled_today": routine.schedule.scheduled(self.today), "today": calendar.day(self.today),
+            "streak": calendar.streak(),
+        })
+    }
+
+    fn children(&self, parent: ParentRef) -> Vec<Value> {
+        let mut children = Vec::new();
+        for project in self
+            .projects
+            .values()
+            .filter(|project| project.parent.get() == Some(parent))
+        {
+            let item = &project.item;
+            let reference = ParentRef {
+                kind: Kind::Project,
+                id: item.id,
+            };
+            children.push(json!({
+                "kind": "project", "id": item.id, "name": item.name, "status": item.status,
+                "pinned": item.pin.pinned, "progress": self.progress(reference), "children": self.children(reference),
+            }));
+        }
+        for task in self
+            .tasks
+            .values()
+            .filter(|task| task.parent.get() == Some(parent))
+        {
+            children.push(extend(self.task_summary(task), json!({ "kind": "task" })));
+        }
+        for routine in self
+            .routines
+            .values()
+            .filter(|routine| routine.parent.get() == Some(parent))
+        {
+            children.push(extend(
+                self.routine_summary(routine),
+                json!({ "kind": "routine" }),
+            ));
+        }
+        children
+    }
+
+    fn pinned_projects(&self, goal_id: i64) -> Vec<&Project> {
+        let root = ParentRef {
+            kind: Kind::Goal,
+            id: goal_id,
+        };
+        let mut projects = self
+            .projects
+            .values()
+            .filter(|project| project.item.pin.pinned && self.under(project.parent.get(), root))
+            .collect::<Vec<_>>();
+        projects.sort_by_key(|project| &project.item.pin.pinned_at);
+        projects
+    }
+
+    fn focus_routines(&self) -> Vec<&Routine> {
+        let mut routines = self
+            .routines
+            .values()
+            .filter(|routine| routine.item.pin.pinned && routine.item.status == "building")
+            .collect::<Vec<_>>();
+        routines.sort_by_key(|routine| (routine.time.is_none(), &routine.time, routine.item.id));
+        routines
+    }
+
+    fn focus_steps(&self, env: Option<i64>) -> impl Iterator<Item = (&Task, &Step)> {
+        self.tasks
+            .values()
+            .filter(|task| open(&task.item.status))
+            .flat_map(move |task| {
+                self.steps(task.item.id)
+                    .iter()
+                    .filter(move |step| env.is_none_or(|id| step.environment_id == Some(id)))
+                    .map(move |step| (task, step))
+            })
+    }
+}
+
+fn step_open(step: &Step) -> bool {
+    matches!(step.status.as_str(), "todo" | "wip")
+}
+
+pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
+    let data = snapshot(pool).await?;
+    let reference = ParentRef { kind, id };
+    let missing = || Error::missing(kind.table());
+    Ok(match kind {
+        Kind::Goal => extend(
+            data.goals.get(&id).ok_or_else(missing)?,
+            json!({
+                "progress": data.progress(reference), "children": data.children(reference),
+            }),
+        ),
+        Kind::Project => {
+            let project = data.projects.get(&id).ok_or_else(missing)?;
+            let pinned_step_count = data
+                .descendant_tasks(reference)
+                .flat_map(|task| data.steps(task.item.id))
+                .filter(|step| step_open(step) && step.pin.pinned)
+                .count();
+            extend(
+                project,
+                json!({
+                    "breadcrumb": data.breadcrumb(project.parent.get()), "progress": data.progress(reference),
+                    "pinned_step_count": pinned_step_count, "children": data.children(reference),
+                }),
+            )
+        }
+        Kind::Task => {
+            let task = data.tasks.get(&id).ok_or_else(missing)?;
+            extend(
+                extend(task, data.task_properties(task)),
+                json!({
+                    "breadcrumb": data.breadcrumb(task.parent.get()), "steps": data.steps(id),
+                }),
+            )
+        }
+        Kind::Routine => {
+            let routine = data.routines.get(&id).ok_or_else(missing)?;
+            let calendar = data.calendar(routine);
+            let days = calendar.five_weeks();
+            let (done_5w, success_rate) = success(&days);
+            extend(
+                routine,
+                json!({
+                    "breadcrumb": data.breadcrumb(routine.parent.get()), "schedule_text": routine.schedule.text(),
+                    "streak": calendar.streak(), "success_rate": success_rate, "done_5w": done_5w,
+                    "today": calendar.day(data.today), "days": days,
+                }),
+            )
+        }
+        _ => return Err(Error::invalid("Invalid item kind")),
+    })
+}
+
+async fn snapshot(pool: &SqlitePool) -> Result<Data> {
+    let mut tx = pool.begin().await?;
+    Data::load(&mut tx).await
+}
+
+pub async fn goals(pool: &SqlitePool) -> Result<Value> {
+    let data = snapshot(pool).await?;
+    let groups = ["in_progress", "formalized", "draft", "paused", "blocked", "done", "cancelled"]
+        .into_iter().filter_map(|status| {
+            let goals = data.goals.values().filter(|goal| goal.item.status == status).map(|goal| {
+                let id = goal.item.id;
+                let root = ParentRef { kind: Kind::Goal, id };
+                let mut last_activity = goal.item.updated_at.as_str();
+                let mut projects = 0;
+                let mut routines = 0;
+                let mut tasks = 0;
+                for project in data.projects.values().filter(|p| data.under(p.parent.get(), root)) {
+                    projects += 1;
+                    last_activity = last_activity.max(&project.item.updated_at);
+                }
+                for routine in data.routines.values().filter(|r| data.under(r.parent.get(), root)) {
+                    routines += 1;
+                    last_activity = last_activity.max(&routine.item.updated_at);
+                    if let Some(ticks) = data.ticks.get(&routine.item.id) {
+                        for stamp in ticks.values().filter_map(|tick| tick.ticked_at.as_deref()) {
+                            last_activity = last_activity.max(stamp);
+                        }
+                    }
+                }
+                for task in data.descendant_tasks(root) {
+                    tasks += 1;
+                    last_activity = last_activity.max(&task.item.updated_at);
+                    for step in data.steps(task.item.id) {
+                        last_activity = last_activity.max(&step.updated_at);
+                    }
+                }
+                let pinned_projects = data.pinned_projects(id).iter()
+                    .map(|p| json!({ "id": p.item.id, "name": p.item.name })).collect::<Vec<_>>();
+                json!({
+                    "id": id, "name": goal.item.name, "color": goal.color, "status": status, "pinned": goal.item.pin.pinned,
+                    "progress": data.progress(root), "contents": { "projects": projects, "routines": routines, "tasks": tasks },
+                    "last_activity": last_activity, "pinned_projects": pinned_projects,
+                })
+            }).collect::<Vec<_>>();
+            (!goals.is_empty()).then(|| json!({ "status": status, "goals": goals }))
+        }).collect::<Vec<_>>();
+    Ok(json!({ "groups": groups }))
+}
+
+pub async fn routines(pool: &SqlitePool) -> Result<Value> {
+    let data = snapshot(pool).await?;
+    let groups = ["building", "draft", "paused", "accomplished", "failed"]
+        .into_iter().filter_map(|status| {
+            let routines = data.routines.values().filter(|routine| routine.item.status == status)
+                .map(|routine| extend(data.routine_summary(routine), json!({
+                    "breadcrumb": data.breadcrumb(routine.parent.get()), "week": data.calendar(routine).week(),
+                }))).collect::<Vec<_>>();
+            (!routines.is_empty()).then(|| json!({ "status": status, "routines": routines }))
+        }).collect::<Vec<_>>();
+    Ok(json!({ "today": data.today, "groups": groups }))
+}
+
+fn picker_option(item: &Item, breadcrumb: &[Crumb<'_>]) -> Value {
+    json!({ "id": item.id, "name": item.name, "status": item.status, "breadcrumb": breadcrumb })
+}
+
+pub async fn projects(pool: &SqlitePool) -> Result<Value> {
+    let data = snapshot(pool).await?;
+    let mut projects = data
+        .projects
+        .values()
+        .map(|project| {
+            let breadcrumb = data.breadcrumb(project.parent.get());
+            (project, breadcrumb)
+        })
+        .collect::<Vec<_>>();
+    projects.sort_by(|(a, a_crumbs), (b, b_crumbs)| {
+        a_crumbs
+            .iter()
+            .map(|crumb| crumb.name)
+            .cmp(b_crumbs.iter().map(|crumb| crumb.name))
+            .then_with(|| a.item.name.cmp(&b.item.name))
+    });
+    Ok(json!(
+        projects
+            .iter()
+            .map(|(p, path)| picker_option(&p.item, path))
+            .collect::<Vec<_>>()
+    ))
+}
+
+pub async fn search_tasks(pool: &SqlitePool, q: &str) -> Result<Value> {
+    let mut tx = pool.begin().await?;
+    let escaped = q.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+    let ids = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM tasks WHERE status NOT IN ('done', 'cancelled')
+         AND name LIKE ? ESCAPE '!' ORDER BY updated_at DESC, id DESC LIMIT 20",
+    )
+    .bind(format!("%{escaped}%"))
+    .fetch_all(&mut *tx)
+    .await?;
+    let data = Data::load(&mut tx).await?;
+    Ok(json!(
+        ids.iter()
+            .map(|id| {
+                let task = &data.tasks[id];
+                picker_option(&task.item, &data.breadcrumb(task.parent.get()))
+            })
+            .collect::<Vec<_>>()
+    ))
+}
+
+pub async fn backlog(pool: &SqlitePool) -> Result<Value> {
+    let mut tx = pool.begin().await?;
+    let data = Data::load(&mut tx).await?;
+    let mut sections = HashMap::<_, Vec<Value>>::new();
+    for member in backlog_members(&mut tx).await? {
+        let (item, parent) = match member.kind {
+            Kind::Project => {
+                let project = &data.projects[&member.id];
+                (&project.item, project.parent.get())
+            }
+            Kind::Task => {
+                let task = &data.tasks[&member.id];
+                (&task.item, task.parent.get())
+            }
+            _ => unreachable!(),
+        };
+        sections.entry(member.list_id).or_default().push(json!({
+            "kind": member.kind, "id": item.id, "name": item.name, "status": item.status,
+            "pinned": item.pin.pinned, "breadcrumb": data.breadcrumb(parent),
+        }));
+    }
+    let lists =
+        sqlx::query_as::<_, BacklogList>("SELECT * FROM backlog_lists ORDER BY position, id")
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .map(|list| {
+                let items = sections.remove(&Some(list.id)).unwrap_or_default();
+                extend(list, json!({ "items": items }))
+            })
+            .collect::<Vec<_>>();
+    Ok(json!({ "general": sections.remove(&None).unwrap_or_default(), "lists": lists }))
+}
+
+pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
+    let mut tx = pool.begin().await?;
+    let data = Data::load(&mut tx).await?;
+    let mut environment_counts = HashMap::<_, usize>::new();
+    let mut focus = 0;
+    for (_, step) in data.focus_steps(None).filter(|(_, step)| step_open(step)) {
+        if step.pin.pinned || step.due.is_some_and(|date| date <= data.today) {
+            focus += 1;
+            if let Some(id) = step.environment_id {
+                *environment_counts.entry(id).or_default() += 1;
+            }
+        }
+    }
+    focus += data
+        .focus_routines()
+        .into_iter()
+        .filter(|r| data.calendar(r).day(data.today).value == "pending")
+        .count();
+    let pinned = data.goals.values().filter_map(|goal| {
+        let id = goal.item.id;
+        let projects = data.pinned_projects(id);
+        (goal.item.pin.pinned || !projects.is_empty()).then(|| json!({
+            "goal": {
+                "id": id, "name": goal.item.name, "color": goal.color, "pinned": goal.item.pin.pinned,
+                "progress": data.progress(ParentRef { kind: Kind::Goal, id }),
+            },
+            "projects": projects.iter().map(|p| json!({
+                "id": p.item.id, "name": p.item.name,
+                "progress": data.progress(ParentRef { kind: Kind::Project, id: p.item.id }),
+            })).collect::<Vec<_>>(),
+        }))
+    }).collect::<Vec<_>>();
+    let environments = environments_in(&mut tx)
+        .await?
+        .into_iter()
+        .map(|env| {
+            let count = environment_counts.get(&env.id).copied().unwrap_or_default();
+            extend(env, json!({ "count": count }))
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "today": data.today,
+        "counts": {
+            "focus": focus, "board": data.tasks.values().filter(|t| t.item.pin.pinned && open(&t.item.status)).count(),
+            "goals": data.goals.values().filter(|g| open(&g.item.status)).count(),
+            "routines": data.routines.values().filter(|r| r.item.status == "building").count(),
+            "backlog": backlog_members(&mut tx).await?.len(),
+        },
+        "pinned": pinned, "environments": environments,
+    }))
+}
+
+pub async fn focus(pool: &SqlitePool, env: Option<i64>, show_done: bool) -> Result<Value> {
+    let data = snapshot(pool).await?;
+    let mut due = Vec::new();
+    let mut pinned = Vec::new();
+    let mut coming_up = Vec::new();
+    let (mut overdue, mut due_today, mut pinned_count) = (0, 0, 0);
+    for (task, step) in data.focus_steps(env) {
+        let open = step_open(step);
+        if !(open || show_done && local_date(&step.updated_at) == data.today) {
+            continue;
+        }
+        if let Some(date) = step.due.filter(|date| *date <= data.today) {
+            overdue += usize::from(open && date < data.today);
+            due_today += usize::from(open && date == data.today);
+            due.push((task, step));
+        } else if step.pin.pinned {
+            pinned_count += usize::from(open);
+            pinned.push((task, step));
+        }
+        if open
+            && step
+                .due
+                .is_some_and(|date| date > data.today && date <= data.today + Days::new(30))
+        {
+            coming_up.push((task, step));
+        }
+    }
+    coming_up.sort_by_key(|(_, step)| (step.due, step.id));
+    let coming_up = coming_up
+        .iter()
+        .map(|(task, step)| {
+            extend(
+                step,
+                json!({
+                    "task": { "id": task.item.id, "name": task.item.name },
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let scheduled = data.focus_routines();
+    let mut routine_count = 0;
+    let mut routine_groups = Vec::<(ParentRef, Vec<Value>)>::new();
+    for routine in scheduled
+        .iter()
+        .filter(|r| r.schedule.scheduled(data.today))
+    {
+        routine_count += 1;
+        let parent = routine.parent.get().unwrap();
+        let summary = data.routine_summary(routine);
+        if let Some((_, group)) = routine_groups
+            .iter_mut()
+            .find(|(reference, _)| *reference == parent)
+        {
+            group.push(summary);
+        } else {
+            routine_groups.push((parent, vec![summary]));
+        }
+    }
+    let routines = routine_groups
+        .into_iter()
+        .map(|(parent, routines)| {
+            let (status, ancestor) = if parent.kind == Kind::Goal {
+                (&data.goals[&parent.id].item.status, None)
+            } else {
+                let project = &data.projects[&parent.id];
+                (&project.item.status, project.parent.get())
+            };
+            json!({
+                "parent": extend(data.crumb(parent), json!({ "status": status })),
+                "breadcrumb": data.breadcrumb(ancestor), "routines": routines,
+            })
+        })
+        .collect::<Vec<_>>();
+    let rail_routines = scheduled
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.item.id, "name": r.item.name, "week": data.calendar(r).week(),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "today": data.today, "counts": { "overdue": overdue, "due_today": due_today, "routines": routine_count, "pinned": pinned_count },
+        "due": focus_groups(&data, due, |step| step.due),
+        "pinned": focus_groups(&data, pinned, |step| step.pin.pinned_at.clone()),
+        "routines": routines, "rail": { "routines": rail_routines, "coming_up": coming_up },
+    }))
+}
+
+fn focus_groups<K: Ord>(
+    data: &Data,
+    rows: Vec<(&Task, &Step)>,
+    sort_key: impl Fn(&Step) -> K,
+) -> Vec<Value> {
+    let mut groups = Vec::<(&Task, Vec<&Step>)>::new();
+    for (task, step) in rows {
+        if let Some((_, steps)) = groups.last_mut().filter(|(t, _)| t.item.id == task.item.id) {
+            steps.push(step);
+        } else {
+            groups.push((task, vec![step]));
+        }
+    }
+    groups.sort_by_cached_key(|(_, steps)| steps.iter().map(|step| sort_key(step)).min());
+    groups.into_iter().map(|(task, steps)| json!({
+        "task": data.task_summary(task), "breadcrumb": data.breadcrumb(task.parent.get()),
+        "steps": steps.into_iter().map(|step| extend(step, json!({
+            "pin_age_days": step.pin.pinned_at.as_deref().map(|stamp| (data.today - local_date(stamp)).num_days()),
+        }))).collect::<Vec<_>>(),
+    })).collect()
+}
+
+pub async fn board(pool: &SqlitePool, goal: Option<i64>) -> Result<Value> {
+    let data = snapshot(pool).await?;
+    let mut tasks = data
+        .tasks
+        .values()
+        .filter(|task| {
+            task.item.pin.pinned
+                && goal.is_none_or(|id| {
+                    data.under(
+                        task.parent.get(),
+                        ParentRef {
+                            kind: Kind::Goal,
+                            id,
+                        },
+                    )
+                })
+                && (open(&task.item.status)
+                    || local_date(&task.item.updated_at) >= data.today - Days::new(6))
+        })
+        .collect::<Vec<_>>();
+    tasks.sort_by_key(|task| &task.item.pin.pinned_at);
+    let columns = [
+        ("todo", &["todo"][..]), ("in_progress", &["in_progress"][..]),
+        ("paused_blocked", &["paused", "blocked"][..]), ("done_cancelled", &["done", "cancelled"][..]),
+    ].into_iter().map(|(id, statuses)| {
+        let mut items: Vec<Value> = Vec::new();
+        let mut wrappers = HashMap::new();
+        let mut task_count = 0;
+        for task in tasks.iter().copied().filter(|task| statuses.contains(&task.item.status.as_str())) {
+            task_count += 1;
+            let summary = data.task_summary(task);
+            if let Some(parent) = task.parent.get().filter(|p| p.kind == Kind::Project) {
+                let index = *wrappers.entry(parent.id).or_insert_with(|| {
+                    let project = &data.projects[&parent.id];
+                    items.push(json!({
+                        "kind": "project", "project": { "id": parent.id, "name": project.item.name, "status": project.item.status },
+                        "breadcrumb": data.breadcrumb(project.parent.get()), "tasks": [],
+                    }));
+                    items.len() - 1
+                });
+                items[index]["tasks"].as_array_mut().unwrap().push(summary);
+            } else {
+                items.push(json!({ "kind": "task", "task": summary, "breadcrumb": data.breadcrumb(task.parent.get()) }));
+            }
+        }
+        json!({ "id": id, "task_count": task_count, "items": items })
+    }).collect::<Vec<_>>();
+    Ok(json!({ "today": data.today, "columns": columns }))
+}

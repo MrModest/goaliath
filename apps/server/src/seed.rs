@@ -1,0 +1,409 @@
+use chrono::{Days, SecondsFormat, TimeDelta, Utc};
+use serde_json::{Value, json};
+use sqlx::{SqliteConnection, SqlitePool};
+
+use crate::{
+    db::{Kind, ParentRef, Result},
+    logic::{Schedule, monday, today},
+    writes::insert,
+};
+
+async fn new_id(
+    conn: &mut SqliteConnection,
+    kind: Kind,
+    body: Value,
+    owner: Option<ParentRef>,
+) -> Result<i64> {
+    Ok(insert(conn, kind, body, owner).await?["id"]
+        .as_i64()
+        .unwrap())
+}
+
+pub async fn demo(pool: &SqlitePool) -> Result<()> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let has_goals: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM goals)")
+        .fetch_one(&mut *tx)
+        .await?;
+    if has_goals {
+        return Ok(());
+    }
+
+    let today = today();
+    let stamp =
+        |age| (Utc::now() - TimeDelta::days(age)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let list_id = new_id(
+        &mut tx,
+        Kind::BacklogList,
+        json!({ "name": "Before Christmas" }),
+        None,
+    )
+    .await?;
+
+    let mut goals = Vec::new();
+    for (name, status, color, pinned) in [
+        ("Get citizenship", "in_progress", "violet", false),
+        ("Settle into the flat", "in_progress", "green", true),
+        ("Homelab", "in_progress", "teal", false),
+        ("Health & sleep", "in_progress", "red", true),
+        ("Family time", "in_progress", "orange", false),
+        ("Learn to cook", "in_progress", "yellow", false),
+        ("Trip to Japan with the family", "formalized", "pink", false),
+        ("Learn to swim properly", "draft", "blue", false),
+        ("Fix up the balcony", "draft", "green", false),
+        ("Piano basics", "paused", "pink", false),
+    ] {
+        let id = new_id(
+            &mut tx,
+            Kind::Goal,
+            json!({ "name": name, "status": status, "color": color, "pinned": pinned }),
+            None,
+        )
+        .await?;
+        goals.push(ParentRef {
+            kind: Kind::Goal,
+            id,
+        });
+    }
+    let mut projects = Vec::new();
+    for (name, parent, status, pinned) in [
+        ("Pass telc B1 test", goals[0], "in_progress", true),
+        ("Documents", goals[0], "blocked", false),
+        ("Furnish the hall", goals[1], "in_progress", false),
+        ("Public proxy", goals[2], "in_progress", true),
+        ("Remove wisdom teeth", goals[3], "in_progress", false),
+        ("Plant boxes", goals[8], "draft", false),
+    ] {
+        let id = new_id(
+            &mut tx,
+            Kind::Project,
+            json!({ "name": name, "parent": parent, "status": status, "pinned": pinned }),
+            None,
+        )
+        .await?;
+        projects.push(ParentRef {
+            kind: Kind::Project,
+            id,
+        });
+    }
+    let german = new_id(
+        &mut tx,
+        Kind::Project,
+        json!({
+            "name": "Develop German enough", "parent": projects[0], "status": "in_progress",
+        }),
+        None,
+    )
+    .await?;
+    projects.push(ParentRef {
+        kind: Kind::Project,
+        id: german,
+    });
+
+    let mut tasks = Vec::new();
+    for (name, parent, status, pinned, christmas) in [
+        (
+            "Collect all the requirements",
+            Some(goals[0]),
+            "in_progress",
+            true,
+            false,
+        ),
+        (
+            "Find a German tutor",
+            Some(projects[6]),
+            "in_progress",
+            true,
+            false,
+        ),
+        (
+            "Register for the telc B1 exam",
+            Some(projects[0]),
+            "todo",
+            true,
+            true,
+        ),
+        (
+            "Book a mock exam at the VHS",
+            Some(projects[0]),
+            "paused",
+            true,
+            false,
+        ),
+        (
+            "Translate the marriage certificate",
+            Some(projects[1]),
+            "blocked",
+            true,
+            false,
+        ),
+        ("Hang the mirror", Some(projects[2]), "todo", true, true),
+        (
+            "Assemble the hall cabinet",
+            Some(projects[2]),
+            "done",
+            true,
+            false,
+        ),
+        (
+            "Configure Caddy + WireGuard on the VPS",
+            Some(projects[3]),
+            "in_progress",
+            true,
+            false,
+        ),
+        (
+            "Get X-ray done",
+            Some(projects[4]),
+            "in_progress",
+            true,
+            false,
+        ),
+        ("See the surgeon", Some(projects[4]), "todo", false, true),
+        ("Chores", None, "in_progress", true, true),
+        (
+            "Plan a zoo day over the holidays",
+            Some(goals[4]),
+            "todo",
+            false,
+            true,
+        ),
+        (
+            "Try a new soup recipe",
+            Some(goals[5]),
+            "done",
+            false,
+            false,
+        ),
+    ] {
+        let id = new_id(&mut tx, Kind::Task, json!({
+            "name": name, "parent": parent, "status": status, "pinned": pinned,
+            "deadline": (name == "Register for the telc B1 exam").then(|| today + Days::new(10)),
+            "backlog_list_id": christmas.then_some(list_id),
+        }), None).await?;
+        tasks.push(ParentRef {
+            kind: Kind::Task,
+            id,
+        });
+    }
+
+    let mut environments = Vec::new();
+    for (name, emoji) in [
+        ("Home", "🏠"),
+        ("Computer", "💻"),
+        ("Phone", "📞"),
+        ("Town", "🏙️"),
+    ] {
+        let existing: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM environments WHERE name = ? ORDER BY id LIMIT 1")
+                .bind(name)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                new_id(
+                    &mut tx,
+                    Kind::Environment,
+                    json!({ "name": name, "emoji": emoji }),
+                    None,
+                )
+                .await?
+            }
+        };
+        environments.push(id);
+    }
+    for (task, text, status, env, due, pin_age) in [
+        (
+            0,
+            "Read the citizenship office checklist",
+            "done",
+            1,
+            None,
+            None,
+        ),
+        (
+            0,
+            "List which documents need an apostille",
+            "wip",
+            1,
+            None,
+            Some(3),
+        ),
+        (
+            0,
+            "Ask the office about the current processing time",
+            "todo",
+            2,
+            None,
+            Some(12),
+        ),
+        (
+            1,
+            "Agree with Lena on a regular schedule",
+            "wip",
+            2,
+            None,
+            Some(6),
+        ),
+        (
+            1,
+            "Send Lena the list of practice books I have",
+            "todo",
+            1,
+            Some(4),
+            None,
+        ),
+        (
+            2,
+            "Fill in the online registration form",
+            "todo",
+            1,
+            None,
+            Some(2),
+        ),
+        (5, "Find the wall studs", "todo", 0, None, None),
+        (
+            7,
+            "Set up the WireGuard peer on the home server",
+            "wip",
+            1,
+            None,
+            Some(1),
+        ),
+        (8, "Find the referral letter", "done", 0, Some(0), None),
+        (
+            8,
+            "Call the clinic to confirm the X-ray appointment",
+            "todo",
+            2,
+            Some(-2),
+            None,
+        ),
+        (8, "Print the referral letter", "todo", 0, Some(0), None),
+        (9, "Wisdom teeth consultation", "todo", 3, Some(3), None),
+        (
+            10,
+            "Pick up the parcel, post office closes at 13:00",
+            "todo",
+            3,
+            Some(0),
+            None,
+        ),
+        (10, "Buy milk on the way home", "todo", 3, None, Some(0)),
+        (
+            10,
+            "Send the residence permit to the bank",
+            "todo",
+            1,
+            Some(26),
+            None,
+        ),
+    ] {
+        let due = due.map(|offset| today + TimeDelta::days(offset));
+        let id = new_id(&mut tx, Kind::Step, json!({
+            "text": text, "status": status, "environment_id": environments[env], "due": due, "pinned": pin_age.is_some(),
+        }), Some(tasks[task])).await?;
+        if let Some(age) = pin_age {
+            sqlx::query("UPDATE steps SET pinned_at = ? WHERE id = ?")
+                .bind(stamp(age))
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    for (i, (name, parent, days, every, time, pinned)) in [
+        (
+            "Workout 20 min",
+            goals[3],
+            vec![1, 3, 6],
+            1,
+            Some("09:00"),
+            true,
+        ),
+        (
+            "In bed by 23:30",
+            goals[3],
+            (1..=7).collect::<Vec<_>>(),
+            1,
+            Some("23:30"),
+            true,
+        ),
+        (
+            "Learn new words with Anki",
+            projects[6],
+            (1..=7).collect(),
+            1,
+            Some("13:00"),
+            true,
+        ),
+        (
+            "Lessons with the tutor",
+            projects[6],
+            vec![2, 4],
+            1,
+            Some("17:30"),
+            true,
+        ),
+        ("Date night, just us", goals[4], vec![6], 2, None, true),
+        ("Cook something new", goals[5], vec![7], 1, None, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let anchor = monday(today);
+        let id = new_id(
+            &mut tx,
+            Kind::Routine,
+            json!({
+                "name": name, "parent": parent, "weekdays": days, "every_n_weeks": every,
+                "anchor_date": anchor, "time": time, "pinned": pinned,
+            }),
+            None,
+        )
+        .await?;
+        sqlx::query("UPDATE routines SET created_at = ? WHERE id = ?")
+            .bind(stamp(42))
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let schedule = Schedule {
+            weekdays: days.iter().fold(0, |mask, day| mask | (1 << (day - 1))),
+            every_n_weeks: every,
+            anchor_date: anchor,
+        };
+        for age in 0..35 {
+            let day = today - Days::new(age);
+            if !schedule.scheduled(day) || (age == 0 && i != 2) {
+                continue;
+            }
+            let value = match (age + i as u64) % 13 {
+                5 => "failed",
+                7 => "skipped",
+                9 => continue,
+                _ => "check",
+            };
+            sqlx::query("INSERT INTO routine_ticks (routine_id, date, value, manual, ticked_at) VALUES (?, ?, ?, ?, ?)")
+                .bind(id).bind(day).bind(value).bind(age > 0 && age % 5 == 0).bind(stamp(age as i64))
+                .execute(&mut *tx).await?;
+        }
+    }
+    for (owner, body) in [
+        (
+            tasks[0],
+            "Double-check the requirements when the office sends the appointment letter.",
+        ),
+        (
+            tasks[1],
+            "Lena can do **Tuesdays or Thursdays** after work.",
+        ),
+        (
+            projects[0],
+            "Use the official model test to get a baseline.",
+        ),
+    ] {
+        insert(&mut tx, Kind::Comment, json!({ "body": body }), Some(owner)).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}

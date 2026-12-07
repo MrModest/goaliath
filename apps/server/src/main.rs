@@ -1,0 +1,320 @@
+//! Goaliath's throwaway prototype backend.
+mod db;
+mod logic;
+mod mcp;
+mod pages;
+mod seed;
+mod writes;
+
+use std::{env, path::PathBuf};
+
+use axum::{
+    Json, Router,
+    extract::{
+        Path, Query, State,
+        rejection::{JsonRejection, PathRejection, QueryRejection},
+    },
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{any, get, patch, post, put},
+};
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::{
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+};
+use tower_http::{
+    cors::CorsLayer,
+    services::{ServeDir, ServeFile},
+};
+
+use db::{Error, Kind, Result};
+
+type Body<T = Value> = std::result::Result<Json<T>, JsonRejection>;
+type RoutePath<T> = std::result::Result<Path<T>, PathRejection>;
+type Params<T> = std::result::Result<Query<T>, QueryRejection>;
+
+fn body<T>(value: Body<T>) -> Result<T> {
+    value
+        .map(|Json(value)| value)
+        .map_err(|error| Error::invalid(error.body_text()))
+}
+
+fn path<T>(value: RoutePath<T>) -> Result<T> {
+    value
+        .map(|Path(value)| value)
+        .map_err(|error| Error::invalid(error.body_text()))
+}
+
+fn query<T>(value: Params<T>) -> Result<T> {
+    value
+        .map(|Query(value)| value)
+        .map_err(|error| Error::invalid(error.body_text()))
+}
+
+#[derive(Deserialize)]
+struct FocusParams {
+    env: Option<i64>,
+    #[serde(default)]
+    show_done: bool,
+}
+
+#[derive(Deserialize)]
+struct BoardParams {
+    goal: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct SearchParams {
+    #[serde(default)]
+    q: String,
+}
+
+#[derive(Deserialize)]
+struct Order {
+    step_ids: Vec<i64>,
+}
+
+#[derive(Deserialize)]
+struct Tick {
+    value: String,
+}
+
+fn comment_kind(kind: &str) -> Result<Kind> {
+    match kind {
+        "goals" => Ok(Kind::Goal),
+        "projects" => Ok(Kind::Project),
+        "tasks" => Ok(Kind::Task),
+        "routines" => Ok(Kind::Routine),
+        _ => Err(Error::invalid("Invalid comment owner")),
+    }
+}
+
+async fn missing() -> Error {
+    Error::missing("Route")
+}
+
+fn api() -> Router<SqlitePool> {
+    let mut router = Router::new()
+        .route(
+            "/sidebar",
+            get(async |State(pool): State<SqlitePool>| pages::sidebar(&pool).await.map(Json)),
+        )
+        .route(
+            "/focus",
+            get(
+                async |State(pool): State<SqlitePool>, params: Params<FocusParams>| {
+                    let FocusParams { env, show_done } = query(params)?;
+                    pages::focus(&pool, env, show_done).await.map(Json)
+                },
+            ),
+        )
+        .route(
+            "/board",
+            get(
+                async |State(pool): State<SqlitePool>, params: Params<BoardParams>| {
+                    pages::board(&pool, query(params)?.goal).await.map(Json)
+                },
+            ),
+        )
+        .route(
+            "/backlog",
+            get(async |State(pool): State<SqlitePool>| pages::backlog(&pool).await.map(Json)),
+        )
+        .route(
+            "/goals",
+            get(async |State(pool): State<SqlitePool>| pages::goals(&pool).await.map(Json)),
+        )
+        .route(
+            "/projects",
+            get(async |State(pool): State<SqlitePool>| pages::projects(&pool).await.map(Json)),
+        )
+        .route(
+            "/routines",
+            get(async |State(pool): State<SqlitePool>| pages::routines(&pool).await.map(Json)),
+        )
+        .route(
+            "/environments",
+            get(async |State(pool): State<SqlitePool>| db::environments(&pool).await.map(Json)),
+        )
+        .route(
+            "/tasks/search",
+            get(
+                async |State(pool): State<SqlitePool>, params: Params<SearchParams>| {
+                    pages::search_tasks(&pool, &query(params)?.q)
+                        .await
+                        .map(Json)
+                },
+            ),
+        )
+        .route(
+            "/{kind}/{id}/comments",
+            get(
+                async |State(pool): State<SqlitePool>, params: RoutePath<(String, i64)>| {
+                    let (kind, id) = path(params)?;
+                    db::comments(&pool, comment_kind(&kind)?, id)
+                        .await
+                        .map(Json)
+                },
+            )
+            .post(
+                async |State(pool): State<SqlitePool>,
+                       params: RoutePath<(String, i64)>,
+                       data: Body|
+                       -> Result<_> {
+                    let (kind, id) = path(params)?;
+                    let comment =
+                        writes::add_comment(&pool, comment_kind(&kind)?, id, body(data)?).await?;
+                    Ok((StatusCode::CREATED, Json(comment)))
+                },
+            ),
+        )
+        .route(
+            "/tasks/{id}/steps",
+            post(
+                async |State(pool): State<SqlitePool>,
+                       id: RoutePath<i64>,
+                       data: Body|
+                       -> Result<_> {
+                    let step = writes::add_step(&pool, path(id)?, body(data)?).await?;
+                    Ok((StatusCode::CREATED, Json(step)))
+                },
+            ),
+        )
+        .route(
+            "/tasks/{id}/steps/order",
+            put(
+                async |State(pool): State<SqlitePool>,
+                       id: RoutePath<i64>,
+                       data: Body<Order>|
+                       -> Result<_> {
+                    writes::reorder_steps(&pool, path(id)?, body(data)?.step_ids).await?;
+                    Ok(StatusCode::NO_CONTENT)
+                },
+            ),
+        )
+        .route(
+            "/routines/{id}/ticks/{date}",
+            put(
+                async |State(pool): State<SqlitePool>,
+                       params: RoutePath<(i64, String)>,
+                       data: Body<Tick>| {
+                    let (id, date) = path(params)?;
+                    writes::tick(&pool, id, writes::date(&date)?, Some(&body(data)?.value))
+                        .await
+                        .map(Json)
+                },
+            )
+            .delete(
+                async |State(pool): State<SqlitePool>, params: RoutePath<(i64, String)>| {
+                    let (id, date) = path(params)?;
+                    writes::tick(&pool, id, writes::date(&date)?, None)
+                        .await
+                        .map(Json)
+                },
+            ),
+        )
+        .route(
+            "/backlog/move",
+            post(
+                async |State(pool): State<SqlitePool>, data: Body<writes::Move>| -> Result<_> {
+                    writes::move_backlog(&pool, body(data)?).await?;
+                    Ok(StatusCode::NO_CONTENT)
+                },
+            ),
+        )
+        .fallback(missing);
+
+    for (route, kind) in [
+        ("/goals", Kind::Goal),
+        ("/projects", Kind::Project),
+        ("/tasks", Kind::Task),
+        ("/steps", Kind::Step),
+        ("/routines", Kind::Routine),
+        ("/environments", Kind::Environment),
+        ("/backlog/lists", Kind::BacklogList),
+        ("/comments", Kind::Comment),
+    ] {
+        let id_route = format!("{route}/{{id}}");
+        if !matches!(kind, Kind::Step | Kind::Comment) {
+            router = router.route(
+                route,
+                post(
+                    move |State(pool): State<SqlitePool>, data: Body| async move {
+                        let item = writes::create(&pool, kind, body(data)?).await?;
+                        Ok::<_, Error>((StatusCode::CREATED, Json(item)))
+                    },
+                ),
+            );
+        }
+        if matches!(
+            kind,
+            Kind::Goal | Kind::Project | Kind::Task | Kind::Routine
+        ) {
+            router = router.route(
+                &id_route,
+                get(
+                    move |State(pool): State<SqlitePool>, id: RoutePath<i64>| async move {
+                        pages::detail(&pool, kind, path(id)?).await.map(Json)
+                    },
+                ),
+            );
+        }
+        router = router.route(
+            &id_route,
+            patch(
+                move |State(pool): State<SqlitePool>, id: RoutePath<i64>, data: Body| async move {
+                    writes::update(&pool, kind, path(id)?, body(data)?)
+                        .await
+                        .map(Json)
+                },
+            )
+            .delete(
+                move |State(pool): State<SqlitePool>, id: RoutePath<i64>| async move {
+                    writes::delete(&pool, kind, path(id)?).await?;
+                    Ok::<_, Error>(StatusCode::NO_CONTENT)
+                },
+            ),
+        );
+    }
+    router.method_not_allowed_fallback(async || -> Response {
+        Error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed".into()).into_response()
+    })
+}
+
+#[tokio::main]
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let addr = env::var("GOALIATH_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
+    let filename = env::var_os("GOALIATH_DB").unwrap_or_else(|| "./goaliath.db".into());
+    let pool = SqlitePoolOptions::new()
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(filename)
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await?;
+    sqlx::migrate!().run(&pool).await?;
+    if env::args().skip(1).any(|arg| arg == "--seed-demo") {
+        seed::demo(&pool)
+            .await
+            .map_err(|error| std::io::Error::other(error.1))?;
+    }
+
+    let mcp = mcp::service(pool.clone());
+    let mut app = Router::new()
+        .nest("/api", api())
+        .route_service("/mcp", mcp.clone())
+        .route_service("/mcp/", mcp)
+        .route("/mcp/{*path}", any(missing))
+        .with_state(pool);
+    if let Some(dir) = env::var_os("GOALIATH_STATIC_DIR").map(PathBuf::from) {
+        app = app
+            .fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html"))));
+    }
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    println!("Goaliath listening on {}", listener.local_addr()?);
+    axum::serve(listener, app.layer(CorsLayer::permissive())).await?;
+    Ok(())
+}
