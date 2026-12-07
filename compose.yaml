@@ -1,10 +1,18 @@
 services:
   goaliath:
+    image: ghcr.io/mrmodest/goaliath:edge
     build: .
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
     ports:
       - "3000:3000"
     volumes:
       - goaliath-data:/data
+      # Alternatively use ./data:/data after chowning it to PUID:PGID.
     environment:
       TZ: ${TZ:-Europe/Berlin}
     restart: unless-stopped
