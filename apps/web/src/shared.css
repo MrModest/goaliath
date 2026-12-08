@@ -285,7 +285,10 @@
   list-style: decimal;
 }
 .markdown a {
-  color: var(--meta-blue);
+  color: var(--primary);
+  overflow-wrap: anywhere;
+}
+.markdown a:hover {
   text-decoration: underline;
 }
 .markdown blockquote {

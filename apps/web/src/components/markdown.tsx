@@ -1,6 +1,25 @@
-import { useRef, useState } from "react"
+import { useRef, useState, type ComponentPropsWithoutRef } from "react"
 import { Markdown as TanStackMarkdown } from "@tanstack/markdown/react"
+import { autolinksExtension } from "@tanstack/markdown/extensions/autolinks"
 import { cn } from "@workspace/ui/lib/utils"
+
+const extensions = [autolinksExtension()]
+
+function Link({ href, children, title }: ComponentPropsWithoutRef<"a">) {
+  const external = /^https?:\/\//i.test(href ?? "")
+  return (
+    <a
+      href={href}
+      title={title}
+      {...(external && { target: "_blank", rel: "noopener noreferrer" })}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {children}
+    </a>
+  )
+}
+
+const components = { a: Link }
 
 export function Markdown({
   children,
@@ -11,7 +30,12 @@ export function Markdown({
 }) {
   return (
     <div className={cn("markdown", className)}>
-      <TanStackMarkdown frontmatter={false} headingIds={false}>
+      <TanStackMarkdown
+        frontmatter={false}
+        headingIds={false}
+        extensions={extensions}
+        components={components}
+      >
         {children}
       </TanStackMarkdown>
     </div>
