@@ -267,6 +267,10 @@
   font-size: 14px;
   line-height: 1.55;
 }
+.markdown :is(p, li, td, th, blockquote) {
+  white-space: pre-line;
+}
+
 .markdown > * + * {
   margin-top: 0.55em;
 }
