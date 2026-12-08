@@ -31,16 +31,16 @@ export interface ApiError { error: string }
 
 // ---------- entities (returned by create / update) ----------
 export interface Goal {
-  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor;
+  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor; labels: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Project {
-  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef;
+  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef; labels: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
   id: Id; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
-  deadline: DateStr | null;
+  deadline: DateStr | null; labels: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Step {
@@ -66,15 +66,16 @@ export interface TickRecord { date: DateStr; value: 'success' | 'fail'; ticked_a
 export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Timestamp | null }
 
 // ---------- request bodies ----------
-export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean }
+/** `labels` replaces the whole set (see Labels below). */
+export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean; labels?: string[] }
 export type UpdateGoal = Partial<CreateGoal>;
 
-export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean }
+export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[] }
 export type UpdateProject = Partial<CreateProject>;
 
 export interface CreateTask {
   name: string; parent?: ParentRef | null; description?: string; status?: TaskStatus;
-  deadline?: DateStr | null; pinned?: boolean;
+  deadline?: DateStr | null; pinned?: boolean; labels?: string[];
   backlog_list_id?: Id | null;   // create only: drop the new task into a backlog list (appended at the end)
 }
 export type UpdateTask = Partial<Omit<CreateTask, 'backlog_list_id'>>;
@@ -108,14 +109,14 @@ export interface BacklogMove {
 
 // ---------- shared summaries ----------
 export interface TaskSummary {
-  id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null;
+  id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null; labels: string[];
   progress: Progress;              // steps done+skip / all steps
   step_statuses: StepStatus[];     // in step order, for the segment bar
   comment_count: number;
   pinned_step_count: number;       // pinned steps with status todo|wip
   updated_at: Timestamp;
 }
-export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; progress: Progress }
+export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; progress: Progress }
 export interface RoutineSummary {
   id: Id; name: string; status: RoutineStatus; pinned: boolean;
   schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
@@ -171,7 +172,7 @@ export interface Focus {
 // ---------- GET /api/board ----------
 export type BoardColumnId = 'todo' | 'in_progress' | 'paused_blocked' | 'done_cancelled';
 export type BoardItem =
-  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
+  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus; labels: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
   | { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb };
 export interface Board {
   today: DateStr;
@@ -179,7 +180,7 @@ export interface Board {
 }
 
 // ---------- GET /api/backlog ----------
-export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb }
+export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[] }
 export interface Backlog {
   general: BacklogItem[];
   lists: Array<BacklogList & { items: BacklogItem[] }>;
@@ -187,12 +188,15 @@ export interface Backlog {
 
 // ---------- goals ----------
 export interface GoalRow {
-  id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean;
+  id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean; labels: string[];
   progress: Progress;
   contents: { projects: number; routines: number; tasks: number };
   pinned_projects: Array<{ id: Id; name: string }>;
   last_activity: Timestamp;
 }
+/** GET /api/labels: labels in use, best match first. */
+export interface LabelOption { name: string; count: number }
+
 export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }> }
 export interface GoalDetail extends Goal { progress: Progress; children: TreeNode[] }
 

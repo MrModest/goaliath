@@ -28,6 +28,7 @@ Goal > Project (nestable) > Task > Step. A Routine sits at the same level as a T
 
 Common fields: `name`, `description` (Markdown), `status`, `pinned` + `pinned_at`, `created_at`, `updated_at`. Goals, projects, tasks and routines have **comments**: Markdown, no author, editable, deletable, newest first.
 
+- Goals, projects and tasks have **labels**, Jira-style free-form tags (steps and routines have none). There is no label management page: typing a new label creates it, and a label nobody uses disappears. Labels have no spaces (whitespace becomes `-`) and match case-insensitively, keeping their first casing. Detail pages edit them in the properties panel, and Board cards, Backlog rows and the Goals table show them as small chips. Filtering by label is not built yet.
 - A Goal also has a `color`, picked from a small palette. Its color tints the goal's icon everywhere.
 - A Task also has an optional `deadline` (a date).
 - A Step has `text`, an optional `due` date, zero or more environments (`environment_ids`) and a `position` (manual order within its task).
@@ -90,3 +91,6 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 ## Decisions after first use (2026-12-07)
 - **Deleting:** a goal or project can't be deleted while it has child projects, tasks or routines; move or delete them first. Deleting a task takes its steps and comments with it, and deleting a routine takes its ticks and comments.
 - **Routine days:** APIs list stored `success` and `fail` results plus today's `pending` when scheduled. Days not listed are skipped through today. At local midnight the server records failures for unticked scheduled building routines.
+
+## Decisions (2026-12-08)
+- **Migrations are frozen:** a production instance exists, so never edit an applied migration in `apps/server/migrations/`. Every schema change is a new numbered file (`0002_labels.sql`, …).

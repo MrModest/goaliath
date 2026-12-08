@@ -55,16 +55,16 @@ export interface ApiError { error: string }
 
 // ---------- entities (returned by create / update) ----------
 export interface Goal {
-  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor;
+  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor; labels: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Project {
-  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef;
+  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef; labels: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
   id: Id; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
-  deadline: DateStr | null;
+  deadline: DateStr | null; labels: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Step {
@@ -90,15 +90,16 @@ export interface TickRecord { date: DateStr; value: 'success' | 'fail'; ticked_a
 export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Timestamp | null }
 
 // ---------- request bodies ----------
-export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean }
+/** `labels` replaces the whole set (see Labels below). */
+export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean; labels?: string[] }
 export type UpdateGoal = Partial<CreateGoal>;
 
-export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean }
+export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[] }
 export type UpdateProject = Partial<CreateProject> & { backlog_list_id?: Id | null };
 
 export interface CreateTask {
   name: string; parent?: ParentRef | null; description?: string; status?: TaskStatus;
-  deadline?: DateStr | null; pinned?: boolean;
+  deadline?: DateStr | null; pinned?: boolean; labels?: string[];
   backlog_list_id?: Id | null;   // append to a named list, or use null for general
 }
 export type UpdateTask = Partial<CreateTask>;
@@ -131,7 +132,7 @@ export interface BacklogMove {
 
 // ---------- shared summaries ----------
 export interface TaskSummary {
-  id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null;
+  id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null; labels: string[];
   progress: Progress;              // steps done+skip / all steps
   step_statuses: StepStatus[];     // in step order, for the segment bar
   environment_ids: Id[];           // distinct, from the task's steps (any status), ascending
@@ -139,7 +140,7 @@ export interface TaskSummary {
   pinned_step_count: number;       // pinned steps with status todo|wip
   updated_at: Timestamp;
 }
-export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; progress: Progress }
+export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; progress: Progress }
 export interface RoutineSummary {
   id: Id; name: string; status: RoutineStatus; pinned: boolean;
   schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
@@ -194,7 +195,7 @@ export interface Focus {
 // ---------- GET /api/board ----------
 export type BoardColumnId = 'todo' | 'in_progress' | 'paused_blocked' | 'done_cancelled';
 export type BoardItem =
-  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
+  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus; labels: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
   | { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb };
 export interface Board {
   today: DateStr;
@@ -202,7 +203,7 @@ export interface Board {
 }
 
 // ---------- GET /api/backlog ----------
-export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb }
+export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[] }
 export interface Backlog {
   general: BacklogItem[];
   lists: Array<BacklogList & { items: BacklogItem[] }>;
@@ -210,12 +211,15 @@ export interface Backlog {
 
 // ---------- goals ----------
 export interface GoalRow {
-  id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean;
+  id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean; labels: string[];
   progress: Progress;
   contents: { projects: number; routines: number; tasks: number };
   pinned_projects: Array<{ id: Id; name: string }>;
   last_activity: Timestamp;
 }
+/** GET /api/labels: labels in use, best match first. */
+export interface LabelOption { name: string; count: number }
+
 export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }> }
 export interface GoalDetail extends Goal { progress: Progress; children: TreeNode[] }
 
@@ -257,6 +261,7 @@ export interface RoutineDetail extends Routine {
 | GET | `/api/projects` | `ProjectOption[]` (all projects, ordered by breadcrumb then name) |
 | GET | `/api/projects/:id` | `ProjectDetail` |
 | GET | `/api/tasks/search?q=<text>` | `TaskOption[]` |
+| GET | `/api/labels?q=<text>&limit=20` | `LabelOption[]` (both params optional) |
 | GET | `/api/tasks/:id` | `TaskDetail` |
 | GET | `/api/routines` | `RoutinesPage` |
 | GET | `/api/routines/:id` | `RoutineDetail` |
@@ -264,6 +269,8 @@ export interface RoutineDetail extends Routine {
 | GET | `/api/:kind/:id/comments` | `Comment[]`, newest first. `:kind` is a `CommentableKind` |
 
 `/api/tasks/search`: open tasks (not done or cancelled) whose name contains `q` (case-insensitive `LIKE`). An empty `q` returns the most recently updated open tasks. The limit is 20, ordered by `updated_at` desc. Register it before `/api/tasks/:id`; Axum prefers the static segment anyway.
+
+`/api/labels`: labels attached to at least one item whose name contains `q` (case-insensitive). Name prefix matches come first, then higher usage `count`, then name. `limit` defaults to 20.
 
 ### Writes
 
@@ -324,6 +331,14 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 - **Descendants** of a goal or project: everything reachable through `parent_*` links, including nested projects at any depth.
 
 - **Step environments**: `environment_ids` is a distinct, ascending list of environment IDs. On create, omission defaults to `[]`. On PATCH, omit the field to keep the current set or send an array to replace it. Send `[]` to clear the set. Task `environment_ids` is the distinct, ascending union across all of its steps.
+
+### Labels
+
+- Goals, projects and tasks carry `labels: string[]`, ordered by name case-insensitively. Steps and routines have none.
+- Create and PATCH take `labels: string[]`, which replaces the whole set. Omit it to keep the set and send `[]` to clear it.
+- Normalization (shared by REST and MCP): trim each label and join inner whitespace runs with `-` (`"deep work"` → `"deep-work"`). Empty labels return `labels must not be empty`, and labels longer than 50 characters return `labels must be at most 50 characters`. Duplicates are dropped case-insensitively, keeping the first.
+- Labels match case-insensitively everywhere. An existing label keeps the casing it was first created with, so sending `"HEALTH"` links to an existing `"health"`.
+- There is no label management. A label is created on first use and deleted by the write that removes its last link. Deleting an item removes its links.
 
 ### Parent search
 
@@ -444,7 +459,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `delete_item` | `kind: ItemKind \| "step", id: Id` | `{kind, id, deleted}`, with nonzero counts by table name |
 | `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
-`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone task. Use YYYY-MM-DD for dates. Sending `environment_ids` replaces the whole set. Send `[]` to clear it.
+`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them.
 
 Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups have `task: {id, name, status, deadline}` and `steps: [{id, text, status, due}]`. Routine groups have `parent: {kind, id, name, status, color?}` and `routines: [{id, name, status, today}]`, where `today` is an `EffectiveTick` value.
 
@@ -452,4 +467,4 @@ Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups 
 
 Tick dates default to today. Use `success` or `fail` to store a result and `skip` to delete it. `value` is the effective value for the requested date after the write, in the same transaction as the returned streak.
 
-`delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks` and `step_environments` when present.
+`delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks`, `step_environments` and `item_labels` when present.

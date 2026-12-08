@@ -500,6 +500,140 @@ mod tests {
     }
 
     #[test]
+    fn labels_are_offered_on_goal_project_and_task_tools_only() {
+        for tool in tools() {
+            let has_labels = tool.input_schema["properties"]
+                .as_object()
+                .unwrap()
+                .contains_key("labels");
+            let expected = [
+                "create_goal",
+                "create_project",
+                "create_task",
+                "update_goal",
+                "update_project",
+                "update_task",
+            ]
+            .contains(&tool.name.as_ref());
+            assert_eq!(has_labels, expected, "{}", tool.name);
+        }
+    }
+
+    #[tokio::test]
+    async fn labels_round_trip_through_tools() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .in_memory(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let mcp = Mcp(pool.clone());
+        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+
+        let task = call(
+            "create_task",
+            json!({ "name": "Task", "labels": ["  Deep  work ", "deep-WORK", "Health"] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(task["labels"], json!(["Deep-work", "Health"]));
+
+        let goal = call(
+            "create_goal",
+            json!({ "name": "Goal", "labels": ["health"] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(goal["labels"], json!(["Health"]), "first-seen casing wins");
+        let goal_id = goal["id"].as_i64().unwrap();
+        let project = call(
+            "create_project",
+            json!({ "name": "Project", "parent": { "kind": "goal", "id": goal_id }, "labels": ["paperwork"] }),
+        )
+        .await
+        .unwrap();
+        let project_id = project["id"].as_i64().unwrap();
+
+        let detail = call("get_item", json!({ "kind": "goal", "id": goal_id }))
+            .await
+            .unwrap();
+        assert_eq!(detail["labels"], json!(["Health"]));
+        assert_eq!(detail["children"][0]["labels"], json!(["paperwork"]));
+        let goals = call("list_goals", json!({})).await.unwrap();
+        assert_eq!(goals["groups"][0]["goals"][0]["labels"], json!(["Health"]));
+        let backlog = call("get_backlog", json!({})).await.unwrap();
+        assert_eq!(
+            backlog["general"][0]["labels"],
+            json!(["Deep-work", "Health"])
+        );
+        assert_eq!(backlog["general"][1]["labels"], json!(["paperwork"]));
+
+        let suggestions = pages::search_labels(&pool, "", None).await.unwrap();
+        assert_eq!(
+            suggestions,
+            json!([
+                { "name": "Health", "count": 2 },
+                { "name": "Deep-work", "count": 1 },
+                { "name": "paperwork", "count": 1 },
+            ])
+        );
+        let suggestions = pages::search_labels(&pool, "WORK", None).await.unwrap();
+        assert_eq!(suggestions[0]["name"], "Deep-work");
+
+        let task_id = task["id"].as_i64().unwrap();
+        let task = call("update_task", json!({ "id": task_id, "labels": [] }))
+            .await
+            .unwrap();
+        assert_eq!(task["labels"], json!([]));
+        let labels: Vec<String> = sqlx::query_scalar("SELECT name FROM labels ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(labels, ["Health", "paperwork"], "unused labels are dropped");
+
+        let deleted = call(
+            "delete_item",
+            json!({ "kind": "project", "id": project_id }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            deleted["deleted"],
+            json!({ "projects": 1, "item_labels": 1 })
+        );
+        assert_eq!(
+            pages::search_labels(&pool, "pap", None).await.unwrap(),
+            json!([])
+        );
+
+        for (labels, message) in [
+            (json!([" "]), "labels must not be empty"),
+            (json!("health"), "labels must be an array of strings"),
+            (
+                json!(["x".repeat(51)]),
+                "labels must be at most 50 characters",
+            ),
+        ] {
+            let error = call("update_goal", json!({ "id": goal_id, "labels": labels }))
+                .await
+                .unwrap_err();
+            assert_eq!(error.1, message);
+        }
+        let error = call(
+            "create_routine",
+            json!({ "name": "R", "parent": { "kind": "goal", "id": goal_id }, "labels": [] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.1, "Unknown field labels");
+    }
+
+    #[test]
     fn routine_days_become_runs_for_mcp() {
         let day = |date: &str, value: &str| json!({ "date": date, "value": value, "ticked_at": "2026-12-01T08:00:00Z" });
         let mut output = json!({

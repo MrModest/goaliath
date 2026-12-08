@@ -504,6 +504,15 @@ export function useParents(
     placeholderData: keepPreviousData,
   })
 }
+export function useLabels(q: string, enabled: boolean) {
+  const path = withSearch("/labels", { q, limit: 20 })
+  return useQuery({
+    queryKey: ["api", path],
+    queryFn: ({ signal }) => apiRequest<Api.LabelOption[]>(path, { signal }),
+    enabled,
+    placeholderData: keepPreviousData,
+  })
+}
 export function useMoveBacklogItem() {
   return useWrite<Api.BacklogMove, void>("POST", "/backlog/move", {
     optimistic: (client, { kind, id, list_id, index }) =>

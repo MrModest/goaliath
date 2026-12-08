@@ -2,7 +2,7 @@ import { useState } from "react"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
-import { KindIcon, PinButton, ProgressBar, StatusBadge } from "@/components"
+import { KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, StatusBadge } from "@/components"
 import { useCreateGoal, useGoals, useUpdateGoal } from "@/lib/api"
 import type { GoalRow, GoalStatus } from "@/lib/api-types"
 
@@ -72,6 +72,7 @@ function NewGoal({ close }: { close: () => void }) {
   const create = useCreateGoal()
   const navigate = useNavigate()
   const [name, setName] = useState("")
+  const [labels, setLabels] = useState<string[]>([])
   return (
     <div
       className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
@@ -85,7 +86,7 @@ function NewGoal({ close }: { close: () => void }) {
           e.preventDefault()
           if (!name.trim() || create.isPending) return
           try {
-            const goal = await create.mutateAsync({ name: name.trim() })
+            const goal = await create.mutateAsync({ name: name.trim(), labels })
             close()
             void navigate({ to: "/goals/$goalId", params: { goalId: String(goal.id) } })
           } catch {
@@ -104,6 +105,10 @@ function NewGoal({ close }: { close: () => void }) {
             autoFocus
           />
         </label>
+        <div className="space-y-1">
+          <span>Labels</span>
+          <LabelPicker value={labels} onChange={setLabels} />
+        </div>
         {create.error && <p className="field-error" role="alert">{create.error.message}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" size="lg" variant="ghost" onClick={close}>
@@ -124,14 +129,17 @@ function Goal({ goal }: { goal: GoalRow }) {
   return (
     <div className="list-row grid grid-cols-[minmax(0,1fr)_110px_32px] items-center gap-3 md:grid-cols-[minmax(0,2fr)_150px_minmax(0,1fr)_100px_40px]">
       <div className="min-w-0">
-        <Link
-          className="flex items-center gap-2 font-medium hover:underline"
-          to="/goals/$goalId"
-          params={{ goalId: String(goal.id) }}
-        >
-          <KindIcon kind="goal" />
-          <span className="truncate">{goal.name}</span>
-        </Link>
+        <div className="flex min-w-0 items-center gap-2">
+          <Link
+            className="flex min-w-0 items-center gap-2 font-medium hover:underline"
+            to="/goals/$goalId"
+            params={{ goalId: String(goal.id) }}
+          >
+            <KindIcon kind="goal" />
+            <span className="truncate">{goal.name}</span>
+          </Link>
+          <LabelChips labels={goal.labels} max={2} className="shrink-[2]" />
+        </div>
         {goal.pinned_projects.length > 0 && (
           <p className="mt-0.5 ml-6 hidden truncate text-xs text-muted-foreground md:block">
             Pinned inside: {goal.pinned_projects.map((p) => p.name).join(", ")}

@@ -6,6 +6,7 @@ import {
   Breadcrumb,
   DueChip,
   KindIcon,
+  LabelChips,
   StatusBadge,
   StatusSelect,
   StepSegments,
@@ -229,6 +230,7 @@ function TaskCard({
           <GripVertical size={14} aria-hidden="true" />
         </button>
       </div>
+      <LabelChips labels={task.labels} className="flex pl-5" />
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
         {statuses.length > 1 && (
           <span className="max-md:hidden">

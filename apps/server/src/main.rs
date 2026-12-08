@@ -175,6 +175,16 @@ fn api() -> Router<SqlitePool> {
             get(async |State(pool): State<SqlitePool>| db::environments(&pool).await.map(Json)),
         )
         .route(
+            "/labels",
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                let params = query(params)?;
+                let limit = query_field(&params, "limit", "an integer")?;
+                pages::search_labels(&pool, params.get("q").map_or("", String::as_str), limit)
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
             "/tasks/search",
             get(async |State(pool): State<SqlitePool>, params: Params| {
                 pages::search_tasks(&pool, query(params)?.get("q").map_or("", String::as_str))

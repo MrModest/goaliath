@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
 import { Pin } from "lucide-react"
-import { DatePicker, ParentPicker } from "@/components"
+import { DatePicker, LabelPicker, ParentPicker } from "@/components"
 import {
   Breadcrumb,
   Comments,
@@ -117,6 +117,9 @@ function TaskPage() {
                 onChange={(deadline) => update.mutate({ deadline })}
               />
             )}
+          </PropRow>
+          <PropRow label="Labels">
+            <LabelPicker value={task.labels} onChange={(labels) => update.mutate({ labels })} />
           </PropRow>
           <PropRow label="Created">
             {new Date(task.created_at).toLocaleDateString()}

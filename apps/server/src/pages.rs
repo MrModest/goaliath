@@ -114,7 +114,7 @@ impl Data {
             self.task_properties(task),
             json!({
                 "id": id, "name": task.item.name, "status": task.item.status, "pinned": task.item.pin.pinned,
-                "deadline": task.deadline, "step_statuses": step_statuses,
+                "deadline": task.deadline, "step_statuses": step_statuses, "labels": task.labels,
                 "comment_count": self.comment_counts.get(&id).copied().unwrap_or_default(),
                 "updated_at": task.item.updated_at,
             }),
@@ -143,7 +143,8 @@ impl Data {
             };
             children.push(json!({
                 "kind": "project", "id": item.id, "name": item.name, "status": item.status,
-                "pinned": item.pin.pinned, "progress": self.progress(reference), "children": self.children(reference),
+                "pinned": item.pin.pinned, "labels": project.labels, "progress": self.progress(reference),
+                "children": self.children(reference),
             }));
         }
         for task in self
@@ -300,6 +301,7 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
                     .map(|p| json!({ "id": p.item.id, "name": p.item.name })).collect::<Vec<_>>();
                 json!({
                     "id": id, "name": goal.item.name, "color": goal.color, "status": status, "pinned": goal.item.pin.pinned,
+                    "labels": goal.labels,
                     "progress": data.progress(root), "contents": { "projects": projects, "routines": routines, "tasks": tasks },
                     "last_activity": last_activity, "pinned_projects": pinned_projects,
                 })
@@ -413,9 +415,37 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
     Ok(json!({ "items": items }))
 }
 
+fn like_escape(q: &str) -> String {
+    q.replace('!', "!!").replace('%', "!%").replace('_', "!_")
+}
+
+/// Labels in use whose name contains `q` (case-insensitive): prefix matches first, then by usage.
+pub async fn search_labels(pool: &SqlitePool, q: &str, limit: Option<i64>) -> Result<Value> {
+    let escaped = like_escape(q.trim());
+    let labels = sqlx::query_as::<_, (String, i64)>(
+        "SELECT labels.name, count(*) AS uses FROM labels
+         JOIN item_labels ON item_labels.label_id = labels.id
+         WHERE labels.name LIKE ?1 ESCAPE '!'
+         GROUP BY labels.id
+         ORDER BY labels.name LIKE ?2 ESCAPE '!' DESC, uses DESC, labels.name
+         LIMIT ?3",
+    )
+    .bind(format!("%{escaped}%"))
+    .bind(format!("{escaped}%"))
+    .bind(limit.unwrap_or(20))
+    .fetch_all(pool)
+    .await?;
+    Ok(json!(
+        labels
+            .into_iter()
+            .map(|(name, count)| json!({ "name": name, "count": count }))
+            .collect::<Vec<_>>()
+    ))
+}
+
 pub async fn search_tasks(pool: &SqlitePool, q: &str) -> Result<Value> {
     let mut tx = pool.begin().await?;
-    let escaped = q.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+    let escaped = like_escape(q);
     let ids = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM tasks WHERE status NOT IN ('done', 'cancelled')
          AND name LIKE ? ESCAPE '!' ORDER BY updated_at DESC, id DESC LIMIT 20",
@@ -439,20 +469,20 @@ pub async fn backlog(pool: &SqlitePool) -> Result<Value> {
     let data = Data::load(&mut tx).await?;
     let mut sections = HashMap::<_, Vec<Value>>::new();
     for member in backlog_members(&mut tx).await? {
-        let (item, parent) = match member.kind {
+        let (item, parent, labels) = match member.kind {
             Kind::Project => {
                 let project = &data.projects[&member.id];
-                (&project.item, project.parent.get())
+                (&project.item, project.parent.get(), &project.labels)
             }
             Kind::Task => {
                 let task = &data.tasks[&member.id];
-                (&task.item, task.parent.get())
+                (&task.item, task.parent.get(), &task.labels)
             }
             _ => unreachable!(),
         };
         sections.entry(member.list_id).or_default().push(json!({
             "kind": member.kind, "id": item.id, "name": item.name, "status": item.status,
-            "pinned": item.pin.pinned, "breadcrumb": data.breadcrumb(parent),
+            "pinned": item.pin.pinned, "breadcrumb": data.breadcrumb(parent), "labels": labels,
         }));
     }
     let lists =
@@ -701,7 +731,8 @@ pub async fn board(pool: &SqlitePool, pinned: bool, goals: &BTreeSet<i64>) -> Re
                 let index = *wrappers.entry(parent.id).or_insert_with(|| {
                     let project = &data.projects[&parent.id];
                     items.push(json!({
-                        "kind": "project", "project": { "id": parent.id, "name": project.item.name, "status": project.item.status },
+                        "kind": "project",
+                        "project": { "id": parent.id, "name": project.item.name, "status": project.item.status, "labels": project.labels },
                         "breadcrumb": data.breadcrumb(project.parent.get()), "tasks": [],
                     }));
                     items.len() - 1

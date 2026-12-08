@@ -177,6 +177,8 @@ pub struct Goal {
     #[serde(flatten)]
     pub item: Item,
     pub color: String,
+    #[sqlx(json)]
+    pub labels: Vec<String>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -186,6 +188,8 @@ pub struct Project {
     pub item: Item,
     #[sqlx(flatten)]
     pub parent: Parents,
+    #[sqlx(json)]
+    pub labels: Vec<String>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -196,6 +200,8 @@ pub struct Task {
     #[sqlx(flatten)]
     pub parent: Parents,
     pub deadline: Option<NaiveDate>,
+    #[sqlx(json)]
+    pub labels: Vec<String>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -265,9 +271,25 @@ const STEP_SELECT: &str = "SELECT steps.*, (
     FROM step_environments WHERE step_id = steps.id
 ) AS environment_ids FROM steps";
 
+/// Goals, projects and tasks with their `labels` (names, case-insensitive order).
+fn labeled_select(kind: Kind) -> String {
+    let table = kind.table();
+    let column = kind.comment_column().unwrap();
+    format!(
+        "SELECT {table}.*, (
+            SELECT json_group_array(labels.name ORDER BY labels.name)
+            FROM item_labels JOIN labels ON labels.id = item_labels.label_id
+            WHERE item_labels.{column} = {table}.id
+        ) AS labels FROM {table}"
+    )
+}
+
 pub async fn entity(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<Value> {
     let sql = match kind {
         Kind::Step => format!("{STEP_SELECT} WHERE id = ?"),
+        Kind::Goal | Kind::Project | Kind::Task => {
+            format!("{} WHERE {}.id = ?", labeled_select(kind), kind.table())
+        }
         _ => format!("SELECT * FROM {} WHERE id = ?", kind.table()),
     };
     macro_rules! read {
@@ -362,8 +384,8 @@ pub struct Data {
 impl Data {
     pub async fn load(conn: &mut SqliteConnection) -> Result<Self> {
         macro_rules! items {
-            ($table:literal, $ty:ty) => {
-                sqlx::query_as::<_, $ty>(concat!("SELECT * FROM ", $table))
+            ($kind:expr, $ty:ty) => {
+                sqlx::query_as::<_, $ty>(&labeled_select($kind))
                     .fetch_all(&mut *conn)
                     .await?
                     .into_iter()
@@ -371,10 +393,15 @@ impl Data {
                     .collect()
             };
         }
-        let goals = items!("goals", Goal);
-        let projects = items!("projects", Project);
-        let tasks = items!("tasks", Task);
-        let routines = items!("routines", Routine);
+        let goals = items!(Kind::Goal, Goal);
+        let projects = items!(Kind::Project, Project);
+        let tasks = items!(Kind::Task, Task);
+        let routines = sqlx::query_as::<_, Routine>("SELECT * FROM routines")
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(|row| (row.item.id, row))
+            .collect();
         let mut steps = HashMap::<_, Vec<Step>>::new();
         for step in sqlx::query_as::<_, Step>(&format!("{STEP_SELECT} ORDER BY position, id"))
             .fetch_all(&mut *conn)

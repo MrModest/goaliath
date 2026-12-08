@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router"
+import { LabelPicker } from "@/components"
 import {
   AddChild,
   Comments,
@@ -75,6 +76,9 @@ function GoalPage() {
         <PropertiesPanel>
           <PropRow label="Status">{status}</PropRow>
           <PropRow label="Sidebar pin">{pin}</PropRow>
+          <PropRow label="Labels">
+            <LabelPicker value={goal.labels} onChange={(labels) => update.mutate({ labels })} />
+          </PropRow>
           <PropRow label="Created">
             {new Date(goal.created_at).toLocaleDateString()}
           </PropRow>

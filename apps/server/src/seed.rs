@@ -5,7 +5,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 use crate::{
     db::{Kind, ParentRef, Result},
     logic::{Schedule, monday, today},
-    writes::insert,
+    writes::{insert, replace_labels},
 };
 
 async fn new_id(
@@ -402,6 +402,20 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ),
     ] {
         insert(&mut tx, Kind::Comment, json!({ "body": body }), Some(owner)).await?;
+    }
+    for (item, labels) in [
+        (goals[0], &["paperwork"][..]),
+        (goals[3], &["health"]),
+        (projects[4], &["health"]),
+        (tasks[0], &["paperwork", "deep-work"]),
+        (tasks[2], &["paperwork", "quick-win"]),
+        (tasks[4], &["paperwork"]),
+        (tasks[5], &["quick-win"]),
+        (tasks[7], &["deep-work"]),
+        (tasks[8], &["health"]),
+    ] {
+        let labels = labels.iter().map(|label| label.to_string()).collect();
+        replace_labels(&mut tx, item.kind, item.id, labels).await?;
     }
     tx.commit().await?;
     Ok(())

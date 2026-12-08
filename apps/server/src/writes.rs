@@ -56,6 +56,7 @@ enum Input {
     Parent,
     Weekdays,
     EnvironmentIds,
+    Labels,
 }
 
 impl Input {
@@ -68,6 +69,7 @@ impl Input {
             Self::Parent => "an object",
             Self::Weekdays => "an array of integers from 1 to 7",
             Self::EnvironmentIds => "an array of integers",
+            Self::Labels => "an array of strings",
         }
     }
 }
@@ -166,6 +168,9 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
             field("pinned", Flag),
         ]);
     }
+    if matches!(kind, Kind::Goal | Kind::Project | Kind::Task) {
+        fields.push(field("labels", Labels));
+    }
     fields
 }
 
@@ -193,6 +198,7 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
                 &["kind", "id"],
             ),
             EnvironmentIds => json!({ "type": "array", "items": { "type": "integer" } }),
+            Labels => json!({ "type": "array", "items": { "type": "string" } }),
             Weekdays => {
                 json!({ "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 } })
             }
@@ -210,6 +216,9 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
                 Some("Append to this backlog list. Use null for the general backlog.")
             }
             "task_id" => Some("Move the step to the end of this task."),
+            "labels" => Some(
+                "Replaces the whole set of labels. Whitespace inside a label becomes '-'; labels match case-insensitively and reuse the existing casing. Send [] to clear it.",
+            ),
             _ => None,
         } {
             schema["description"] = json!(description);
@@ -280,13 +289,97 @@ async fn validate_parent(
 
 type Columns = Vec<(&'static str, Value)>;
 
+/// Separate from the item's own columns: replaced after the row is written.
+#[derive(Default)]
+struct Relations {
+    environment_ids: Option<Vec<i64>>,
+    labels: Option<Vec<String>>,
+}
+
+const MAX_LABEL_LEN: usize = 50;
+
+/// Trims each label, joins inner whitespace with '-', and drops case-insensitive duplicates
+/// (the first spelling wins). Shared by REST and MCP.
+pub fn normalize_labels(labels: Vec<String>) -> Result<Vec<String>> {
+    let mut result: Vec<String> = Vec::new();
+    for label in labels {
+        let label = label.split_whitespace().collect::<Vec<_>>().join("-");
+        if label.is_empty() {
+            return Err(Error::invalid("labels must not be empty"));
+        }
+        if label.chars().count() > MAX_LABEL_LEN {
+            return Err(Error::invalid(format!(
+                "labels must be at most {MAX_LABEL_LEN} characters"
+            )));
+        }
+        if !result
+            .iter()
+            .any(|seen| seen.to_lowercase() == label.to_lowercase())
+        {
+            result.push(label);
+        }
+    }
+    Ok(result)
+}
+
+pub async fn replace_labels(
+    conn: &mut SqliteConnection,
+    kind: Kind,
+    id: i64,
+    labels: Vec<String>,
+) -> Result<()> {
+    let column = kind.comment_column()?;
+    sqlx::query(&format!("DELETE FROM item_labels WHERE {column} = ?"))
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    for label in labels {
+        sqlx::query("INSERT INTO labels (name) VALUES (?) ON CONFLICT (name) DO NOTHING")
+            .bind(&label)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(&format!(
+            "INSERT INTO item_labels (label_id, {column}) SELECT id, ? FROM labels WHERE name = ?"
+        ))
+        .bind(id)
+        .bind(&label)
+        .execute(&mut *conn)
+        .await?;
+    }
+    drop_unused_labels(conn).await
+}
+
+async fn drop_unused_labels(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM labels WHERE NOT EXISTS (SELECT 1 FROM item_labels WHERE label_id = labels.id)",
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn write_relations(
+    conn: &mut SqliteConnection,
+    kind: Kind,
+    id: i64,
+    relations: Relations,
+) -> Result<()> {
+    if let Some(ids) = relations.environment_ids {
+        replace_step_environments(conn, id, ids).await?;
+    }
+    if let Some(labels) = relations.labels {
+        replace_labels(conn, kind, id, labels).await?;
+    }
+    Ok(())
+}
+
 async fn columns(
     conn: &mut SqliteConnection,
     kind: Kind,
     id: Option<i64>,
     data: Value,
     timestamp: &str,
-) -> Result<(Columns, Option<Vec<i64>>)> {
+) -> Result<(Columns, Relations)> {
     let Value::Object(mut input) = data else {
         return Err(Error::expected("body", "an object"));
     };
@@ -298,7 +391,7 @@ async fn columns(
         return Err(Error::invalid(format!("Unknown field {name}")));
     }
     let mut columns = Vec::new();
-    let mut environment_ids = None;
+    let mut relations = Relations::default();
     for field in fields {
         let name = field.name;
         let Some(mut value) = input.remove(name) else {
@@ -383,7 +476,13 @@ async fn columns(
                     }
                 }
                 Input::EnvironmentIds => {
-                    environment_ids = Some(serde_json::from_value(value).map_err(|_| invalid())?);
+                    relations.environment_ids =
+                        Some(serde_json::from_value(value).map_err(|_| invalid())?);
+                    continue;
+                }
+                Input::Labels => {
+                    let labels = serde_json::from_value(value).map_err(|_| invalid())?;
+                    relations.labels = Some(normalize_labels(labels)?);
                     continue;
                 }
                 Input::Weekdays => {
@@ -412,7 +511,7 @@ async fn columns(
         }
         columns.push((name, value));
     }
-    Ok((columns, environment_ids))
+    Ok((columns, relations))
 }
 
 async fn replace_step_environments(
@@ -499,7 +598,7 @@ pub async fn insert(
     owner: Option<ParentRef>,
 ) -> Result<Value> {
     let timestamp = now();
-    let (mut columns, environment_ids) = columns(conn, kind, None, data, &timestamp).await?;
+    let (mut columns, relations) = columns(conn, kind, None, data, &timestamp).await?;
     match kind {
         Kind::Step => {
             let task = owner.expect("a new step needs a task").id;
@@ -546,9 +645,7 @@ pub async fn insert(
     }
     query.push(")");
     let id = query.build().execute(&mut *conn).await?.last_insert_rowid();
-    if let Some(ids) = environment_ids {
-        replace_step_environments(conn, id, ids).await?;
-    }
+    write_relations(conn, kind, id, relations).await?;
     entity(conn, kind, id).await
 }
 
@@ -556,7 +653,7 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Resu
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     exists(&mut tx, kind, id).await?;
     let timestamp = now();
-    let (mut columns, environment_ids) = columns(&mut tx, kind, Some(id), data, &timestamp).await?;
+    let (mut columns, relations) = columns(&mut tx, kind, Some(id), data, &timestamp).await?;
     if let Some(task_id) = columns
         .iter()
         .find(|(name, _)| *name == "task_id")
@@ -613,9 +710,7 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Resu
     }
     query.push(" WHERE id = ").push_bind(id);
     query.build().execute(&mut *tx).await?;
-    if let Some(ids) = environment_ids {
-        replace_step_environments(&mut tx, id, ids).await?;
-    }
+    write_relations(&mut tx, kind, id, relations).await?;
     let item = entity(&mut tx, kind, id).await?;
     tx.commit().await?;
     Ok(item)
@@ -671,6 +766,7 @@ async fn delete_counts(conn: &mut SqliteConnection) -> Result<Vec<(&'static str,
         "comments",
         "routine_ticks",
         "step_environments",
+        "item_labels",
         "environments",
         "backlog_lists",
     ] {
@@ -744,6 +840,7 @@ pub async fn delete(pool: &SqlitePool, kind: Kind, id: i64) -> Result<BTreeMap<&
             (before != after).then_some((table, before - after))
         })
         .collect();
+    drop_unused_labels(&mut tx).await?;
     tx.commit().await?;
     Ok(deleted)
 }

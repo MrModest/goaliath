@@ -7,6 +7,12 @@ import { PortalContainer } from "./popover"
 const Combobox = ComboboxPrimitive.Root
 const ComboboxValue = ComboboxPrimitive.Value
 const ComboboxCollection = ComboboxPrimitive.Collection
+// Inline multi-select parts: chips and the input live in the field, not in the popup.
+const ComboboxInputGroup = ComboboxPrimitive.InputGroup
+const ComboboxChips = ComboboxPrimitive.Chips
+const ComboboxChip = ComboboxPrimitive.Chip
+const ComboboxChipRemove = ComboboxPrimitive.ChipRemove
+const ComboboxInput = ComboboxPrimitive.Input
 
 /** A select-like button that opens the popup; the search input lives inside the popup. */
 function ComboboxTrigger({
@@ -169,7 +175,12 @@ function ComboboxStatus({
 
 export {
   Combobox,
+  ComboboxChip,
+  ComboboxChipRemove,
+  ComboboxChips,
   ComboboxCollection,
+  ComboboxInput,
+  ComboboxInputGroup,
   ComboboxContent,
   ComboboxEmpty,
   ComboboxGroup,

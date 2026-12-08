@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { ParentPicker } from "@/components"
+import { LabelPicker, ParentPicker } from "@/components"
 import {
   AddChild,
   Breadcrumb,
@@ -92,6 +92,9 @@ function ProjectPage() {
               }}
               className="w-full"
             />
+          </PropRow>
+          <PropRow label="Labels">
+            <LabelPicker value={project.labels} onChange={(labels) => update.mutate({ labels })} />
           </PropRow>
           <PropRow label="Created">
             {new Date(project.created_at).toLocaleDateString()}
