@@ -64,7 +64,7 @@
 @property --side-w { syntax: "<length-percentage>"; inherits: false; initial-value: 300px; }
 .panel-edge { position: absolute; z-index: 5; inset: 0 auto 0 -6px; display: none; width: 12px; }
 .panel-edge::before { content: ""; position: absolute; inset: 0 auto 0 5px; width: 2px; border-radius: 1px; background: var(--edge-idle, transparent); transition: background-color 0.15s ease-out; }
-.panel-edge:hover::before, .panel-edge:focus-within::before { background: var(--accent-line); }
+.panel-edge:hover::before, .panel-edge:has(:focus-visible)::before { background: var(--accent-line); }
 .panel-edge-button { position: absolute; top: 20px; left: -5px; display: grid; place-items: center; width: 22px; height: 22px; border: 1px solid var(--border); border-radius: 50%; background: var(--background); color: var(--muted-foreground); }
 .panel-edge-button:hover { border-color: var(--accent-line); color: var(--accent-line); }
 .panel-edge-button svg { transition: transform 0.2s ease-out; }
