@@ -32,6 +32,30 @@ Other clients that take a JSON config:
 
 Check it with `/mcp` in Claude Code, or ask the client to call `get_focus`.
 
+## CLI
+
+Download the binary for your device from [GitHub Releases](https://github.com/MrModest/goaliath/releases), then put it on your PATH. For example, on x86-64 Linux:
+
+```sh
+chmod +x goaliath-cli-x86_64-unknown-linux-musl
+mkdir -p ~/.local/bin
+mv goaliath-cli-x86_64-unknown-linux-musl ~/.local/bin/goaliath-cli
+```
+
+You can also install from source with `cargo install --locked --git https://github.com/MrModest/goaliath goaliath-cli` or `cargo install --locked --path apps/cli` from this checkout.
+
+```sh
+goaliath-cli config set-url https://goaliath.example.com
+```
+
+`--url` overrides `GOALIATH_URL`, which overrides the saved URL. On Linux and macOS the CLI saves the URL in `$XDG_CONFIG_HOME/goaliath/config.yml` or `~/.config/goaliath/config.yml`. Use `goaliath-cli config show` to see the saved URL.
+
+```sh
+goaliath-cli tools
+goaliath-cli get-focus --show-done true
+goaliath-cli create-task --json '{"name":"Plan the week","pinned":true}'
+```
+
 ## License
 
 AGPL-3.0-only; see [LICENSE](LICENSE).
