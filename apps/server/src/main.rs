@@ -36,7 +36,7 @@ use tower_http::{
     services::{ServeDir, ServeFile},
 };
 
-use db::{Error, Kind, Result};
+use db::{Error, Kind, ParentRef, Result};
 
 pub const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
 
@@ -245,6 +245,24 @@ fn api() -> Router<SqlitePool> {
             ),
         )
         .route(
+            "/{kind}/{id}/children/order",
+            put(
+                async |State(pool): State<SqlitePool>,
+                       params: RoutePath<(String, i64)>,
+                       data: Body|
+                       -> Result<_> {
+                    let (kind, id) = path(params)?;
+                    let kind = match kind.as_str() {
+                        "goals" => Kind::Goal,
+                        "projects" => Kind::Project,
+                        _ => return Err(Error::missing("Route")),
+                    };
+                    writes::reorder_children(&pool, ParentRef { kind, id }, &body(data)?).await?;
+                    Ok(StatusCode::NO_CONTENT)
+                },
+            ),
+        )
+        .route(
             "/routines/{id}/ticks/{date}",
             put(
                 async |State(pool): State<SqlitePool>,
@@ -336,7 +354,10 @@ fn api() -> Router<SqlitePool> {
 
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    if env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
+    if env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
         println!("goaliath {VERSION}");
         return Ok(());
     }

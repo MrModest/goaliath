@@ -107,6 +107,7 @@ export type UpdateTask = Partial<CreateTask>;
 export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_ids?: Id[]; pinned?: boolean }
 export type UpdateStep = Partial<CreateStep> & { task_id?: Id };
 export interface ReorderSteps { step_ids: Id[] }   // every step of the task, in the new order
+export interface ReorderChildren { items: Array<{ kind: 'project' | 'task' | 'routine'; id: Id }> }   // every direct child of the goal or project, in the new order
 
 export interface CreateRoutine {
   name: string; parent: ParentRef; description?: string; status?: RoutineStatus; pinned?: boolean;
@@ -287,6 +288,7 @@ export interface RoutineDetail extends Routine {
 | DELETE | `/api/tasks/:id` | | 204 |
 | POST | `/api/tasks/:id/steps` | `CreateStep` | `Step` (appended: `position = max + 1`) |
 | PUT | `/api/tasks/:id/steps/order` | `ReorderSteps` | 204 (sets `position` 0..n-1; 400 unless the ids are exactly the task's steps) |
+| PUT | `/api/goals/:id/children/order`, `/api/projects/:id/children/order` | `ReorderChildren` | 204 (sets the children's `position` 0..n-1; 400 unless the items are exactly the parent's direct child projects, tasks and routines) |
 | PATCH | `/api/steps/:id` | `UpdateStep` | `Step` |
 | DELETE | `/api/steps/:id` | | 204 |
 | POST | `/api/routines` | `CreateRoutine` | `Routine` |
@@ -424,7 +426,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 - `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, draft, paused, blocked, done, cancelled`, with goals by id inside each group.
 - `RoutinesPage.groups` has only non-empty groups, in the order `building, draft, paused, accomplished, failed`, with routines by id inside each group.
-- `TreeNode` children, as on the goal and project detail pages, are ordered projects first, then tasks, then routines, each by id. A project node includes its full subtree.
+- `TreeNode` children, as on the goal and project detail pages, are in their manual order. A goal's or project's direct child projects, tasks and routines share one `position` space per parent (ties: projects, tasks, routines, then id); each level is ordered independently. A new child, and an item moved to a new parent, goes to the end (`max + 1` across the three tables). Tasks without a parent ignore `position`. `position` is not part of any response. A project node includes its full subtree.
 
 ## MCP tools
 
@@ -458,6 +460,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `edit_comment` | `id: Id, body: string` | `Comment` |
 | `delete_comment` | `id: Id` | `{kind: "comment", id, deleted: {comments: 1}}` |
 | `delete_item` | `kind: ItemKind \| "step", id: Id` | `{kind, id, deleted}`, with nonzero counts by table name |
+| `reorder_children` | `parent_kind: "goal" \| "project", parent_id: Id, items: ReorderChildren["items"]` | `{children: [{kind, id, name}]}` in the new order. Same validation as REST. |
 | `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
 `ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them.

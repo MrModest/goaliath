@@ -369,6 +369,32 @@ export function useReorderSteps(taskId: Api.Id) {
       ),
   })
 }
+export function useReorderChildren() {
+  const route = (parent: Api.ParentRef) => `/${parent.kind}s/${parent.id}`
+  return useWrite<{ parent: Api.ParentRef } & Api.ReorderChildren, void>(
+    "PUT",
+    ({ parent }) => `${route(parent)}/children/order`,
+    {
+      body: ({ items }) => ({ items }),
+      optimistic: (client, { parent, items }) => {
+        const order = (nodes: Api.TreeNode[]) =>
+          items.flatMap((item) => nodes.filter((node) => node.kind === item.kind && node.id === item.id))
+        // The parent's children can sit at the root of its own page or nested in an ancestor's tree.
+        const walk = (nodes: Api.TreeNode[]): Api.TreeNode[] =>
+          nodes.map((node) =>
+            node.kind !== "project"
+              ? node
+              : { ...node, children: parent.kind === "project" && node.id === parent.id ? order(node.children) : walk(node.children) }
+          )
+        for (const [key, data] of client.getQueriesData<{ children?: Api.TreeNode[] }>({ queryKey: ["api"] })) {
+          const path = String(key[1])
+          if (!data?.children || !/^\/(goals|projects)\/\d+$/.test(path)) continue
+          client.setQueryData(key, { ...data, children: path === route(parent) ? order(data.children) : walk(data.children) })
+        }
+      },
+    }
+  )
+}
 export function useUpdateStep(id: Api.Id) {
   return useWrite<Api.UpdateStep, Api.Step>("PATCH", `/steps/${id}`, {
     scope: { id: `step:${id}` },

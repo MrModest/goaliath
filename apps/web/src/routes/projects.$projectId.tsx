@@ -110,7 +110,7 @@ function ProjectPage() {
           {project.pinned_step_count} steps pinned to Focus
         </p>
       </div>
-      <Contents nodes={project.children} />
+      <Contents parent={{ kind: "project", id }} nodes={project.children} />
       <AddChild parent={{ kind: "project", id }} />
     </DetailLayout>
   )

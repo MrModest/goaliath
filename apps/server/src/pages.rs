@@ -129,6 +129,7 @@ impl Data {
         })
     }
 
+    /// Direct children in their shared manual order (ties: projects, tasks, routines, then id).
     fn children(&self, parent: ParentRef) -> Vec<Value> {
         let mut children = Vec::new();
         for project in self
@@ -141,30 +142,34 @@ impl Data {
                 kind: Kind::Project,
                 id: item.id,
             };
-            children.push(json!({
+            children.push(((project.position, 0, item.id), json!({
                 "kind": "project", "id": item.id, "name": item.name, "status": item.status,
                 "pinned": item.pin.pinned, "labels": project.labels, "progress": self.progress(reference),
                 "children": self.children(reference),
-            }));
+            })));
         }
         for task in self
             .tasks
             .values()
             .filter(|task| task.parent.get() == Some(parent))
         {
-            children.push(extend(self.task_summary(task), json!({ "kind": "task" })));
+            children.push((
+                (task.position, 1, task.item.id),
+                extend(self.task_summary(task), json!({ "kind": "task" })),
+            ));
         }
         for routine in self
             .routines
             .values()
             .filter(|routine| routine.parent.get() == Some(parent))
         {
-            children.push(extend(
-                self.routine_summary(routine),
-                json!({ "kind": "routine" }),
+            children.push((
+                (routine.position, 2, routine.item.id),
+                extend(self.routine_summary(routine), json!({ "kind": "routine" })),
             ));
         }
-        children
+        children.sort_by_key(|(key, _)| *key);
+        children.into_iter().map(|(_, child)| child).collect()
     }
 
     fn pinned_projects(&self, goal_id: i64) -> Vec<&Project> {

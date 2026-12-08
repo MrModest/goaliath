@@ -92,7 +92,7 @@ function GoalPage() {
           {goal.progress.done} of {goal.progress.total} items done
         </p>
       </div>
-      <Contents nodes={goal.children} folded />
+      <Contents parent={{ kind: "goal", id }} nodes={goal.children} folded />
       <AddChild parent={{ kind: "goal", id }} allowRoutine />
     </DetailLayout>
   )

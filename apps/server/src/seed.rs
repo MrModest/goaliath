@@ -404,6 +404,22 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         let labels = labels.iter().map(|label| label.to_string()).collect();
         replace_labels(&mut tx, item.kind, item.id, labels).await?;
     }
+    // Preparation before the exam.
+    for children in [
+        [tasks[0], projects[1], projects[0]],
+        [projects[6], tasks[3], tasks[2]],
+    ] {
+        for (position, child) in children.into_iter().enumerate() {
+            sqlx::query(&format!(
+                "UPDATE {} SET position = ? WHERE id = ?",
+                child.kind.table()
+            ))
+            .bind(position as i64)
+            .bind(child.id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
     tx.commit().await?;
     Ok(())
 }

@@ -73,7 +73,7 @@ Open projects and tasks (not done or cancelled) from all goals, plus tasks with 
 
 ### Detail pages
 The shared layout: a breadcrumb, an icon and an editable title, a status dropdown, a pin button, a Markdown description (click to edit), the main content, a Comments tab, and a right panel with properties. Mobile stacks everything in a single column.
-- **Goal** (`/goals/$id`): a tree of its projects (expandable), tasks and routines, with status, progress and pin columns. "+ Add task, project or routine".
+- **Goal** (`/goals/$id`): a tree of its projects (expandable), tasks and routines in manual order (drag handles), with status, progress and pin columns. "+ Add task, project or routine".
 - **Project** (`/projects/$id`): a progress bar, then contents (tasks and sub-projects) as a list. The properties panel shows the parent and goal (both changeable).
 - **Task** (`/tasks/$id`): a step checklist edited in place: a status circle, inline-editable text, an environment, a due date, a pin and drag-to-reorder. An "Add a step" input parses `@env` and `today` / `tomorrow` / a weekday name into fields, e.g. "call Lena tomorrow @phone". The properties panel shows the status, the Board pin, the parent (changeable, including none), the deadline and the environments (derived).
 - **Routine** (`/routines/$id`): the schedule line, stat cards (streak, done over the last 5 weeks, success rate), and a 5-week Mon–Sun calendar. Clicking a day cycles success → fail → skip. A legend sits under the calendar. The properties panel shows the schedule (editable), belongs to, the Focus pin, today's state and created.
@@ -93,4 +93,5 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 - **Routine days:** APIs list stored `success` and `fail` results plus today's `pending` when scheduled. Days not listed are skipped through today. At local midnight the server records failures for unticked scheduled building routines.
 
 ## Decisions (2026-12-08)
+- **Children are manually ordered:** a goal's or project's direct projects, tasks and routines share one manual order per parent, changed by drag and drop on the Contents rows (same mechanic as the step checklist) or the MCP tool `reorder_children`. Dragging only reorders within one parent. New children, and items moved to another parent, go to the end.
 - **Migrations are frozen:** a production instance exists, so never edit an applied migration in `apps/server/migrations/`. Every schema change is a new numbered file (`0002_labels.sql`, …).

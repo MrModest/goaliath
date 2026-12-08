@@ -188,6 +188,8 @@ pub struct Project {
     pub item: Item,
     #[sqlx(flatten)]
     pub parent: Parents,
+    #[serde(skip)]
+    pub position: i64,
     #[sqlx(json)]
     pub labels: Vec<String>,
 }
@@ -199,6 +201,8 @@ pub struct Task {
     pub item: Item,
     #[sqlx(flatten)]
     pub parent: Parents,
+    #[serde(skip)]
+    pub position: i64,
     pub deadline: Option<NaiveDate>,
     #[sqlx(json)]
     pub labels: Vec<String>,
@@ -228,6 +232,8 @@ pub struct Routine {
     pub item: Item,
     #[sqlx(flatten)]
     pub parent: Parents,
+    #[serde(skip)]
+    pub position: i64,
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub schedule: Schedule,

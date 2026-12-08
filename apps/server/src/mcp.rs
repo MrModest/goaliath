@@ -83,7 +83,7 @@ fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
         "create_goal" | "create_project" | "create_task" | "create_routine" | "add_step"
         | "add_steps" | "add_comment" => (false, false, false),
         "update_goal" | "update_project" | "update_task" | "update_routine" | "update_step"
-        | "edit_comment" | "tick_routine" => (false, false, true),
+        | "edit_comment" | "tick_routine" | "reorder_children" => (false, false, true),
         "delete_item" | "delete_comment" => (false, true, true),
         _ => panic!("missing annotations for {name}"),
     };
@@ -173,7 +173,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_item",
-            "Get a goal, project, task or routine with its details, such as project children, task steps or routine history. A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
+            "Get a goal, project, task or routine with its details, such as goal or project children (in their manual order), task steps or routine history. A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
             item_schema(ITEM_KINDS),
         ),
         tool(
@@ -247,6 +247,18 @@ fn tools() -> Vec<Tool> {
                     "value": { "type": "string", "enum": writes::TICK_VALUES },
                 }),
                 &["routine_id", "value"],
+            ),
+        ),
+        tool(
+            "reorder_children",
+            "Set the manual order of a goal's or project's direct children. List every child project, task and routine of the parent exactly once, in the new order.",
+            object_schema(
+                json!({
+                    "parent_kind": { "type": "string", "enum": [Kind::Goal, Kind::Project] },
+                    "parent_id": { "type": "integer" },
+                    "items": { "type": "array", "items": item_schema(&[Kind::Project, Kind::Task, Kind::Routine]) },
+                }),
+                &["parent_kind", "parent_id", "items"],
             ),
         ),
         tool(
@@ -338,6 +350,24 @@ impl Mcp {
                 let id = id()?;
                 let deleted = writes::delete(pool, kind, id).await?;
                 Ok(json!({ "kind": kind, "id": id, "deleted": deleted }))
+            }
+            "reorder_children" => {
+                let parent = db::ParentRef {
+                    kind: Kind::parse(
+                        &argument::<String>(&args, "parent_kind", "a string")?,
+                        &format!(" for {name}"),
+                        &[Kind::Goal, Kind::Project],
+                    )?,
+                    id: argument(&args, "parent_id", "an integer")?,
+                };
+                writes::reorder_children(pool, parent, &args).await?;
+                pages::detail(pool, parent.kind, parent.id)
+                    .await
+                    .map(|detail| {
+                        json!({ "children": detail["children"].as_array().unwrap().iter()
+                        .map(|c| json!({ "kind": c["kind"], "id": c["id"], "name": c["name"] }))
+                        .collect::<Vec<_>>() })
+                    })
             }
             "tick_routine" => {
                 let day = optional::<String>(&args, "date", "a string")?
@@ -471,9 +501,10 @@ mod tests {
             "update_step",
             "edit_comment",
             "tick_routine",
+            "reorder_children",
         ];
         let destructive = ["delete_item", "delete_comment"];
-        assert_eq!(tools.len(), 25);
+        assert_eq!(tools.len(), 26);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             let annotations = &tool["annotations"];
@@ -688,6 +719,143 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.1, "Unknown field labels");
+    }
+
+    #[tokio::test]
+    async fn reorder_children_sets_a_shared_order() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .in_memory(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let mcp = Mcp(pool);
+        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let id = |value: Value| value["id"].as_i64().unwrap();
+        let goal = id(call("create_goal", json!({ "name": "G" })).await.unwrap());
+        let parent = json!({ "kind": "goal", "id": goal });
+        let project = id(
+            call("create_project", json!({ "name": "P", "parent": parent }))
+                .await
+                .unwrap(),
+        );
+        let task = id(
+            call("create_task", json!({ "name": "T", "parent": parent }))
+                .await
+                .unwrap(),
+        );
+        let routine = id(
+            call("create_routine", json!({ "name": "R", "parent": parent }))
+                .await
+                .unwrap(),
+        );
+        let names = async || {
+            call("get_item", json!({ "kind": "goal", "id": goal }))
+                .await
+                .unwrap()["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names().await, ["P", "T", "R"], "new items go at the end");
+
+        let items = json!([
+            { "kind": "routine", "id": routine }, { "kind": "task", "id": task }, { "kind": "project", "id": project },
+        ]);
+        let args = json!({ "parent_kind": "goal", "parent_id": goal, "items": items });
+        let result = call("reorder_children", args.clone()).await.unwrap();
+        assert_eq!(
+            result["children"][0],
+            json!({ "kind": "routine", "id": routine, "name": "R" })
+        );
+        call("reorder_children", args).await.unwrap();
+        assert_eq!(names().await, ["R", "T", "P"]);
+
+        let later = id(
+            call("create_task", json!({ "name": "Later", "parent": parent }))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(names().await, ["R", "T", "P", "Later"]);
+
+        // Moving a task into the project appends it there and drops it from the goal.
+        let sub = id(call(
+            "create_task",
+            json!({ "name": "Sub", "parent": { "kind": "project", "id": project } }),
+        )
+        .await
+        .unwrap());
+        call(
+            "update_task",
+            json!({ "id": later, "parent": { "kind": "project", "id": project } }),
+        )
+        .await
+        .unwrap();
+        let children = call("get_item", json!({ "kind": "project", "id": project }))
+            .await
+            .unwrap()["children"]
+            .clone();
+        assert_eq!(
+            children
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["id"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            [sub, later]
+        );
+
+        for (items, message) in [
+            (
+                json!([{ "kind": "task", "id": task }]),
+                "items must contain every child of the goal exactly once",
+            ),
+            (
+                json!([
+                    { "kind": "routine", "id": routine }, { "kind": "task", "id": task }, { "kind": "task", "id": task },
+                ]),
+                "items must contain every child of the goal exactly once",
+            ),
+            (
+                json!([
+                    { "kind": "routine", "id": routine }, { "kind": "task", "id": task }, { "kind": "task", "id": project },
+                ]),
+                "items must contain every child of the goal exactly once",
+            ),
+            (
+                json!([{ "kind": "goal", "id": goal }]),
+                "Invalid kind 'goal' for child; allowed: project, task, routine",
+            ),
+            (
+                json!("nope"),
+                "items must be an array of {kind, id} objects",
+            ),
+        ] {
+            let error = call(
+                "reorder_children",
+                json!({ "parent_kind": "goal", "parent_id": goal, "items": items }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.1, message);
+        }
+        let error = call(
+            "reorder_children",
+            json!({ "parent_kind": "task", "parent_id": task, "items": [] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.1,
+            "Invalid kind 'task' for reorder_children; allowed: goal, project"
+        );
     }
 
     #[test]

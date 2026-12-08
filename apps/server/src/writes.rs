@@ -7,7 +7,10 @@ use serde_json::{Map, Value, json};
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::{
-    db::{BacklogMember, Error, Kind, ParentRef, Result, Routine, backlog_members, entity, exists},
+    db::{
+        BacklogMember, Error, Kind, ParentRef, Parents, Result, Routine, backlog_members, entity,
+        exists,
+    },
     logic::{Calendar, DayTick, today},
 };
 
@@ -574,6 +577,43 @@ async fn next_step_position(conn: &mut SqliteConnection, task_id: i64) -> Result
     )
 }
 
+/// The parent named by `parent_goal_id` / `parent_project_id` in `columns`, if the write sets one.
+fn parent_in(columns: &Columns) -> Option<Option<ParentRef>> {
+    let column = |name| {
+        columns
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_i64())
+    };
+    let goal = column("parent_goal_id")?;
+    let project = column("parent_project_id").flatten();
+    Some(
+        goal.map(|id| ParentRef {
+            kind: Kind::Goal,
+            id,
+        })
+        .or(project.map(|id| ParentRef {
+            kind: Kind::Project,
+            id,
+        })),
+    )
+}
+
+async fn next_child_position(conn: &mut SqliteConnection, parent: ParentRef) -> Result<i64> {
+    let column = format!("parent_{}_id", parent.kind.name());
+    let sql = format!(
+        "SELECT coalesce(max(position), -1) + 1 FROM (
+             SELECT position FROM projects WHERE {column} = ?1
+             UNION ALL SELECT position FROM tasks WHERE {column} = ?1
+             UNION ALL SELECT position FROM routines WHERE {column} = ?1
+         )"
+    );
+    Ok(sqlx::query_scalar(&sql)
+        .bind(parent.id)
+        .fetch_one(conn)
+        .await?)
+}
+
 async fn append_backlog(conn: &mut SqliteConnection, list_id: Option<i64>) -> Result<usize> {
     let members = backlog_members(conn)
         .await?
@@ -631,6 +671,9 @@ pub async fn insert(
         }
         _ => {}
     }
+    if let Some(Some(parent)) = parent_in(&columns) {
+        columns.push(("position", json!(next_child_position(conn, parent).await?)));
+    }
     let names = columns
         .iter()
         .map(|(name, _)| *name)
@@ -667,6 +710,19 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Resu
             columns.push((
                 "position",
                 json!(next_step_position(&mut tx, task_id).await?),
+            ));
+        }
+    }
+    if let Some(Some(parent)) = parent_in(&columns) {
+        let sql = format!(
+            "SELECT parent_goal_id, parent_project_id FROM {} WHERE id = ?",
+            kind.table()
+        );
+        let current: Parents = sqlx::query_as(&sql).bind(id).fetch_one(&mut *tx).await?;
+        if current.get() != Some(parent) {
+            columns.push((
+                "position",
+                json!(next_child_position(&mut tx, parent).await?),
             ));
         }
     }
@@ -863,6 +919,53 @@ pub async fn reorder_steps(pool: &SqlitePool, task_id: i64, data: Value) -> Resu
     }
     for (position, id) in ids.into_iter().enumerate() {
         sqlx::query("UPDATE steps SET position = ? WHERE id = ?")
+            .bind(position as i64)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Sets the manual order of a goal's or project's direct children. `items` must list every
+/// child project, task and routine exactly once.
+pub async fn reorder_children(pool: &SqlitePool, parent: ParentRef, data: &Value) -> Result<()> {
+    let items: Vec<Value> = argument(data, "items", "an array of {kind, id} objects")?;
+    let mut given = Vec::with_capacity(items.len());
+    for item in &items {
+        let kind = Kind::parse(
+            &decode_argument::<String>(&item["kind"], "items.kind", "a string")?,
+            " for child",
+            &[Kind::Project, Kind::Task, Kind::Routine],
+        )?;
+        given.push((
+            kind.name().to_owned(),
+            decode_argument::<i64>(&item["id"], "items.id", "an integer")?,
+        ));
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    exists(&mut tx, parent.kind, parent.id).await?;
+    let column = format!("parent_{}_id", parent.kind.name());
+    let mut existing: Vec<(String, i64)> = sqlx::query_as(&format!(
+        "SELECT 'project', id FROM projects WHERE {column} = ?1
+         UNION ALL SELECT 'task', id FROM tasks WHERE {column} = ?1
+         UNION ALL SELECT 'routine', id FROM routines WHERE {column} = ?1"
+    ))
+    .bind(parent.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    existing.sort_unstable();
+    let mut sorted = given.clone();
+    sorted.sort_unstable();
+    if sorted != existing {
+        return Err(Error::invalid(format!(
+            "items must contain every child of the {} exactly once",
+            parent.kind.name()
+        )));
+    }
+    for (position, (kind, id)) in given.into_iter().enumerate() {
+        sqlx::query(&format!("UPDATE {kind}s SET position = ? WHERE id = ?"))
             .bind(position as i64)
             .bind(id)
             .execute(&mut *tx)

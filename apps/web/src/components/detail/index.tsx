@@ -1,10 +1,13 @@
 import { useState, type ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
-import { ChevronDown, ChevronRight, Plus } from "lucide-react"
+import { ChevronDown, ChevronRight, GripVertical, Plus } from "lucide-react"
+import { closestCenter, type CollisionDetection, DndContext, DragOverlay, type DragMoveEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core"
+import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Button } from "@workspace/ui/components/button"
 import { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect } from "@/components"
 import { OptionSelect } from "@/components/pickers"
-import { useCreateProject, useCreateRoutine, useCreateTask, useUpdateProject, useUpdateRoutine, useUpdateTask } from "@/lib/api"
+import { useCreateProject, useCreateRoutine, useCreateTask, useReorderChildren, useUpdateProject, useUpdateRoutine, useUpdateTask } from "@/lib/api"
+import { DropLine, edgeOf, finalIndex, type Edge } from "@/components/drag"
 import type { Breadcrumb as Crumbs, GoalColor, ParentRef, TreeNode } from "@/lib/api-types"
 import { PanelEdge } from "@/components/panel-edge"
 import { usePersistedFlag } from "@/lib/persisted-flag"
@@ -59,22 +62,105 @@ export function Title({ name, onSave }: { name: string; onSave: (name: string) =
 
 export { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect }
 
-export function Contents({ nodes, folded = false }: { nodes: TreeNode[]; folded?: boolean }) {
+const nodeKey = (node: { kind: string; id: number }) => `${node.kind}:${node.id}`
+const parentKey = (parent: ParentRef) => `${parent.kind}:${parent.id}`
+
+// Only rows under the same parent are drop targets: dragging reorders within one level.
+const siblingsOnly: CollisionDetection = (args) =>
+  closestCenter({
+    ...args,
+    droppableContainers: args.droppableContainers.filter(
+      (container) => container.data.current?.parent === args.active.data.current?.parent
+    ),
+  })
+
+export function Contents({ parent, nodes, folded = false }: { parent: ParentRef; nodes: TreeNode[]; folded?: boolean }) {
+  const reorder = useReorderChildren()
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  )
+  const [dragging, setDragging] = useState<TreeNode | null>(null)
+  const [drop, setDrop] = useState<{ id: string; edge: Edge } | null>(null)
+  const levels = new Map<string, { parent: ParentRef; nodes: TreeNode[] }>()
+  const index = (parent: ParentRef, nodes: TreeNode[]) => {
+    levels.set(parentKey(parent), { parent, nodes })
+    for (const node of nodes) if (node.kind === "project") index({ kind: "project", id: node.id }, node.children)
+  }
+  index(parent, nodes)
+
+  function resolveDrop({ active, over }: DragMoveEvent) {
+    const level = levels.get(String(active.data.current?.parent))
+    if (!over || !level) return null
+    const ids = level.nodes.map(nodeKey)
+    const from = ids.indexOf(String(active.id))
+    const edge = edgeOf(active, over)
+    const to = finalIndex(from, ids.indexOf(String(over.id)) + Number(edge === "bottom"))
+    return from < 0 || to === from ? null : { id: String(over.id), edge, from, to, level }
+  }
+
   return <div className="tree">
     <div className="tree-head"><span>Name</span><span>Status</span><span>Progress</span><span className="text-center">Pin</span></div>
-    {nodes.map(node => <Node key={`${node.kind}:${node.id}`} node={node} folded={folded} />)}
+    <DndContext
+      sensors={sensors}
+      collisionDetection={siblingsOnly}
+      onDragStart={({ active }) => setDragging(active.data.current?.node ?? null)}
+      onDragMove={(event) =>
+        setDrop((current) => {
+          const next = resolveDrop(event)
+          return current?.id === next?.id && current?.edge === next?.edge ? current : next && { id: next.id, edge: next.edge }
+        })
+      }
+      onDragCancel={() => { setDragging(null); setDrop(null) }}
+      onDragEnd={(event) => {
+        setDragging(null)
+        setDrop(null)
+        const next = resolveDrop(event)
+        if (next && !reorder.isPending)
+          reorder.mutate({
+            parent: next.level.parent,
+            items: arrayMove(next.level.nodes, next.from, next.to).map(({ kind, id }) => ({ kind, id })),
+          })
+      }}
+    >
+      <Level parent={parent} nodes={nodes} depth={0} folded={folded} drop={drop} busy={reorder.isPending} />
+      <DragOverlay dropAnimation={null}>
+        {dragging && <div className="drag-preview"><KindIcon kind={dragging.kind} size={14} /><span>{dragging.name}</span></div>}
+      </DragOverlay>
+    </DndContext>
+    {reorder.error && <p className="field-error" role="alert">{reorder.error.message}</p>}
     {!nodes.length && <p className="empty-state">Nothing here yet. Add a task, project or routine below.</p>}
   </div>
 }
 
-function Node({ node, depth = 0, folded }: { node: TreeNode; depth?: number; folded: boolean }) {
+type LevelProps = { parent: ParentRef; nodes: TreeNode[]; depth: number; folded: boolean; drop: { id: string; edge: Edge } | null; busy: boolean }
+
+function Level({ nodes, ...props }: LevelProps) {
+  return <SortableContext items={nodes.map(nodeKey)} strategy={verticalListSortingStrategy}>
+    {nodes.map(node => <Node key={nodeKey(node)} node={node} {...props} />)}
+  </SortableContext>
+}
+
+function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nodes"> & { node: TreeNode }) {
   const [open, setOpen] = useState(!folded)
   const project = useUpdateProject(node.id), task = useUpdateTask(node.id), routine = useUpdateRoutine(node.id)
+  const sortable = useSortable({ id: nodeKey(node), data: { parent: parentKey(parent), node }, disabled: busy })
   const update = (patch: { pinned: boolean }) => node.kind === "project" ? project.mutate(patch) : node.kind === "task" ? task.mutate(patch) : routine.mutate(patch)
   const done = node.status === "done" || node.status === "cancelled" || node.status === "accomplished"
-  return <>
-    <div className="tree-row" style={{ paddingLeft: depth * 22 }}>
-      <div className="flex min-w-0 items-center gap-2">
+  return <div ref={sortable.setNodeRef} className={`relative ${sortable.isDragging ? "drag-source" : ""}`}>
+    <DropLine edge={drop?.id === nodeKey(node) && drop.edge} />
+    <div className="tree-row group" style={{ paddingLeft: depth * 22 }}>
+      <div className="flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          ref={sortable.setActivatorNodeRef}
+          {...sortable.attributes}
+          {...sortable.listeners}
+          aria-label={`Reorder ${node.name}`}
+          className="cursor-grab touch-none rounded px-0.5 text-muted-foreground group-focus-within:opacity-100 group-hover:opacity-100 active:cursor-grabbing [@media(hover:hover)]:opacity-0"
+        >
+          <GripVertical size={15} aria-hidden="true" />
+        </button>
         {node.kind === "project"
           ? <button type="button" className="tree-toggle" aria-label={open ? "Collapse project" : "Expand project"} onClick={() => setOpen(!open)}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
           : <span className="w-5 shrink-0" />}
@@ -88,8 +174,8 @@ function Node({ node, depth = 0, folded }: { node: TreeNode; depth?: number; fol
       <div className="max-md:hidden">{node.kind === "routine" ? <span className="text-xs text-muted-foreground">{node.streak} in a row</span> : <ProgressBar progress={node.progress} />}</div>
       <div className="flex justify-center"><PinButton pinned={node.pinned} onChange={pinned => update({ pinned })} /></div>
     </div>
-    {node.kind === "project" && open && node.children.map(child => <Node key={`${child.kind}:${child.id}`} node={child} depth={depth + 1} folded={folded} />)}
-  </>
+    {node.kind === "project" && open && <Level parent={{ kind: "project", id: node.id }} nodes={node.children} depth={depth + 1} folded={folded} drop={drop} busy={busy} />}
+  </div>
 }
 
 export function AddChild({ parent, allowRoutine = false }: { parent: ParentRef; allowRoutine?: boolean }) {

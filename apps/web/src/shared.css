@@ -527,7 +527,8 @@ dialog {
 @media (min-width: 768px) {
   .tree-head,
   .tree-row {
-    grid-template-columns: minmax(0, 1fr) 112px 88px 32px;
+    /* Status fits the widest badge, "Accomplished" (~121px with its chevron). */
+    grid-template-columns: minmax(0, 1fr) 128px 88px 32px;
   }
 }
 .tree-head {

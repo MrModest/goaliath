@@ -84,6 +84,7 @@ export type UpdateTask = Partial<Omit<CreateTask, 'backlog_list_id'>>;
 export interface CreateStep { text: string; status?: StepStatus; due?: DateStr | null; environment_ids?: Id[]; pinned?: boolean }
 export type UpdateStep = Partial<CreateStep>;
 export interface ReorderSteps { step_ids: Id[] }   // every step of the task, in the new order
+export interface ReorderChildren { items: Array<{ kind: TreeNode['kind']; id: Id }> }   // every direct child of the goal or project, in the new order
 
 export interface CreateRoutine {
   name: string; parent: ParentRef; description?: string; status?: RoutineStatus; pinned?: boolean;
