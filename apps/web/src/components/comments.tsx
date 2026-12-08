@@ -8,6 +8,7 @@ import {
   useUpdateComment,
 } from "@/lib/api"
 import { MarkdownEditor } from "./markdown"
+import { useMarkdownShortcuts } from "./markdown-shortcuts"
 
 function CommentRow({ comment }: { comment: Comment }) {
   const update = useUpdateComment(comment.id)
@@ -52,6 +53,7 @@ function CommentRow({ comment }: { comment: Comment }) {
 export function Comments({ kind, id }: { kind: CommentableKind; id: Id }) {
   const comments = useComments(kind, id)
   const create = useCreateComment(kind, id)
+  const shortcuts = useMarkdownShortcuts()
   const form = useForm({
     defaultValues: { body: "" },
     onSubmit: async ({ value, formApi }) => {
@@ -80,13 +82,16 @@ export function Comments({ kind, id }: { kind: CommentableKind; id: Id }) {
               <textarea
                 className="field-control"
                 aria-label="New comment"
+                title={shortcuts.title}
                 placeholder="Write a comment…"
                 rows={3}
                 value={field.state.value}
                 readOnly={create.isPending}
                 onChange={(event) => field.handleChange(event.target.value)}
                 onBlur={field.handleBlur}
+                onPaste={shortcuts.onPaste}
                 onKeyDown={(event) => {
+                  shortcuts.onKeyDown(event)
                   if (
                     event.key === "Enter" &&
                     (event.metaKey || event.ctrlKey) &&
@@ -97,6 +102,7 @@ export function Comments({ kind, id }: { kind: CommentableKind; id: Id }) {
                   }
                 }}
               />
+              {shortcuts.popover}
               <Button
                 type="submit"
                 size="sm"

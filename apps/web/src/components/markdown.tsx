@@ -2,6 +2,7 @@ import { useRef, useState, type ComponentPropsWithoutRef } from "react"
 import { Markdown as TanStackMarkdown } from "@tanstack/markdown/react"
 import { autolinksExtension } from "@tanstack/markdown/extensions/autolinks"
 import { cn } from "@workspace/ui/lib/utils"
+import { useMarkdownShortcuts } from "./markdown-shortcuts"
 
 const extensions = [autolinksExtension()]
 
@@ -59,6 +60,7 @@ export function MarkdownEditor({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
   const inFlight = useRef(false)
+  const shortcuts = useMarkdownShortcuts()
 
   async function save() {
     if (draft === null || inFlight.current) return
@@ -112,13 +114,18 @@ export function MarkdownEditor({
             className="field-control"
             autoFocus
             aria-label="Edit Markdown"
+            title={shortcuts.title}
             rows={Math.max(3, draft.split("\n").length)}
             value={draft}
             readOnly={saving}
             onChange={(event) => setDraft(event.target.value)}
-            onBlur={() => void save()}
+            onBlur={() => {
+              if (!shortcuts.linkOpen) void save()
+            }}
+            onPaste={shortcuts.onPaste}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return
+              shortcuts.onKeyDown(event)
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                 event.preventDefault()
                 void save()
@@ -130,6 +137,7 @@ export function MarkdownEditor({
               }
             }}
           />
+          {shortcuts.popover}
           {error && (
             <p className="field-error" role="alert">
               {error}
