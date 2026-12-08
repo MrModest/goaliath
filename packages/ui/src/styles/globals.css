@@ -59,7 +59,7 @@
     --card-foreground: oklch(0.145 0 0);
     --popover: oklch(1 0 0);
     --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.496 0.265 301.924);
+    --primary: oklch(0.54 0.12 295); /* soft lavender, light-theme counterpart; keeps ~4.8:1 with white text */
     --primary-foreground: oklch(0.977 0.014 308.299);
     --secondary: oklch(0.967 0.001 286.375);
     --secondary-foreground: oklch(0.21 0.006 285.885);
@@ -70,7 +70,7 @@
     --destructive: oklch(0.577 0.245 27.325);
     --border: oklch(0.922 0 0);
     --input: oklch(0.922 0 0);
-    --ring: oklch(0.52 0.22 302);
+    --ring: oklch(0.55 0.12 295);
     --chart-1: oklch(0.87 0 0);
     --chart-2: oklch(0.556 0 0);
     --chart-3: oklch(0.439 0 0);
@@ -79,13 +79,13 @@
     --radius: 0.45rem;
     --sidebar: oklch(0.985 0 0);
     --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.558 0.288 302.321);
+    --sidebar-primary: oklch(0.54 0.12 295);
     --sidebar-primary-foreground: oklch(0.977 0.014 308.299);
     --sidebar-accent: oklch(0.97 0 0);
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
-    --accent-line: oklch(0.52 0.22 302);
+    --accent-line: oklch(0.55 0.12 295);
     --control: oklch(0.985 0 0);
     --control-hover: oklch(0.955 0 0);
     --control-border: oklch(0.86 0 0);
