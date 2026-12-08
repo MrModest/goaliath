@@ -143,7 +143,7 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
             field("anchor_date", Date),
             nullable("time", Time),
         ],
-        Kind::Environment => vec![required("name", Text), required("emoji", Text)],
+        Kind::Environment => vec![required("name", Text)],
         Kind::BacklogList => {
             let mut fields = vec![required("name", Text)];
             if !creating {

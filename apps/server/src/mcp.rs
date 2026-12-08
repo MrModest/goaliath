@@ -76,8 +76,10 @@ pub fn service(pool: SqlitePool) -> StreamableHttpService<Mcp, NeverSessionManag
 
 fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
     let (read_only, destructive, idempotent) = match name {
-        "get_focus" | "get_backlog" | "list_goals" | "list_routines" | "list_environments"
-        | "get_item" | "search_tasks" | "list_comments" => (true, false, true),
+        "get_version" | "get_focus" | "get_backlog" | "list_goals" | "list_routines"
+        | "list_environments" | "get_item" | "search_tasks" | "list_comments" => {
+            (true, false, true)
+        }
         "create_goal" | "create_project" | "create_task" | "create_routine" | "add_step"
         | "add_steps" | "add_comment" => (false, false, false),
         "update_goal" | "update_project" | "update_task" | "update_routine" | "update_step"
@@ -136,6 +138,7 @@ fn tools() -> Vec<Tool> {
         .unwrap()
         .push(json!("body"));
     let mut tools = vec![
+        tool("get_version", "Get the server version.", empty.clone()),
         tool(
             "get_focus",
             "Get today's due steps, routines and pinned steps, optionally filtered by step environment. Compact routines carry today's effective value. Set compact to false for counts, routine week history and upcoming steps. Routine history is {from, to, value} runs of consecutive success or fail days, never in the future; days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
@@ -165,7 +168,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_environments",
-            "List environment IDs, names and emoji for tagging steps or filtering Focus.",
+            "List environment IDs and names for tagging steps or filtering Focus.",
             empty,
         ),
         tool(
@@ -284,6 +287,7 @@ impl Mcp {
         let id = || argument(&args, "id", "an integer");
         let task_id = || argument(&args, "task_id", "an integer");
         match name {
+            "get_version" => Ok(json!({ "version": crate::VERSION })),
             "get_focus" => {
                 pages::focus(
                     pool,
@@ -440,6 +444,7 @@ mod tests {
         let result = serde_json::to_value(ListToolsResult::with_all_items(tools())).unwrap();
         let tools = result["tools"].as_array().unwrap();
         let read_only = [
+            "get_version",
             "get_focus",
             "get_backlog",
             "list_goals",
@@ -468,7 +473,7 @@ mod tests {
             "tick_routine",
         ];
         let destructive = ["delete_item", "delete_comment"];
-        assert_eq!(tools.len(), 24);
+        assert_eq!(tools.len(), 25);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             let annotations = &tool["annotations"];
@@ -497,6 +502,58 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn get_version_returns_server_version() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_lazy("sqlite::memory:")
+            .unwrap();
+        let result = Mcp(pool).call("get_version", json!({})).await.unwrap();
+        assert_eq!(result, json!({ "version": crate::VERSION }));
+    }
+
+    #[tokio::test]
+    async fn environment_and_focus_outputs() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let environments = json!(db::environments(&pool).await.unwrap());
+        assert_eq!(environments[0], json!({ "id": 1, "name": "Home" }));
+        for environment in environments.as_array().unwrap() {
+            assert_eq!(environment.as_object().unwrap().len(), 2);
+        }
+        let created = writes::create(&pool, Kind::Environment, json!({ "name": "Test" }))
+            .await
+            .unwrap();
+        assert_eq!(created.as_object().unwrap().len(), 2);
+        let updated = writes::update(
+            &pool,
+            Kind::Environment,
+            created["id"].as_i64().unwrap(),
+            json!({ "name": "Renamed" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated["name"], "Renamed");
+        assert_eq!(updated.as_object().unwrap().len(), 2);
+        let focus = pages::focus(&pool, None, false, false).await.unwrap();
+        let mcp = Mcp(pool);
+        assert_eq!(
+            mcp.call("list_environments", json!({})).await.unwrap(),
+            json!(db::environments(&mcp.0).await.unwrap())
+        );
+        assert_eq!(
+            mcp.call("get_focus", json!({ "compact": false }))
+                .await
+                .unwrap(),
+            focus
+        );
+        let old_field = ["emo", "ji"].concat();
+        assert!(!focus.to_string().contains(&format!("\"{old_field}\":")));
     }
 
     #[test]

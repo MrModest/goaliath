@@ -154,7 +154,7 @@ function SidebarSections({
                 activeOptions={{ exact: true, includeSearch: true }}
                 activeProps={{ className: "active" }}
               >
-                <EnvironmentIcon emoji={environment.emoji} size={18} />
+                <EnvironmentIcon name={environment.name} size={18} />
                 <span className="sidebar-name">{environment.name}</span>
                 <span className="sidebar-count">{environment.count}</span>
               </Link>

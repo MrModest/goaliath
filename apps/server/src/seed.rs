@@ -187,12 +187,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     }
 
     let mut environments = Vec::new();
-    for (name, emoji) in [
-        ("Home", "🏠"),
-        ("Computer", "💻"),
-        ("Phone", "📞"),
-        ("Town", "🏙️"),
-    ] {
+    for name in ["Home", "Computer", "Phone", "Town"] {
         let existing: Option<i64> =
             sqlx::query_scalar("SELECT id FROM environments WHERE name = ? ORDER BY id LIMIT 1")
                 .bind(name)
@@ -200,15 +195,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
                 .await?;
         let id = match existing {
             Some(id) => id,
-            None => {
-                new_id(
-                    &mut tx,
-                    Kind::Environment,
-                    json!({ "name": name, "emoji": emoji }),
-                    None,
-                )
-                .await?
-            }
+            None => new_id(&mut tx, Kind::Environment, json!({ "name": name }), None).await?,
         };
         environments.push(id);
     }

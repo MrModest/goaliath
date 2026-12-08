@@ -32,7 +32,7 @@ Common fields: `name`, `description` (Markdown), `status`, `pinned` + `pinned_at
 - A Goal also has a `color`, picked from a small palette. Its color tints the goal's icon everywhere.
 - A Task also has an optional `deadline` (a date).
 - A Step has `text`, an optional `due` date, zero or more environments (`environment_ids`) and a `position` (manual order within its task).
-- A Task environment has a `name` and an `emoji` (Home 🏠, Computer 💻, Phone 📞, Town 🏙). It is a user-editable list, and **only steps carry them** (multi-choice). Tasks, projects and goals show no environments.
+- A Task environment has a `name` (such as Home, Computer, Phone or Town); the UI derives its icon from that name. It is a user-editable list, and **only steps carry them** (multi-choice). Tasks, projects and goals show no environments.
 - A Routine also has a schedule: `weekdays` (a set of Mon to Sun), `every_n_weeks` (default 1, an anchor date for "every other Sat") and an optional `time` (shown only). It also has ticks.
 - A Backlog list has a `name`, a `position`, and ordered items, each a project or a task. An item belongs to at most one list. An item in no list sits in the general Backlog, ordered by a `backlog_position`.
 
@@ -56,7 +56,7 @@ Cards, not tables. A header with the date and counts. Environment filter chips (
 - **Routines today**: routines with status `building`, `pinned`, and scheduled today, grouped under their parent goal or project. A check button marks the day done, with an "undo" link and the tick time. A "fail" button marks it failed. Each row shows the schedule text and the streak.
 - **Pinned**: open pinned steps not already in Due, grouped by task. Each shows its pin age ("3d"). A pin older than 10 days turns red.
 - Each task card shows the task's status, a breadcrumb (goal › project) and step progress (e.g. 1/3).
-- Each step row has a circle (click to cycle todo → wip → done; the menu also offers skip), its text, an environment emoji, a due chip, and pin/unpin on hover. The `P` shortcut pins the hovered step.
+- Each step row has a circle (click to cycle todo → wip → done; the menu also offers skip), its text, an environment icon, a due chip, and pin/unpin on hover. The `P` shortcut pins the hovered step.
 - The right rail (desktop, wide screens only): "Pinned routines this week" (a 7-day mini grid) and "Steps coming up" (steps due in the next 30 days).
 
 ### Board (`/board`)

@@ -143,7 +143,7 @@ function FocusPage() {
                 activeOptions={{ exact: true, includeSearch: true }}
               >
                 <span className="inline-flex items-center gap-1">
-                  <EnvironmentIcon emoji={environment.emoji} size={16} />
+                  <EnvironmentIcon name={environment.name} size={16} />
                   {environment.name}
                 </span>
               </Link>

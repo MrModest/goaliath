@@ -81,7 +81,7 @@ export interface Routine {
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Comment { id: Id; body: string; created_at: Timestamp; updated_at: Timestamp }
-export interface Environment { id: Id; name: string; emoji: string }
+export interface Environment { id: Id; name: string }
 export interface BacklogList { id: Id; name: string; position: number }
 
 /** A stored routine tick. Lists hold only these: a missing past date is skip, and today without one is pending when `scheduled_today`. */
@@ -119,7 +119,7 @@ export interface SetTick { value: TickValue }
 export interface CreateComment { body: string }
 export type UpdateComment = CreateComment;
 
-export interface CreateEnvironment { name: string; emoji: string }
+export interface CreateEnvironment { name: string }
 export type UpdateEnvironment = Partial<CreateEnvironment>;
 
 export interface CreateBacklogList { name: string }
@@ -434,11 +434,12 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 
 | Tool | Arguments | Returns |
 |---|---|---|
+| `get_version` | | `{version: string}` |
 | `get_focus` | `env_id?: Id, show_done?: boolean, compact?: boolean` | Compact Focus by default. Pass `compact: false` for full `Focus`. |
 | `get_backlog` | | `Backlog` |
 | `list_goals` | | `GoalsPage` |
 | `list_routines` | | `RoutinesPage` |
-| `list_environments` | | `Environment[]` |
+| `list_environments` | | `{id: Id, name: string}[]` |
 | `get_item` | `kind: ItemKind, id: Id` | The matching detail type |
 | `search_tasks` | `q: string` | Up to 20 open tasks, most recently updated first. An empty query matches all open tasks. |
 | `create_goal` | `CreateGoal` | `Goal` |
@@ -460,6 +461,8 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
 `ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them.
+
+The web UI derives environment icons from their names.
 
 Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups have `task: {id, name, status, deadline}` and `steps: [{id, text, status, due}]`. Routine groups have `parent: {kind, id, name, status, color?}` and `routines: [{id, name, status, today}]`, where `today` is an `EffectiveTick` value.
 

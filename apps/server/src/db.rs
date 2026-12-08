@@ -238,7 +238,6 @@ pub struct Routine {
 pub struct Environment {
     pub id: i64,
     name: String,
-    emoji: String,
 }
 
 #[derive(FromRow, Serialize)]

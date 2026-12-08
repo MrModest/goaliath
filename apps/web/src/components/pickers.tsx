@@ -273,8 +273,8 @@ export function EnvMultiSelect({
       >
         {chosen.length ? (
           <span className="flex items-center gap-1" aria-hidden="true">
-            {chosen.map(({ id, emoji }) => (
-              <EnvironmentIcon key={id} emoji={emoji} />
+            {chosen.map(({ id, name }) => (
+              <EnvironmentIcon key={id} name={name} />
             ))}
             {variant === "field" && chosen.length === 1 && (
               <span>{chosen[0].name}</span>
@@ -289,9 +289,9 @@ export function EnvMultiSelect({
       <SelectContent>
         <SelectGroup>
           <SelectLabel>Environments</SelectLabel>
-          {environments.map(({ id, emoji, name }) => (
+          {environments.map(({ id, name }) => (
             <SelectItem key={id} value={id} indicator="checkbox">
-              <EnvironmentIcon emoji={emoji} size={16} />
+              <EnvironmentIcon name={name} size={16} />
               {name}
             </SelectItem>
           ))}

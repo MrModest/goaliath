@@ -1,4 +1,4 @@
-import { useState, type Ref } from "react"
+import { type Ref } from "react"
 import { Button } from "@workspace/ui/components/button"
 import {
   useCreateEnvironment,
@@ -6,7 +6,6 @@ import {
   useUpdateEnvironment,
 } from "@/lib/api"
 import type { Environment } from "@/lib/api-types"
-import { EnvironmentIconField } from "./environment-icon"
 
 export function EnvironmentEditor({
   dialog,
@@ -36,7 +35,6 @@ export function EnvironmentEditor({
             key={JSON.stringify([
               environment.id,
               environment.name,
-              environment.emoji,
             ])}
             environment={environment}
           />
@@ -99,36 +97,27 @@ function EnvironmentForm({
   removing?: boolean
   children?: React.ReactNode
 }) {
-  const [selectedEmoji, setSelectedEmoji] = useState<string>()
   const busy = mutation.isPending || removing
   return (
     <form
-      className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)_auto_auto] items-center gap-2"
+      className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2"
       aria-label={environment ? `Edit ${environment.name}` : "Add environment"}
       onSubmit={async (event) => {
         event.preventDefault()
         const form = event.currentTarget
         const fields = new FormData(form)
-        const emoji = String(fields.get("emoji")).trim()
         const name = String(fields.get("name")).trim()
-        if (busy || !emoji || !name) return
+        if (busy || !name) return
         try {
-          await mutation.mutateAsync({ name, emoji })
+          await mutation.mutateAsync({ name })
           if (!environment) {
             form.reset()
-            setSelectedEmoji(undefined)
           }
         } catch {
           // The mutation error is shown below the inputs.
         }
       }}
     >
-      <EnvironmentIconField
-        savedEmoji={environment?.emoji}
-        selectedEmoji={selectedEmoji}
-        onChange={setSelectedEmoji}
-        disabled={!!busy}
-      />
       <input
         name="name"
         aria-label="Name"
