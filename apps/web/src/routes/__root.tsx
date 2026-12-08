@@ -167,17 +167,22 @@ function SidebarSections({
   )
 }
 
+declare const __APP_VERSION__: string
+
 function ThemeToggle() {
   const { theme, setTheme } = useTheme()
   return (
-    <button
-      className="theme-toggle"
-      type="button"
-      onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-    >
-      {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}{" "}
-      {theme === "dark" ? "Light theme" : "Dark theme"}
-    </button>
+    <div className="theme-toggle">
+      <button
+        className="flex items-center gap-2"
+        type="button"
+        onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+      >
+        {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}{" "}
+        {theme === "dark" ? "Light theme" : "Dark theme"}
+      </button>
+      <span className="ml-auto text-[11px] opacity-70">v{__APP_VERSION__}</span>
+    </div>
   )
 }
 

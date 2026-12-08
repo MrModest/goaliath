@@ -1,0 +1,59 @@
+name: Build release
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  cli:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      REF: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Tag must match version.txt
+        run: test "$REF" = "v$(tr -d '[:space:]' < version.txt)"
+      - name: Install musl compiler
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build CLI
+        shell: bash
+        working-directory: apps/cli
+        run: |
+          rustup target add "$TARGET"
+          if [[ "$TARGET" == *-musl ]]; then
+            export "CC_${TARGET//-/_}=musl-gcc"
+          fi
+          cargo build --release --locked --target "$TARGET"
+          cp "target/$TARGET/release/goaliath-cli" "goaliath-cli-${REF#v}-$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goaliath-cli-${{ matrix.target }}
+          path: apps/cli/goaliath-cli-*-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 3 # releases keep their own copy
+  docker:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      ref: ${{ inputs.ref }}

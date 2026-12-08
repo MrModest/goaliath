@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const NAME: &str = env!("CARGO_PKG_NAME");
+const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
 const PROTOCOL: &str = "2026-07-28";
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -18,7 +19,7 @@ fn rpc(agent: &ureq::Agent, endpoint: &str, method: &str, mut params: Value) -> 
     params["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion": PROTOCOL,
         "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": { "name": NAME, "version": env!("CARGO_PKG_VERSION") }
+        "io.modelcontextprotocol/clientInfo": { "name": NAME, "version": VERSION }
     });
     let mut request = agent
         .post(endpoint)
@@ -167,6 +168,7 @@ fn bootstrap(argv: &[OsString]) -> (Vec<OsString>, bool) {
     // Read the global URL before fetching the tool schemas for the full parser.
     let mut url_args = vec![argv[0].clone()];
     let mut subcommand = None;
+    let mut version = false;
     let mut args = argv[1..].iter().peekable();
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -182,17 +184,21 @@ fn bootstrap(argv: &[OsString]) -> (Vec<OsString>, bool) {
             }
         } else if arg.to_string_lossy().starts_with("--url=") {
             url_args.push(arg.clone());
+        } else if subcommand.is_none() && (arg == "--version" || arg == "-V") {
+            version = true;
         } else if subcommand.is_none() && !arg.to_string_lossy().starts_with('-') {
             subcommand = Some(arg);
         }
     }
-    (url_args, subcommand.is_some_and(|name| name == "config"))
+    // config and --version run without fetching tools from the server.
+    (url_args, subcommand.map_or(version, |name| name == "config"))
 }
 
 fn run() -> Result<ExitCode> {
     let argv: Vec<_> = std::env::args_os().collect();
     let (url_args, local_config) = bootstrap(&argv);
     let mut command = Command::new(NAME)
+        .version(VERSION)
         .about("Run Goaliath MCP tools")
         .subcommand_required(true)
         .arg_required_else_help(true)

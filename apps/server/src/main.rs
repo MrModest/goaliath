@@ -38,6 +38,8 @@ use tower_http::{
 
 use db::{Error, Kind, Result};
 
+pub const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
+
 type Body = std::result::Result<Json<Value>, JsonRejection>;
 type RoutePath<T> = std::result::Result<Path<T>, PathRejection>;
 type Params = std::result::Result<Query<HashMap<String, String>>, QueryRejection>;
@@ -117,6 +119,10 @@ async fn missing() -> Error {
 
 fn api() -> Router<SqlitePool> {
     let mut router = Router::new()
+        .route(
+            "/version",
+            get(async || Json(serde_json::json!({ "version": VERSION }))),
+        )
         .route(
             "/sidebar",
             get(async |State(pool): State<SqlitePool>| pages::sidebar(&pool).await.map(Json)),
@@ -330,6 +336,10 @@ fn api() -> Router<SqlitePool> {
 
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    if env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
+        println!("goaliath {VERSION}");
+        return Ok(());
+    }
     let addr = env::var("GOALIATH_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let filename = env::var_os("GOALIATH_DB").unwrap_or_else(|| "./goaliath.db".into());
     let pool = SqlitePoolOptions::new()

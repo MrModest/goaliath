@@ -1,7 +1,7 @@
 FROM node:24-slim AS web
 WORKDIR /app
 RUN corepack enable
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc tsconfig.json version.txt ./
 COPY packages/ui ./packages/ui
 COPY apps/web ./apps/web
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
@@ -10,6 +10,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 
 FROM rust:1-bookworm AS server
 WORKDIR /app/apps/server
+COPY version.txt /app/
 COPY apps/server ./
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/apps/server/target \

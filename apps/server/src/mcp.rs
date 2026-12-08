@@ -396,7 +396,7 @@ impl ServerHandler for Mcp {
 
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("goaliath", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("goaliath", crate::VERSION))
             .with_instructions(INSTRUCTIONS)
     }
 

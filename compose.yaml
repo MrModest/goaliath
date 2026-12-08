@@ -1,6 +1,6 @@
 services:
   goaliath:
-    image: ghcr.io/mrmodest/goaliath:edge
+    image: ghcr.io/mrmodest/goaliath:latest # or a pinned version, or :edge for main
     build: .
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true

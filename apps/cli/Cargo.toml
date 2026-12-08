@@ -1,6 +1,6 @@
 [package]
 name = "goaliath-cli"
-version = "0.1.0"
+version = "0.1.0" # Not the release version; the binary reads /version.txt
 edition = "2024"
 license = "AGPL-3.0-only"
 
