@@ -6,11 +6,14 @@ import { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar,
 import { OptionSelect } from "@/components/pickers"
 import { useCreateProject, useCreateRoutine, useCreateTask, useUpdateProject, useUpdateRoutine, useUpdateTask } from "@/lib/api"
 import type { Breadcrumb as Crumbs, GoalColor, ParentRef, TreeNode } from "@/lib/api-types"
+import { PanelEdge } from "@/components/panel-edge"
+import { usePersistedFlag } from "@/lib/persisted-flag"
 import { DeleteMenu, type DetailDeletion } from "./delete-menu"
 
 export function DetailLayout({ breadcrumb, header, description, properties, children, comments, mobilePropertiesLast = false, deletion }: { breadcrumb: ReactNode; header: ReactNode; description: ReactNode; properties?: ReactNode; children: ReactNode; comments: ReactNode; mobilePropertiesLast?: boolean; deletion?: DetailDeletion }) {
-  const columns = mobilePropertiesLast ? "lg:grid-cols-[minmax(0,1fr)_300px]" : "md:grid-cols-[minmax(0,1fr)_300px]"
-  return <div className={`mx-auto grid max-w-7xl gap-8 md:p-8 ${columns}`}>
+  const [collapsed, setCollapsed] = usePersistedFlag("goaliath.detail-panel-collapsed")
+  const columns = mobilePropertiesLast ? "lg:grid-cols-[minmax(0,1fr)_var(--side-w)]" : "md:grid-cols-[minmax(0,1fr)_var(--side-w)]"
+  return <div data-bp={mobilePropertiesLast ? "lg" : "md"} data-collapsed={collapsed} className={`side-layout mx-auto grid max-w-7xl gap-8 md:p-8 ${columns}`}>
     <div className="min-w-0">
       {breadcrumb}
       <div className="mt-3 mb-5 flex items-start gap-2">
@@ -22,7 +25,10 @@ export function DetailLayout({ breadcrumb, header, description, properties, chil
       {children}
       <div className="mt-8">{comments}</div>
     </div>
-    <aside className="space-y-6"><div className={mobilePropertiesLast ? undefined : "hidden md:block"}>{properties}</div></aside>
+    <aside className="side-panel relative">
+      {properties && <PanelEdge collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} />}
+      <div className="side-panel-clip"><div className={`side-panel-body space-y-6 ${mobilePropertiesLast ? "" : "max-md:hidden"}`}>{properties}</div></div>
+    </aside>
   </div>
 }
 
@@ -73,10 +79,10 @@ function Node({ node, depth = 0, folded }: { node: TreeNode; depth?: number; fol
           ? <button type="button" className="tree-toggle" aria-label={open ? "Collapse project" : "Expand project"} onClick={() => setOpen(!open)}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
           : <span className="w-5 shrink-0" />}
         <KindIcon kind={node.kind} />
-        <span className={`min-w-0 truncate ${done ? "text-muted-foreground line-through" : ""}`}>
+        <span className={`min-w-[8ch] truncate ${done ? "text-muted-foreground line-through" : ""}`}>
           {node.kind === "project" ? <Link className="tree-link" to="/projects/$projectId" params={{ projectId: String(node.id) }}>{node.name}</Link> : node.kind === "task" ? <Link className="tree-link" to="/tasks/$taskId" params={{ taskId: String(node.id) }}>{node.name}</Link> : <Link className="tree-link" to="/routines/$routineId" params={{ routineId: String(node.id) }}>{node.name}</Link>}
         </span>
-        {node.kind === "routine" && <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">{node.schedule_text}</span>}
+        {node.kind === "routine" && <span className="hidden min-w-0 shrink-[8] truncate text-xs text-muted-foreground sm:inline">{node.schedule_text}</span>}
       </div>
       <div>{node.kind === "project" ? <StatusSelect kind="project" status={node.status} onChange={status => project.mutate({ status })} /> : node.kind === "task" ? <StatusSelect kind="task" status={node.status} onChange={status => task.mutate({ status })} /> : <StatusSelect kind="routine" status={node.status} onChange={status => routine.mutate({ status })} />}</div>
       <div className="max-md:hidden">{node.kind === "routine" ? <span className="text-xs text-muted-foreground">{node.streak} in a row</span> : <ProgressBar progress={node.progress} />}</div>

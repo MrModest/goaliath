@@ -299,11 +299,22 @@
 }
 
 .focus-rail {
+  --edge-idle: var(--border);
   display: none;
+  position: relative;
+}
+
+.focus-rail-clip {
+  height: 100%;
+  overflow: hidden;
+}
+
+.focus-rail-body {
+  display: grid;
   align-content: start;
   gap: 24px;
+  min-width: 240px;
   padding-left: 18px;
-  border-left: 1px solid var(--border);
 }
 
 .focus-rail h2 {
@@ -392,12 +403,31 @@
   padding-block: 6px;
 }
 
+@property --rail-w {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 @media (min-width: 1280px) {
   .focus-page {
-    grid-template-columns: minmax(0, 1fr) minmax(240px, 26%);
+    --rail-w: max(240px, 26%);
+    grid-template-columns: minmax(0, 1fr) var(--rail-w);
+    transition: --rail-w 0.2s ease-out, column-gap 0.2s ease-out;
+  }
+  .focus-page:has(> .focus-rail[data-collapsed="true"]) {
+    --rail-w: 0px;
+    column-gap: 24px;
   }
   .focus-rail {
-    display: grid;
+    display: block;
+  }
+  .focus-rail[data-collapsed="true"] {
+    --edge-idle: transparent;
+  }
+  .focus-rail[data-collapsed="true"] .focus-rail-clip {
+    visibility: hidden;
+    transition: visibility 0s 0.2s;
   }
 }
 

@@ -4,6 +4,7 @@ import {
   Columns3,
   List,
   Moon,
+  PanelLeft,
   Pin,
   Plus,
   RefreshCw,
@@ -18,6 +19,7 @@ import { useTheme } from "@/components/theme-provider"
 import { KindIcon } from "@/components/kind-icon"
 import { NewStepDialog } from "@/components/new-step-dialog"
 import { useSidebar } from "@/lib/api"
+import { usePersistedFlag } from "@/lib/persisted-flag"
 import type { Sidebar as SidebarData } from "@/lib/api-types"
 
 const nav = [
@@ -169,6 +171,9 @@ function SidebarSections({
 
 declare const __APP_VERSION__: string
 
+const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+const toggleKey = mac ? "⌘[" : "Ctrl+["
+
 function ThemeToggle() {
   const { theme, setTheme } = useTheme()
   return (
@@ -198,6 +203,41 @@ function Shell() {
     select: (match) => Number(match.params.taskId),
   })
   const editEnvironments = () => environmentEditor.current?.showModal()
+  const [collapsed, setCollapsed] = usePersistedFlag("goaliath.sidebar-collapsed")
+  const [peek, setPeek] = useState(false)
+  const peekTimer = useRef<number>(undefined)
+  const openPeek = () => {
+    window.clearTimeout(peekTimer.current)
+    setPeek(true)
+  }
+  const closePeek = () => {
+    window.clearTimeout(peekTimer.current)
+    peekTimer.current = window.setTimeout(() => setPeek(false), 250)
+  }
+  const toggleSidebar = () => {
+    window.clearTimeout(peekTimer.current)
+    setPeek(false)
+    setCollapsed(!collapsed)
+  }
+  const toggleRef = useRef(toggleSidebar)
+  toggleRef.current = toggleSidebar
+  const toggleLabel = `${collapsed ? "Expand" : "Collapse"} sidebar (${toggleKey})`
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "[" || !(mac ? event.metaKey : event.ctrlKey) || event.altKey || event.repeat) return
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || target.closest("input, textarea, select"))
+      )
+        return
+      event.preventDefault()
+      toggleRef.current()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [])
 
   useEffect(() => {
     function quickAdd(event: KeyboardEvent) {
@@ -233,10 +273,24 @@ function Shell() {
   }, [newStepOpen])
 
   return (
-    <div className="shell">
-      <aside className="sidebar">
+    <div className="shell" data-collapsed={collapsed} data-peek={peek}>
+      {collapsed && (
+        <>
+          <div className="sidebar-hot" onPointerEnter={openPeek} onPointerLeave={closePeek} />
+          <div className="sidebar-corner" onPointerEnter={openPeek} onPointerLeave={closePeek}>
+            <button type="button" className="sidebar-toggle" aria-label="Expand sidebar" aria-keyshortcuts={mac ? "Meta+[" : "Control+["} title={toggleLabel} onClick={toggleSidebar}>
+              <PanelLeft size={18} />
+            </button>
+            <span className="brand-mark">G</span>
+          </div>
+        </>
+      )}
+      <aside className="sidebar" onPointerEnter={openPeek} onPointerLeave={closePeek}>
         <div className="brand">
           <span className="brand-mark">G</span> Goaliath
+          <button type="button" className="sidebar-toggle" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-keyshortcuts={mac ? "Meta+[" : "Control+["} title={toggleLabel} onClick={toggleSidebar}>
+            <PanelLeft size={18} />
+          </button>
         </div>
         <Button
           className="new-step"

@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router"
 import { Check, X } from "lucide-react"
 import { DueChip } from "@/components"
+import { PanelEdge } from "@/components/panel-edge"
+import { usePersistedFlag } from "@/lib/persisted-flag"
 import type { FocusView } from "@/lib/api"
 import type { DateStr, EffectiveTick } from "@/lib/api-types"
 
@@ -28,8 +30,11 @@ export function FocusRail({
   rail: FocusView["rail"]
   today: DateStr
 }) {
+  const [collapsed, setCollapsed] = usePersistedFlag("goaliath.focus-rail-collapsed")
   return (
-    <aside className="focus-rail" aria-label="Focus outlook">
+    <aside className="focus-rail" data-collapsed={collapsed} aria-label="Focus outlook">
+      <PanelEdge collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} />
+      <div className="focus-rail-clip"><div className="focus-rail-body">
       <section aria-labelledby="focus-week">
         <h2 id="focus-week">Pinned routines this week</h2>
         {rail.routines.length ? (
@@ -103,6 +108,7 @@ export function FocusRail({
           <p className="focus-empty">No steps due in the next 30 days.</p>
         )}
       </section>
+      </div></div>
     </aside>
   )
 }
