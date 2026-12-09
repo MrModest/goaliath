@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
 import { ChevronDown, ChevronRight, GripVertical, Plus } from "lucide-react"
-import { closestCenter, type CollisionDetection, DndContext, DragOverlay, type DragMoveEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core"
+import { closestCenter, type CollisionDetection, DndContext, DragOverlay, type DragMoveEvent, type KeyboardCoordinateGetter, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core"
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Button } from "@workspace/ui/components/button"
 import { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect } from "@/components"
 import { OptionSelect } from "@/components/pickers"
 import { useCreateProject, useCreateRoutine, useCreateTask, useReorderChildren, useUpdateProject, useUpdateRoutine, useUpdateTask } from "@/lib/api"
-import { DropLine, edgeOf, finalIndex, type Edge } from "@/components/drag"
+import { DropLine, finalIndex, sortableEdge, type Edge } from "@/components/drag"
 import type { Breadcrumb as Crumbs, GoalColor, ParentRef, TreeNode } from "@/lib/api-types"
 import { PanelEdge } from "@/components/panel-edge"
 import { usePersistedFlag } from "@/lib/persisted-flag"
@@ -74,11 +74,20 @@ const siblingsOnly: CollisionDetection = (args) =>
     ),
   })
 
+const siblingKeyboardCoordinates: KeyboardCoordinateGetter = (event, args) => {
+  const { active, droppableContainers, droppableRects } = args.context
+  const parent = active?.data.current?.parent
+  const siblingRects = new Map(
+    [...droppableRects].filter(([id]) => droppableContainers.get(id)?.data.current?.parent === parent)
+  )
+  return sortableKeyboardCoordinates(event, { ...args, context: { ...args.context, droppableRects: siblingRects } })
+}
+
 export function Contents({ parent, nodes, folded = false }: { parent: ParentRef; nodes: TreeNode[]; folded?: boolean }) {
   const reorder = useReorderChildren()
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    useSensor(KeyboardSensor, { coordinateGetter: siblingKeyboardCoordinates })
   )
   const [dragging, setDragging] = useState<TreeNode | null>(null)
   const [drop, setDrop] = useState<{ id: string; edge: Edge } | null>(null)
@@ -89,28 +98,31 @@ export function Contents({ parent, nodes, folded = false }: { parent: ParentRef;
   }
   index(parent, nodes)
 
-  function resolveDrop({ active, over }: DragMoveEvent) {
+  function resolveDrop({ active, over, activatorEvent }: DragMoveEvent) {
     const level = levels.get(String(active.data.current?.parent))
     if (!over || !level) return null
     const ids = level.nodes.map(nodeKey)
     const from = ids.indexOf(String(active.id))
-    const edge = edgeOf(active, over)
-    const to = finalIndex(from, ids.indexOf(String(over.id)) + Number(edge === "bottom"))
+    const target = ids.indexOf(String(over.id))
+    const edge = sortableEdge(active, over, activatorEvent, from, target)
+    const to = finalIndex(from, target + Number(edge === "bottom"))
     return from < 0 || to === from ? null : { id: String(over.id), edge, from, to, level }
   }
 
+  function updateDrop(event: DragMoveEvent) {
+    setDrop((current) => {
+      const next = resolveDrop(event)
+      return current?.id === next?.id && current?.edge === next?.edge ? current : next && { id: next.id, edge: next.edge }
+    })
+  }
+
   return <div className="tree">
-    <div className="tree-head"><span>Name</span><span>Status</span><span>Progress</span><span className="text-center">Pin</span></div>
     <DndContext
       sensors={sensors}
       collisionDetection={siblingsOnly}
       onDragStart={({ active }) => setDragging(active.data.current?.node ?? null)}
-      onDragMove={(event) =>
-        setDrop((current) => {
-          const next = resolveDrop(event)
-          return current?.id === next?.id && current?.edge === next?.edge ? current : next && { id: next.id, edge: next.edge }
-        })
-      }
+      onDragMove={updateDrop}
+      onDragOver={updateDrop}
       onDragCancel={() => { setDragging(null); setDrop(null) }}
       onDragEnd={(event) => {
         setDragging(null)
@@ -123,7 +135,12 @@ export function Contents({ parent, nodes, folded = false }: { parent: ParentRef;
           })
       }}
     >
-      <Level parent={parent} nodes={nodes} depth={0} folded={folded} drop={drop} busy={reorder.isPending} />
+      <div className="tree-scroll detail-table-scroll overflow-x-auto overscroll-x-contain" role="region" aria-label="Contents" tabIndex={0}>
+        <div className="tree-table">
+          <div className="tree-head"><span>Name</span><span>Status</span><span>Progress</span><span className="text-center">Pin</span></div>
+          <Level parent={parent} nodes={nodes} depth={0} folded={folded} drop={drop} busy={reorder.isPending} />
+        </div>
+      </div>
       <DragOverlay dropAnimation={null}>
         {dragging && <div className="drag-preview"><KindIcon kind={dragging.kind} size={14} /><span>{dragging.name}</span></div>}
       </DragOverlay>
@@ -149,15 +166,15 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
   const done = node.status === "done" || node.status === "cancelled" || node.status === "accomplished"
   return <div ref={sortable.setNodeRef} className={`relative ${sortable.isDragging ? "drag-source" : ""}`}>
     <DropLine edge={drop?.id === nodeKey(node) && drop.edge} />
-    <div className="tree-row group" style={{ paddingLeft: depth * 22 }}>
-      <div className="flex min-w-0 items-center gap-1.5">
+    <div className="tree-row group">
+      <div className="flex min-w-0 items-center gap-1.5" style={{ paddingInlineStart: `min(${depth * 22}px, 30%)` }}>
         <button
           type="button"
           ref={sortable.setActivatorNodeRef}
           {...sortable.attributes}
           {...sortable.listeners}
           aria-label={`Reorder ${node.name}`}
-          className="cursor-grab touch-none rounded px-0.5 text-muted-foreground group-focus-within:opacity-100 group-hover:opacity-100 active:cursor-grabbing [@media(hover:hover)]:opacity-0"
+          className="shrink-0 cursor-grab touch-none rounded px-0.5 text-muted-foreground group-focus-within:opacity-100 group-hover:opacity-100 active:cursor-grabbing [@media(hover:hover)]:opacity-0"
         >
           <GripVertical size={15} aria-hidden="true" />
         </button>
@@ -165,10 +182,12 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
           ? <button type="button" className="tree-toggle" aria-label={open ? "Collapse project" : "Expand project"} onClick={() => setOpen(!open)}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
           : <span className="w-5 shrink-0" />}
         <KindIcon kind={node.kind} />
-        <span className={`min-w-[8ch] truncate ${done ? "text-muted-foreground line-through" : ""}`}>
-          {node.kind === "project" ? <Link className="tree-link" to="/projects/$projectId" params={{ projectId: String(node.id) }}>{node.name}</Link> : node.kind === "task" ? <Link className="tree-link" to="/tasks/$taskId" params={{ taskId: String(node.id) }}>{node.name}</Link> : <Link className="tree-link" to="/routines/$routineId" params={{ routineId: String(node.id) }}>{node.name}</Link>}
+        <span className="tree-name line-clamp-2 min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+          <span className={done ? "text-muted-foreground line-through" : undefined}>
+            {node.kind === "project" ? <Link className="tree-link" to="/projects/$projectId" params={{ projectId: String(node.id) }}>{node.name}</Link> : node.kind === "task" ? <Link className="tree-link" to="/tasks/$taskId" params={{ taskId: String(node.id) }}>{node.name}</Link> : <Link className="tree-link" to="/routines/$routineId" params={{ routineId: String(node.id) }}>{node.name}</Link>}
+          </span>
+          {node.kind === "routine" && node.schedule_text && <span className="text-xs text-muted-foreground"> · {node.schedule_text}</span>}
         </span>
-        {node.kind === "routine" && <span className="hidden min-w-0 shrink-[8] truncate text-xs text-muted-foreground sm:inline">{node.schedule_text}</span>}
       </div>
       <div>{node.kind === "project" ? <StatusSelect kind="project" status={node.status} onChange={status => project.mutate({ status })} /> : node.kind === "task" ? <StatusSelect kind="task" status={node.status} onChange={status => task.mutate({ status })} /> : <StatusSelect kind="routine" status={node.status} onChange={status => routine.mutate({ status })} />}</div>
       <div className="max-md:hidden">{node.kind === "routine" ? <span className="text-xs text-muted-foreground">{node.streak} in a row</span> : <ProgressBar progress={node.progress} />}</div>

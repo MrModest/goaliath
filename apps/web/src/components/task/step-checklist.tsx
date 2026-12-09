@@ -20,7 +20,7 @@ import {
 import { GripVertical, Plus, Trash2 } from "lucide-react"
 import { DatePicker, EnvMultiSelect, PinButton, StepCircle } from "@/components"
 import { StepPreview } from "@/components/chips"
-import { DropLine, edgeOf, finalIndex, type Edge } from "@/components/drag"
+import { DropLine, finalIndex, sortableEdge, type Edge } from "@/components/drag"
 import {
   useCreateStep,
   useDeleteStep,
@@ -55,12 +55,22 @@ export function StepChecklist({
   const [drop, setDrop] = useState<{ id: number; edge: Edge } | null>(null)
   const [list] = useListMotion()
 
-  function resolveDrop({ active, over }: DragMoveEvent) {
+  function resolveDrop({ active, over, activatorEvent }: DragMoveEvent) {
     if (!over) return null
     const from = ids.indexOf(Number(active.id))
-    const edge = edgeOf(active, over)
-    const to = finalIndex(from, ids.indexOf(Number(over.id)) + Number(edge === "bottom"))
+    const target = ids.indexOf(Number(over.id))
+    const edge = sortableEdge(active, over, activatorEvent, from, target)
+    const to = finalIndex(from, target + Number(edge === "bottom"))
     return from < 0 || to === from ? null : { id: Number(over.id), edge, from, to }
+  }
+
+  function updateDrop(event: DragMoveEvent) {
+    setDrop((current) => {
+      const next = resolveDrop(event)
+      return current?.id === next?.id && current?.edge === next?.edge
+        ? current
+        : next && { id: next.id, edge: next.edge }
+    })
   }
 
   return (
@@ -81,14 +91,8 @@ export function StepChecklist({
         onDragStart={({ active }) =>
           setDragging(task.steps.find(({ id }) => id === active.id) ?? null)
         }
-        onDragMove={(event) =>
-          setDrop((current) => {
-            const next = resolveDrop(event)
-            return current?.id === next?.id && current?.edge === next?.edge
-              ? current
-              : next && { id: next.id, edge: next.edge }
-          })
-        }
+        onDragMove={updateDrop}
+        onDragOver={updateDrop}
         onDragCancel={() => {
           setDragging(null)
           setDrop(null)
@@ -102,18 +106,20 @@ export function StepChecklist({
         }}
       >
         <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-          <ul ref={list} className="divide-y divide-border border-y border-border">
-            {task.steps.map((step) => (
-              <StepRow
-                key={step.id}
-                step={step}
-                environments={environments}
-                today={today}
-                structureBusy={structureBusy}
-                dropEdge={drop?.id === step.id && drop.edge}
-              />
-            ))}
-          </ul>
+          <div className="step-checklist-scroll detail-table-scroll md:overflow-x-auto md:overscroll-x-contain">
+            <ul ref={list} className="step-checklist-table divide-y divide-border border-y border-border md:w-[max(100%,560px)] md:min-w-min">
+              {task.steps.map((step) => (
+                <StepRow
+                  key={step.id}
+                  step={step}
+                  environments={environments}
+                  today={today}
+                  structureBusy={structureBusy}
+                  dropEdge={drop?.id === step.id && drop.edge}
+                />
+              ))}
+            </ul>
+          </div>
         </SortableContext>
         <DragOverlay dropAnimation={null}>
           {dragging && (
@@ -210,7 +216,7 @@ function StepRow({
     <li
       id={`step-${step.id}`}
       ref={(element) => { row.current = element; sortable.setNodeRef(element) }}
-      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 py-1.5 transition-colors duration-100 hover:bg-muted/30 ${sortable.isDragging ? "drag-source" : ""} ${hash === `step-${step.id}` ? "step-highlight" : ""}`}
+      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 px-1 py-1.5 transition-colors duration-100 hover:bg-muted/30 md:grid-cols-[auto_auto_minmax(288px,1fr)_max-content] ${sortable.isDragging ? "drag-source" : ""} ${hash === `step-${step.id}` ? "step-highlight" : ""}`}
     >
       <DropLine edge={dropEdge} />
       <button
@@ -231,19 +237,19 @@ function StepRow({
       {draft === null ? (
         <button
           type="button"
-          className={`min-w-0 cursor-text py-1 text-left text-sm [overflow-wrap:anywhere] line-through transition-[color,text-decoration-color] duration-150 ease-out max-lg:col-span-2 ${complete ? "text-muted-foreground" : "decoration-transparent"}`}
+          className={`min-w-0 cursor-text py-1 text-left text-sm line-through transition-[color,text-decoration-color] duration-150 ease-out max-md:col-span-2 ${complete ? "text-muted-foreground" : "decoration-transparent"}`}
           onClick={() => {
             update.reset()
             setDraft(step.text)
           }}
           disabled={busy}
         >
-          {step.text}
+          <span className="step-text line-clamp-2 [overflow-wrap:anywhere]">{step.text}</span>
         </button>
       ) : (
         <input
           aria-label="Step text"
-          className="field-control max-lg:col-span-2"
+          className="field-control max-md:col-span-2"
           autoFocus
           value={draft}
           onChange={(event) => setDraft(event.currentTarget.value)}
@@ -261,7 +267,7 @@ function StepRow({
           }}
         />
       )}
-      <div className="col-span-2 col-start-3 flex items-center gap-1 lg:col-span-1 lg:col-start-4">
+      <div className="col-span-2 col-start-3 flex min-w-0 items-center gap-1 whitespace-nowrap max-md:flex-wrap max-md:[&>.picker-chip]:max-w-full max-md:[&>.picker-chip]:overflow-hidden md:col-span-1 md:col-start-4">
         <EnvMultiSelect
           variant="chip"
           value={step.environment_ids}
@@ -300,7 +306,7 @@ function StepRow({
         </button>
       </div>
       {(update.error || remove.error) && (
-        <p className="field-error col-span-2 col-start-3" role="alert">
+        <p className="field-error col-span-2 col-start-3 [overflow-wrap:anywhere]" role="alert">
           {(update.error ?? remove.error)?.message}
         </p>
       )}

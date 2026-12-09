@@ -10,6 +10,12 @@ export function edgeOf(active: Active, over: Over): Edge {
     : "top"
 }
 
+// Keyboard moves target a row, so the insertion edge follows the move's direction.
+export function sortableEdge(active: Active, over: Over, activatorEvent: Event, from: number, target: number): Edge {
+  if (activatorEvent instanceof KeyboardEvent) return from < target ? "bottom" : "top"
+  return edgeOf(active, over)
+}
+
 /** Final index after removing the item at `from` and inserting it at gap `slot` of the original list. */
 export const finalIndex = (from: number, slot: number) =>
   slot - Number(from >= 0 && from < slot)
