@@ -12,6 +12,7 @@ const ComboboxInputGroup = ComboboxPrimitive.InputGroup
 const ComboboxChips = ComboboxPrimitive.Chips
 const ComboboxChip = ComboboxPrimitive.Chip
 const ComboboxChipRemove = ComboboxPrimitive.ChipRemove
+const ComboboxClear = ComboboxPrimitive.Clear
 const ComboboxInput = ComboboxPrimitive.Input
 
 /** A select-like button that opens the popup; the search input lives inside the popup. */
@@ -178,6 +179,7 @@ export {
   ComboboxChip,
   ComboboxChipRemove,
   ComboboxChips,
+  ComboboxClear,
   ComboboxCollection,
   ComboboxInput,
   ComboboxInputGroup,

@@ -77,7 +77,7 @@ function GoalPage() {
           <PropRow label="Status">{status}</PropRow>
           <PropRow label="Sidebar pin">{pin}</PropRow>
           <PropRow label="Labels">
-            <LabelPicker value={goal.labels} onChange={(labels) => update.mutate({ labels })} />
+            <LabelPicker inlineEdit value={goal.labels} onChange={(labels) => update.mutate({ labels })} />
           </PropRow>
           <PropRow label="Created">
             {new Date(goal.created_at).toLocaleDateString()}

@@ -119,7 +119,7 @@ function TaskPage() {
             )}
           </PropRow>
           <PropRow label="Labels">
-            <LabelPicker value={task.labels} onChange={(labels) => update.mutate({ labels })} />
+            <LabelPicker inlineEdit value={task.labels} onChange={(labels) => update.mutate({ labels })} />
           </PropRow>
           <PropRow label="Created">
             {new Date(task.created_at).toLocaleDateString()}
