@@ -572,6 +572,17 @@ dialog {
     display: grid;
   }
 }
+/* Desktop: the drag handle hangs in the page margin, so rows start flush (Notion/Jira style). */
+@media (min-width: 768px) {
+  .tree-scroll {
+    margin-inline-start: -22px;
+    padding-inline-start: 22px;
+  }
+  .tree-handle {
+    position: absolute;
+    left: -22px;
+  }
+}
 .tree-toggle {
   display: grid;
   width: 20px;

@@ -174,7 +174,7 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
           {...sortable.attributes}
           {...sortable.listeners}
           aria-label={`Reorder ${node.name}`}
-          className="shrink-0 cursor-grab touch-none rounded px-0.5 text-muted-foreground group-focus-within:opacity-100 group-hover:opacity-100 active:cursor-grabbing [@media(hover:hover)]:opacity-0"
+          className="tree-handle shrink-0 cursor-grab touch-none rounded px-0.5 text-muted-foreground group-focus-within:opacity-100 group-hover:opacity-100 active:cursor-grabbing [@media(hover:hover)]:opacity-0"
         >
           <GripVertical size={15} aria-hidden="true" />
         </button>
