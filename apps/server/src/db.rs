@@ -162,7 +162,7 @@ pub struct Pin {
 pub struct Item {
     pub id: i64,
     pub name: String,
-    description: String,
+    pub description: String,
     pub status: String,
     pub created_at: String,
     pub updated_at: String,

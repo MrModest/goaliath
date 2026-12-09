@@ -34,6 +34,19 @@ Other clients that take a JSON config:
 
 Check it with `/mcp` in Claude Code, or ask the client to call `get_focus`.
 
+## Semantic search
+
+The MCP tool `search` finds goals, projects, tasks, routines, steps and comments by meaning, in any language, using Google's EmbeddingGemma on the CPU. `get_outline` and `get_hierarchy` work without it. Search is off until you accept the [Gemma terms](https://ai.google.dev/gemma/terms):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GOALIATH_ACCEPT_GEMMA_TERMS` | unset | `true` accepts the Gemma terms and enables search. Otherwise `search` returns an error saying how to enable it. |
+| `GOALIATH_MODELS_DIR` | `<database dir>/models` (`/data/models` in Docker) | Where the model is downloaded and reused. |
+| `GOALIATH_EMBEDDINGS_DB` | `<database dir>/embeddings.db` | The vector cache. Deleting it is always safe, because the server rebuilds it. |
+| `ORT_DYLIB_PATH` | `/app/lib/libonnxruntime.so` in Docker | The ONNX Runtime library, loaded only when search is enabled. Outside Docker, download it from [ONNX Runtime releases](https://github.com/microsoft/onnxruntime/releases) (1.24 or newer). |
+
+The first start downloads the model, about 210 MB, from Hugging Face, so it needs network access. Later starts reuse it. The server starts right away and indexes in the background, and `search` reports "warming up (N/M documents)" until the first sync finishes. Expect about 600 MB of extra RAM and a minute or so of CPU for the first index of a few hundred items. After that, only changed items are re-embedded, a second or two after each write. `HF_HOME` and `HF_ENDPOINT` are honored; `HF_HOME` overrides `GOALIATH_MODELS_DIR`.
+
 ## CLI
 
 Download the binary for your device from [GitHub Releases](https://github.com/MrModest/goaliath/releases), then put it on your PATH. Files are named `goaliath-cli-<version>-<target>`, and `SHA256SUMS` lists their checksums. For example, on x86-64 Linux:

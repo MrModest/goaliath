@@ -20,10 +20,11 @@ use sqlx::SqlitePool;
 use crate::{
     db::{self, Error, Kind, Result},
     pages,
+    search::{self, Index},
     writes::{self, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board.";
+const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Use search or get_outline first to find where things belong before creating.";
 const ITEM_KINDS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
 const DELETABLE_KINDS: &[Kind] = &[
     Kind::Goal,
@@ -60,11 +61,14 @@ const UPDATES: &[(&str, Kind, &str)] = &[
     ),
 ];
 
-pub struct Mcp(SqlitePool);
+pub struct Mcp(SqlitePool, Arc<Index>);
 
-pub fn service(pool: SqlitePool) -> StreamableHttpService<Mcp, NeverSessionManager> {
+pub fn service(
+    pool: SqlitePool,
+    index: Arc<Index>,
+) -> StreamableHttpService<Mcp, NeverSessionManager> {
     StreamableHttpService::new(
-        move || Ok(Mcp(pool.clone())),
+        move || Ok(Mcp(pool.clone(), index.clone())),
         Arc::new(NeverSessionManager::default()),
         StreamableHttpServerConfig::default()
             .disable_allowed_hosts()
@@ -77,9 +81,8 @@ pub fn service(pool: SqlitePool) -> StreamableHttpService<Mcp, NeverSessionManag
 fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
     let (read_only, destructive, idempotent) = match name {
         "get_version" | "get_focus" | "get_backlog" | "list_goals" | "list_routines"
-        | "list_environments" | "get_item" | "search_tasks" | "list_comments" => {
-            (true, false, true)
-        }
+        | "list_environments" | "get_item" | "search_tasks" | "list_comments" | "search"
+        | "get_outline" | "get_hierarchy" => (true, false, true),
         "create_goal" | "create_project" | "create_task" | "create_routine" | "add_step"
         | "add_steps" | "add_comment" => (false, false, false),
         "update_goal" | "update_project" | "update_task" | "update_routine" | "update_step"
@@ -180,6 +183,36 @@ fn tools() -> Vec<Tool> {
             "search_tasks",
             "Search only open tasks by name. An empty query returns up to 20 open tasks, most recently updated first.",
             object_schema(json!({ "q": { "type": "string" } }), &["q"]),
+        ),
+        tool(
+            "search",
+            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Hits are ranked by cosine score and carry kind, id, name (text for steps and comments), status, path ({kind, id, name} from the root goal down to the direct parent) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
+            object_schema(
+                json!({
+                    "query": { "type": "string" },
+                    "kinds": { "type": "array", "items": { "type": "string", "enum": search::KINDS } },
+                    "limit": { "type": "integer", "default": 10, "minimum": 1, "maximum": 50 },
+                    "include_done": { "type": "boolean", "default": false },
+                }),
+                &["query"],
+            ),
+        ),
+        tool(
+            "get_outline",
+            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Each line is <prefix><id> <name> [status], indented two spaces per level; prefixes are G goal, P project, T task, R routine (followed by its schedule) and S step. Tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true.",
+            object_schema(
+                json!({
+                    "include_done": { "type": "boolean", "default": false },
+                    "steps": { "type": "boolean", "default": false },
+                    "root": item_schema(ITEM_KINDS),
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "get_hierarchy",
+            "Get the parent chain of an item found via search, get_focus or get_item, as text in get_outline's notation: one line per ancestor from the root down to the item itself. For a comment the chain ends with its item, then a line C<id> comment: <start of the body>.",
+            item_schema(search::KINDS),
         ),
         tool(
             "create_goal",
@@ -317,6 +350,46 @@ impl Mcp {
             "search_tasks" => {
                 pages::search_tasks(pool, &argument::<String>(&args, "q", "a string")?).await
             }
+            "search" => {
+                let query = argument::<String>(&args, "query", "a string")?;
+                if query.trim().is_empty() {
+                    return Err(Error::required("query"));
+                }
+                let kinds = optional::<Vec<String>>(&args, "kinds", "an array of strings")?
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|kind| Kind::parse(kind, " for search", search::KINDS))
+                    .collect::<Result<Vec<_>>>()?;
+                let limit =
+                    optional::<usize>(&args, "limit", "an integer from 1 to 50")?.unwrap_or(10);
+                if !(1..=50).contains(&limit) {
+                    return Err(Error::expected("limit", "an integer from 1 to 50"));
+                }
+                let include_done =
+                    optional(&args, "include_done", "a boolean")?.unwrap_or_default();
+                self.1
+                    .search(pool, &query, &kinds, limit, include_done)
+                    .await
+            }
+            "get_outline" => {
+                let root = optional::<Value>(&args, "root", "an object")?
+                    .map(|root| -> Result<_> {
+                        Ok(db::ParentRef {
+                            kind: kind(&root, name, ITEM_KINDS)?,
+                            id: argument(&root, "id", "an integer")?,
+                        })
+                    })
+                    .transpose()?;
+                let include_done =
+                    optional(&args, "include_done", "a boolean")?.unwrap_or_default();
+                let steps = optional(&args, "steps", "a boolean")?.unwrap_or_default();
+                search::outline(pool, root, include_done, steps)
+                    .await
+                    .map(Value::String)
+            }
+            "get_hierarchy" => search::hierarchy(pool, kind(&args, name, search::KINDS)?, id()?)
+                .await
+                .map(Value::String),
             "create_goal" => writes::create(pool, Kind::Goal, args).await,
             "create_project" => writes::create(pool, Kind::Project, args).await,
             "create_task" => writes::create(pool, Kind::Task, args).await,
@@ -458,6 +531,7 @@ impl ServerHandler for Mcp {
                 value
             });
         Ok(match result {
+            Ok(Value::String(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.1)]),
         }
@@ -483,6 +557,9 @@ mod tests {
             "get_item",
             "search_tasks",
             "list_comments",
+            "search",
+            "get_outline",
+            "get_hierarchy",
         ];
         let additive = [
             "create_goal",
@@ -504,7 +581,7 @@ mod tests {
             "reorder_children",
         ];
         let destructive = ["delete_item", "delete_comment"];
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 29);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             let annotations = &tool["annotations"];
@@ -540,7 +617,10 @@ mod tests {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .connect_lazy("sqlite::memory:")
             .unwrap();
-        let result = Mcp(pool).call("get_version", json!({})).await.unwrap();
+        let result = Mcp(pool, Default::default())
+            .call("get_version", json!({}))
+            .await
+            .unwrap();
         assert_eq!(result, json!({ "version": crate::VERSION }));
     }
 
@@ -572,7 +652,7 @@ mod tests {
         assert_eq!(updated["name"], "Renamed");
         assert_eq!(updated.as_object().unwrap().len(), 2);
         let focus = pages::focus(&pool, None, false, false).await.unwrap();
-        let mcp = Mcp(pool);
+        let mcp = Mcp(pool, Default::default());
         assert_eq!(
             mcp.call("list_environments", json!({})).await.unwrap(),
             json!(db::environments(&mcp.0).await.unwrap())
@@ -620,7 +700,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::migrate!().run(&pool).await.unwrap();
-        let mcp = Mcp(pool.clone());
+        let mcp = Mcp(pool.clone(), Default::default());
         let call = async |name: &str, args: Value| mcp.call(name, args).await;
 
         let task = call(
@@ -734,7 +814,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::migrate!().run(&pool).await.unwrap();
-        let mcp = Mcp(pool);
+        let mcp = Mcp(pool, Default::default());
         let call = async |name: &str, args: Value| mcp.call(name, args).await;
         let id = |value: Value| value["id"].as_i64().unwrap();
         let goal = id(call("create_goal", json!({ "name": "G" })).await.unwrap());

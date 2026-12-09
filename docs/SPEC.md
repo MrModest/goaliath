@@ -83,7 +83,7 @@ The shared layout: a breadcrumb, an icon and an editable title, a status dropdow
 Text input with the same `@env` and date parsing, plus a task picker (it searches all open tasks and defaults to the last one used).
 
 ## Skipped for the prototype
-A History/activity tab, attachments, the Android widget, a native app, auth, notifications and search.
+A History/activity tab, attachments, the Android widget, a native app, auth, notifications and search in the web UI.
 
 ## UI controls
 The controls follow Jira's look: compact styled selects, a searchable async parent picker, and styled date and time pickers. Native `<select>` and date/time inputs are not used. Every toggle is optimistic.
@@ -95,3 +95,6 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 ## Decisions (2026-12-08)
 - **Children are manually ordered:** a goal's or project's direct projects, tasks and routines share one manual order per parent, changed by drag and drop on the Contents rows (same mechanic as the step checklist) or the MCP tool `reorder_children`. Dragging only reorders within one parent. New children, and items moved to another parent, go to the end.
 - **Migrations are frozen:** a production instance exists, so never edit an applied migration in `apps/server/migrations/`. Every schema change is a new numbered file (`0002_labels.sql`, …).
+
+## Decisions (2026-12-09)
+- **Semantic search for agents (MCP only):** an opt-in `search` tool ranks every goal, project, task, routine, step and comment by meaning with EmbeddingGemma (CPU, multilingual), and `get_outline` and `get_hierarchy` give agents the tree as compact text, so they find where things belong before creating. The model downloads at runtime only when `GOALIATH_ACCEPT_GEMMA_TERMS=true`, never into the image. Vectors live in a disposable `embeddings.db` cache next to the main database, synced in the background after writes. The main schema gets no new tables. ONNX Runtime is loaded dynamically, because the statically linked prebuilt crashes at startup on CPUs without AVX. Details are in `docs/API.md`.

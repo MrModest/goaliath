@@ -430,7 +430,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 ## MCP tools
 
-The MCP endpoint is `/mcp` over stateless streamable HTTP, supporting only protocol version `2026-07-28`. Requests require the `MCP-Protocol-Version` and `Mcp-Method` headers and protocol version, client capabilities and client info in `_meta`; `tools/call` also requires the tool name in `Mcp-Name`. There is no initialize handshake or session. Responses use JSON. GET and DELETE are not supported. Tools share validation and mutations with REST. Results are JSON in text content. Tool errors set `isError: true` and carry the error message in text content.
+The MCP endpoint is `/mcp` over stateless streamable HTTP, supporting only protocol version `2026-07-28`. Requests require the `MCP-Protocol-Version` and `Mcp-Method` headers and protocol version, client capabilities and client info in `_meta`; `tools/call` also requires the tool name in `Mcp-Name`. There is no initialize handshake or session. Responses use JSON. GET and DELETE are not supported. Tools share validation and mutations with REST. Results are JSON in text content, except `get_outline` and `get_hierarchy`, which return plain text. Tool errors set `isError: true` and carry the error message in text content.
 
 Tools declare read-only, additive, in-place modification, or destructive annotations; all are limited to the local database.
 
@@ -444,6 +444,9 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `list_environments` | | `{id: Id, name: string}[]` |
 | `get_item` | `kind: ItemKind, id: Id` | The matching detail type |
 | `search_tasks` | `q: string` | Up to 20 open tasks, most recently updated first. An empty query matches all open tasks. |
+| `search` | `query: string, kinds?: SearchKind[], limit?: number (1–50, default 10), include_done?: boolean` | `SearchHit[]`, best first. See "Semantic search" below. |
+| `get_outline` | `include_done?: boolean, steps?: boolean, root?: {kind: ItemKind, id: Id}` | Text outline of the whole hierarchy or of `root`'s subtree. |
+| `get_hierarchy` | `kind: SearchKind, id: Id` | Text: the item's ancestor chain from the root down to the item. |
 | `create_goal` | `CreateGoal` | `Goal` |
 | `create_project` | `CreateProject` | `Project` |
 | `create_task` | `CreateTask` | `Task` |
@@ -474,3 +477,36 @@ Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups 
 Tick dates default to today. Use `success` or `fail` to store a result and `skip` to delete it. `value` is the effective value for the requested date after the write, in the same transaction as the returned streak.
 
 `delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks`, `step_environments` and `item_labels` when present.
+
+### Outline and hierarchy text
+
+`get_outline` and `get_hierarchy` need no model; they read the main database. Each line is `<prefix><id> <name> [status]`, indented two spaces per level. The prefixes are `G` goal, `P` project, `T` task, `R` routine and `S` step. A routine line adds its schedule text before the status: `R4 Lessons with the tutor (Tue, Thu) [building]`.
+
+`get_outline` lists goals by ID, each followed by its children in their manual order (the order of `get_item` children), then a `No goal` line with the parentless tasks indented under it, ordered by position. `steps: true` adds each task's steps in their order. Unless `include_done` is true, closed items are hidden together with their subtrees. Closed means done, cancelled or accomplished, and for steps done or skip. `root` always shows the root line itself. A missing root is a tool error such as `task 9 not found`.
+
+`get_hierarchy` returns the chain from the root (a goal, or a parentless task) down to the item, at increasing depth, so nested projects show at every level. For a comment the chain is its owner's, followed by `C<id> comment: <first 80 characters of the body>`. An unknown item is a tool error such as `step 999 not found`.
+
+### Semantic search
+
+`SearchKind` is `goal`, `project`, `task`, `routine`, `step` or `comment`.
+
+```ts
+type PathItem = { kind: SearchKind; id: Id; name: string };
+type SearchHit = {
+  kind: SearchKind; id: Id;
+  name?: string;     // goals, projects, tasks, routines
+  text?: string;     // steps and comments; at most 160 characters, whitespace collapsed
+  status?: string;   // everything except comments
+  parent?: PathItem; // comments only: the item the comment belongs to
+  path: PathItem[];  // ancestors from the root goal down to the direct parent (for comments, the parent's ancestors)
+  score: number;     // cosine similarity, 3 decimals
+};
+```
+
+Ranking is pure semantic cosine similarity. There is no keyword fusion. The model is EmbeddingGemma 300M (fastembed `EmbeddingGemma300MQ4`, 4-bit ONNX, 768 dimensions, CPU). It is multilingual, so a German query finds English items. Documents use the prompt `title: none | text: …` and queries use `task: search result | query: …`. Inputs are truncated to 2048 tokens. Each goal, project, task, routine, step and comment is one document. Its text names the kind and includes the ancestor names, the labels and the description, e.g. `Task: Register for the telc B1 exam. In: Get citizenship › Pass telc B1 test. Labels: paperwork. …`. A step's path ends with its task, and a comment's path ends with its owner.
+
+Unless `include_done` is true, hits that are closed, or that sit under a closed ancestor, are dropped. Closed has the same meaning as in the outline. `kinds` restricts the kinds returned. Hits for items deleted since the last index sync are dropped too.
+
+Search is disabled unless the server runs with `GOALIATH_ACCEPT_GEMMA_TERMS=true`. Without it, `search` returns the tool error `Semantic search is disabled: set GOALIATH_ACCEPT_GEMMA_TERMS=true to accept the Gemma terms (https://ai.google.dev/gemma/terms) and enable it.` When enabled, a background task downloads the model on first start, then loads it and indexes. Until the first full sync finishes, `search` returns an error instead of partial results: `Semantic search is warming up: the model is downloading or loading. Try again shortly.` or `Semantic search index is warming up (N/M documents). Try again shortly.` If loading fails, the error is `Semantic search is unavailable: <reason>`.
+
+Vectors live in a separate cache file, `embeddings.db`, with a `docs(kind, id, hash, vector)` table. Ranking is a brute-force `vec_distance_cosine` scan using sqlite-vec. The main database has no search tables. Deleting the cache file is always safe, because the next start rebuilds it, and a schema or model version change rebuilds it too. After any commit to the main database (detected through `PRAGMA data_version`, polled every 1.5 s), a background sync re-embeds only the documents whose text hash changed, which includes descendants whose ancestor was renamed. It also deletes vectors for removed items. Writes never wait for embedding.

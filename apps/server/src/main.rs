@@ -4,6 +4,7 @@ mod logic;
 mod mcp;
 mod pages;
 mod routine_job;
+mod search;
 mod seed;
 mod writes;
 
@@ -386,7 +387,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| std::io::Error::other(error.1))?;
     tokio::spawn(routine_job::run(pool.clone()));
 
-    let mcp = mcp::service(pool.clone());
+    let mcp = mcp::service(pool.clone(), search::start(&pool));
     let mut app = Router::new()
         .nest("/api", api())
         .route_service("/mcp", mcp.clone())

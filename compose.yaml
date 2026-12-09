@@ -15,6 +15,14 @@ services:
       # Alternatively use ./data:/data after chowning it to PUID:PGID.
     environment:
       TZ: ${TZ:-Europe/Berlin}
+      # Semantic search (MCP `search`) is off by default. Setting this accepts the Gemma terms
+      # (https://ai.google.dev/gemma/terms). The first start then downloads EmbeddingGemma (~210 MB) from
+      # Hugging Face, so it needs network access. Expect about 600 MB extra RAM and 1-2 CPU cores busy while indexing.
+      # GOALIATH_ACCEPT_GEMMA_TERMS: "true"
+      # Model weights; defaults to /data/models so they survive restarts.
+      # GOALIATH_MODELS_DIR: /data/models
+      # Disposable vector cache, rebuilt when missing; defaults to /data/embeddings.db.
+      # GOALIATH_EMBEDDINGS_DB: /data/embeddings.db
     restart: unless-stopped
 
 volumes:
