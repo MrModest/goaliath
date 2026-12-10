@@ -234,6 +234,8 @@ function useWrite<TBody, TResult>(
     optimistic?: (client: QueryClient, input: TBody) => void
     /** Write the server's answer into the cache before the background refetch. */
     applyResult?: (client: QueryClient, result: TResult, input: TBody) => void
+    /** Paths not to refetch afterwards, e.g. a deleted item's own reads (they'd 404 before navigating away). */
+    skipRefetch?: (path: string) => boolean
   }
 ) {
   const client = useQueryClient()
@@ -261,7 +263,10 @@ function useWrite<TBody, TResult>(
       // Never block on the refetch; skip it while other writes are in flight so stale reads can't flicker back.
       // ponytail: refetches every active ["api"] query (current page + sidebar); scope per kind if that gets slow.
       if (client.isMutating() <= 1)
-        void client.invalidateQueries({ queryKey: ["api"] })
+        void client.invalidateQueries({
+          queryKey: ["api"],
+          predicate: (query) => !options?.skipRefetch?.(String(query.queryKey[1])),
+        })
     },
   })
 }
@@ -417,7 +422,10 @@ export function useDeleteRoutine(id: Api.Id) {
 }
 
 function useDeleteDetail(kind: Api.CommentableKind, id: Api.Id) {
-  return useWrite<void, void>("DELETE", `/${kind}/${id}`)
+  const own = `/${kind}/${id}`
+  return useWrite<void, void>("DELETE", own, {
+    skipRefetch: (path) => path === own || path.startsWith(`${own}/`) || path.startsWith(`${own}?`),
+  })
 }
 
 // Read hooks cache routine days filled per date, plus the derived `today`, so ticks can patch any visible day.
