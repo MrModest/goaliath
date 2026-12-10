@@ -109,16 +109,11 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
             field("color", Choice(COLORS)),
             field("status", Choice(GOAL_STATUSES)),
         ],
-        Kind::Project => {
-            let mut fields = vec![
-                required("parent", Parent),
-                field("status", Choice(PROJECT_STATUSES)),
-            ];
-            if !creating {
-                fields.push(nullable("backlog_list_id", Integer));
-            }
-            fields
-        }
+        Kind::Project => vec![
+            nullable("parent", Parent),
+            field("status", Choice(PROJECT_STATUSES)),
+            nullable("backlog_list_id", Integer),
+        ],
         Kind::Task => vec![
             nullable("parent", Parent),
             nullable("deadline", Date),
@@ -1122,7 +1117,7 @@ mod tests {
             )
             .await
             .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
         for sql in [
             "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
             "INSERT INTO projects (id, name, parent_goal_id) VALUES (2, 'Project', 1)",

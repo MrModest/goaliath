@@ -12,7 +12,7 @@ The source of truth for the server (`apps/server`) and the web app (`apps/web`).
 - **PATCH semantics**: an absent key leaves the field unchanged, and `null` clears a nullable field. (In Rust, use `Option<Option<T>>` with `#[serde(default, with = "::serde_with::rust::double_option")]` or an equivalent.)
 - **Pinning**: send `pinned: true|false`. The server sets `pinned_at = now` when the value goes from false to true and sets it to `null` when it goes to false. Clients never send `pinned_at`.
 - `updated_at` is bumped by the server on every PATCH of that row.
-- **Parent** is written and read as `ParentRef = {kind: "goal" | "project", id}`. The server validates that the parent exists and rejects a project becoming its own ancestor (`400`).
+- **Parent** is written and read as `ParentRef = {kind: "goal" | "project", id}`, or `null` for a project or task without a parent (routines always have one). The server validates that the parent exists and rejects a project becoming its own ancestor (`400`).
 - **Errors** use the HTTP status code (`400` for validation, `404` for unknown ids, `500` for server failures) and the body `{"error": "human readable message"}`. Missing or mistyped inputs report the field, for example `name is required` or `parent.id must be an integer`. Invalid enum values include the allowed values for that item kind. Unknown IDs report the singular kind and ID, for example `task 99999 not found`.
 - **Names, step text and comment bodies** are trimmed on write. Empty values return `name must not be empty`, `text must not be empty` or `body must not be empty`.
 - **Parsing** of `@env` and `today` / `tomorrow` / weekday names in step input happens only in the frontend. The API takes structured fields.
@@ -59,7 +59,7 @@ export interface Goal {
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Project {
-  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef; labels: string[];
+  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
@@ -94,8 +94,11 @@ export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Times
 export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean; labels?: string[] }
 export type UpdateGoal = Partial<CreateGoal>;
 
-export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[] }
-export type UpdateProject = Partial<CreateProject> & { backlog_list_id?: Id | null };
+export interface CreateProject {
+  name: string; parent?: ParentRef | null; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[];
+  backlog_list_id?: Id | null;   // append to a named list, or use null for general
+}
+export type UpdateProject = Partial<CreateProject>;
 
 export interface CreateTask {
   name: string; parent?: ParentRef | null; description?: string; status?: TaskStatus;
@@ -170,6 +173,7 @@ export interface Sidebar {
     goal: { id: Id; name: string; color: GoalColor; pinned: boolean; progress: Progress };
     projects: Array<{ id: Id; name: string; progress: Progress }>;
   }>;
+  pinned_projects: Array<{ id: Id; name: string; progress: Progress }>;   // pinned projects with no goal above them, by pinned_at
   environments: Array<Environment & { count: number }>;
 }
 
@@ -221,7 +225,7 @@ export interface GoalRow {
 /** GET /api/labels: labels in use, best match first. */
 export interface LabelOption { name: string; count: number }
 
-export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }> }
+export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }>; no_goal: ProjectSummary[] }
 export interface GoalDetail extends Goal { progress: Progress; children: TreeNode[] }
 
 // ---------- projects / tasks ----------
@@ -420,11 +424,11 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 - Members are open projects and open tasks (any parent, or none). Only the item's own status matters.
 - An item with `backlog_list_id = NULL` is in `general`. Otherwise it is in that list.
 - Order within a list: `backlog_position` ascending, with `NULL` last, then `created_at` ascending. Projects and tasks share one ordering.
-- Lists are ordered by `position`, then by id. A newly created project or task lands at the end of the general list (or of `backlog_list_id` for a task created from a list).
+- Lists are ordered by `position`, then by id. A newly created project or task lands at the end of the general list (or of `backlog_list_id` for a project or task created from a list).
 
 ### Goals and routines pages
 
-- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, draft, paused, blocked, done, cancelled`, with goals by id inside each group.
+- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, draft, paused, blocked, done, cancelled`, with goals by id inside each group. `GoalsPage.no_goal` lists projects without a parent by id, with their progress; their subtrees count toward no goal.
 - `RoutinesPage.groups` has only non-empty groups, in the order `building, draft, paused, accomplished, failed`, with routines by id inside each group.
 - `TreeNode` children, as on the goal and project detail pages, are in their manual order. A goal's or project's direct child projects, tasks and routines share one `position` space per parent (ties: projects, tasks, routines, then id); each level is ordered independently. A new child, and an item moved to a new parent, goes to the end (`max + 1` across the three tables). Tasks without a parent ignore `position`. `position` is not part of any response. A project node includes its full subtree.
 
@@ -466,7 +470,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `reorder_children` | `parent_kind: "goal" \| "project", parent_id: Id, items: ReorderChildren["items"]` | `{children: [{kind, id, name}]}` in the new order. Same validation as REST. |
 | `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
-`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them.
+`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone project or task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them.
 
 The web UI derives environment icons from their names.
 
@@ -482,9 +486,9 @@ Tick dates default to today. Use `success` or `fail` to store a result and `skip
 
 `get_outline` and `get_hierarchy` need no model; they read the main database. Each line is `<prefix><id> <name> [status]`, indented two spaces per level. The prefixes are `G` goal, `P` project, `T` task, `R` routine and `S` step. A routine line adds its schedule text before the status: `R4 Lessons with the tutor (Tue, Thu) [building]`.
 
-`get_outline` lists goals by ID, each followed by its children in their manual order (the order of `get_item` children), then a `No goal` line with the parentless tasks indented under it, ordered by position. `steps: true` adds each task's steps in their order. Unless `include_done` is true, closed items are hidden together with their subtrees. Closed means done, cancelled or accomplished, and for steps done or skip. `root` always shows the root line itself. A missing root is a tool error such as `task 9 not found`.
+`get_outline` lists goals by ID, each followed by its children in their manual order (the order of `get_item` children), then a `No goal` line with the parentless projects (by ID, each with its subtree) and then the parentless tasks (by position) indented under it. The line is left out when both are empty. `steps: true` adds each task's steps in their order. Unless `include_done` is true, closed items are hidden together with their subtrees. Closed means done, cancelled or accomplished, and for steps done or skip. `root` always shows the root line itself. A missing root is a tool error such as `task 9 not found`.
 
-`get_hierarchy` returns the chain from the root (a goal, or a parentless task) down to the item, at increasing depth, so nested projects show at every level. For a comment the chain is its owner's, followed by `C<id> comment: <first 80 characters of the body>`. An unknown item is a tool error such as `step 999 not found`.
+`get_hierarchy` returns the chain from the root (a goal, or a parentless project or task) down to the item, at increasing depth, so nested projects show at every level. For a comment the chain is its owner's, followed by `C<id> comment: <first 80 characters of the body>`. An unknown item is a tool error such as `step 999 not found`.
 
 ### Semantic search
 
@@ -498,7 +502,7 @@ type SearchHit = {
   text?: string;     // steps and comments; at most 160 characters, whitespace collapsed
   status?: string;   // everything except comments
   parent?: PathItem; // comments only: the item the comment belongs to
-  path: PathItem[];  // ancestors from the root goal down to the direct parent (for comments, the parent's ancestors)
+  path: PathItem[];  // ancestors from the root (a goal, or a parentless project or task) down to the direct parent (for comments, the parent's ancestors)
   score: number;     // cosine similarity, 3 decimals
 };
 ```

@@ -88,7 +88,7 @@ mod tests {
             .connect_with(SqliteConnectOptions::new().in_memory(true))
             .await
             .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
         for sql in [
             "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
             "INSERT INTO routines (id, name, parent_goal_id, status, weekdays, created_at) VALUES

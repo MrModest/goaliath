@@ -12,6 +12,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Breadcrumb, KindIcon, LabelChips, PinButton, StatusSelect } from "@/components"
 import { OptionSelect } from "@/components/pickers"
 import {
+  useCreateProject,
   useCreateTask,
   useDeleteBacklogList,
   useUpdateBacklogList,
@@ -42,8 +43,9 @@ export function BacklogList({
   onMove: (item: BacklogItem, from: List, to: List, index: number) => void
 }) {
   const { setNodeRef } = useDroppable({ id: listKey(list.id) })
-  const create = useCreateTask()
-  const [addingTask, setAddingTask] = useState(false)
+  const createTask = useCreateTask()
+  const createProject = useCreateProject()
+  const [adding, setAdding] = useState<"task" | "project" | null>(null)
   const [rows] = useListMotion()
 
   return (
@@ -82,28 +84,37 @@ export function BacklogList({
         </ul>
       </SortableContext>
       <div className="border-t border-border px-3 py-1.5">
-        {addingTask ? (
+        {adding ? (
           <InlineName
-            label="Task name"
-            submitLabel="Add task"
-            onSave={(name) =>
-              create.mutateAsync({
-                name,
-                parent: null,
-                backlog_list_id: list.id,
-              })
-            }
-            onClose={() => setAddingTask(false)}
+            label={adding === "task" ? "Task name" : "Project name"}
+            submitLabel={`Add ${adding}`}
+            onSave={(name) => {
+              const body = { name, parent: null, backlog_list_id: list.id }
+              return adding === "task"
+                ? createTask.mutateAsync(body)
+                : createProject.mutateAsync(body)
+            }}
+            onClose={() => setAdding(null)}
           />
         ) : (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-muted-foreground"
-            onClick={() => setAddingTask(true)}
-          >
-            + Add task
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-muted-foreground"
+              onClick={() => setAdding("task")}
+            >
+              + Add task
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-muted-foreground"
+              onClick={() => setAdding("project")}
+            >
+              + Add project
+            </Button>
+          </>
         )}
       </div>
     </section>

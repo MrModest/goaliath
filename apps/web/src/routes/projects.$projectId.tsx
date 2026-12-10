@@ -85,11 +85,10 @@ function ProjectPage() {
           </PropRow>
           <PropRow label="Parent">
             <ParentPicker
-              value={project.breadcrumb.at(-1) ?? null}
+              value={project.parent && (project.breadcrumb.at(-1) ?? null)}
+              allowNone
               excludeProject={id}
-              onChange={(parent) => {
-                if (parent) update.mutate({ parent })
-              }}
+              onChange={(parent) => update.mutate({ parent })}
               className="w-full"
             />
           </PropRow>

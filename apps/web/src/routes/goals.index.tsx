@@ -3,8 +3,8 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, StatusBadge } from "@/components"
-import { useCreateGoal, useGoals, useUpdateGoal } from "@/lib/api"
-import type { GoalRow, GoalStatus } from "@/lib/api-types"
+import { useCreateGoal, useGoals, useUpdateGoal, useUpdateProject } from "@/lib/api"
+import type { GoalRow, GoalStatus, ProjectSummary } from "@/lib/api-types"
 
 export const Route = createFileRoute("/goals/")({ component: GoalsPage })
 
@@ -28,7 +28,7 @@ function GoalsPage() {
       {open && <NewGoal close={() => setOpen(false)} />}
       {error && <p className="field-error" role="alert">{String(error)}</p>}
       {!data && !error && <p className="empty-state">Loading goals…</p>}
-      {data && !data.groups.some((g) => g.goals.length) && (
+      {data && !data.groups.some((g) => g.goals.length) && !data.no_goal.length && (
         <p className="empty-state">No goals yet. Create one to get started.</p>
       )}
       <div className="table-head hidden grid-cols-[minmax(0,2fr)_150px_minmax(0,1fr)_100px_40px] gap-3 md:grid">
@@ -51,6 +51,17 @@ function GoalsPage() {
             ))}
           </section>
         ))}
+      {!!data?.no_goal.length && (
+        <section className="mb-5">
+          <h2 className="group-heading">
+            <span>No goal</span>
+            <span>{data.no_goal.length}</span>
+          </h2>
+          {data.no_goal.map((project) => (
+            <GoallessProject key={project.id} project={project} />
+          ))}
+        </section>
+      )}
       {closed.length > 0 && (
         <details className="group/closed">
           <summary className="group-heading cursor-pointer list-none">
@@ -156,6 +167,33 @@ function Goal({ goal }: { goal: GoalRow }) {
       </span>
       <span className="flex justify-center">
         <PinButton pinned={goal.pinned} onChange={(pinned) => update.mutate({ pinned })} />
+      </span>
+    </div>
+  )
+}
+
+function GoallessProject({ project }: { project: ProjectSummary }) {
+  const update = useUpdateProject(project.id)
+  return (
+    <div className="list-row grid grid-cols-[minmax(0,1fr)_110px_32px] items-center gap-3 md:grid-cols-[minmax(0,2fr)_150px_minmax(0,1fr)_100px_40px]">
+      <div className="flex min-w-0 items-center gap-2">
+        <Link
+          className="flex min-w-0 items-center gap-2 font-medium hover:underline"
+          to="/projects/$projectId"
+          params={{ projectId: String(project.id) }}
+        >
+          <KindIcon kind="project" />
+          <span className="truncate">{project.name}</span>
+        </Link>
+        <LabelChips labels={project.labels} max={2} className="shrink-[2]" />
+      </div>
+      <ProgressBar progress={project.progress} />
+      <span className="hidden md:block">
+        <StatusBadge status={project.status} />
+      </span>
+      <span className="hidden md:block" />
+      <span className="flex justify-center">
+        <PinButton pinned={project.pinned} onChange={(pinned) => update.mutate({ pinned })} />
       </span>
     </div>
   )

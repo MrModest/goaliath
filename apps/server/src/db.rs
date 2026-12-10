@@ -261,6 +261,20 @@ pub struct Comment {
     updated_at: String,
 }
 
+/// Runs the migrations on one connection with foreign keys off, as SQLite's table rebuild needs
+/// (0005). sqlx wraps each migration in a transaction, where the pragma is a no-op, so it is set here.
+pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), sqlx::migrate::MigrateError> {
+    let mut conn = pool.acquire().await?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await?;
+    let result = sqlx::migrate!().run(&mut *conn).await;
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await?;
+    result
+}
+
 pub async fn exists(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<()> {
     let sql = format!("SELECT 1 FROM {} WHERE id = ?", kind.table());
     sqlx::query_scalar::<_, i64>(&sql)
@@ -462,4 +476,142 @@ struct TickRow {
     routine_id: i64,
     #[sqlx(flatten)]
     day: DayTick,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    const TABLES: &[&str] = &[
+        "goals",
+        "projects",
+        "tasks",
+        "steps",
+        "step_environments",
+        "routines",
+        "routine_ticks",
+        "comments",
+        "labels",
+        "item_labels",
+        "backlog_lists",
+    ];
+
+    async fn pool_at_0004() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .in_memory(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let mut migrator = sqlx::migrate!();
+        migrator.migrations = migrator
+            .migrations
+            .iter()
+            .filter(|m| m.version <= 4)
+            .cloned()
+            .collect();
+        migrator.run(&pool).await.unwrap();
+        pool
+    }
+
+    /// Every row of every table, as JSON text in rowid order.
+    async fn dump(pool: &SqlitePool) -> Vec<String> {
+        let mut rows = Vec::new();
+        for table in TABLES {
+            let columns: String =
+                sqlx::query_scalar("SELECT group_concat(name, ', ') FROM pragma_table_info(?)")
+                    .bind(table)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            let sql = format!(
+                "SELECT json_group_array(json_array({columns})) FROM (SELECT * FROM {table} ORDER BY rowid)"
+            );
+            rows.push(sqlx::query_scalar(&sql).fetch_one(pool).await.unwrap());
+        }
+        rows
+    }
+
+    #[tokio::test]
+    async fn parentless_projects_migration_keeps_every_row_and_link() {
+        let pool = pool_at_0004().await;
+        for sql in [
+            "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
+            "INSERT INTO backlog_lists (id, name) VALUES (1, 'List')",
+            "INSERT INTO projects (id, name, parent_goal_id, position, pinned, pinned_at) VALUES (10, 'Outer', 1, 0, 1, '2026-12-01T00:00:00Z')",
+            "INSERT INTO projects (id, name, parent_project_id, position, backlog_list_id, backlog_position) VALUES (11, 'Inner', 10, 1, 1, 0)",
+            "INSERT INTO tasks (id, name, parent_project_id) VALUES (20, 'Deep task', 11), (21, 'Outer task', 10)",
+            "INSERT INTO tasks (id, name) VALUES (22, 'Loose task')",
+            "INSERT INTO steps (id, task_id, text) VALUES (40, 20, 'Step')",
+            "INSERT INTO step_environments (step_id, environment_id) VALUES (40, 1)",
+            "INSERT INTO routines (id, name, parent_project_id) VALUES (30, 'Routine', 11)",
+            "INSERT INTO routine_ticks (routine_id, date, value) VALUES (30, '2026-12-01', 'success')",
+            "INSERT INTO labels (id, name) VALUES (1, 'a'), (2, 'b')",
+            "INSERT INTO item_labels (label_id, project_id) VALUES (1, 10), (2, 11)",
+            "INSERT INTO item_labels (label_id, task_id) VALUES (1, 20)",
+            "INSERT INTO comments (project_id, body) VALUES (10, 'on outer'), (11, 'on inner')",
+            "INSERT INTO comments (task_id, body) VALUES (20, 'on task')",
+            "INSERT INTO comments (routine_id, body) VALUES (30, 'on routine')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let before = dump(&pool).await;
+        assert!(before.iter().all(|rows| rows != "[]"), "{before:?}");
+
+        migrate(&pool).await.unwrap();
+        assert_eq!(dump(&pool).await, before);
+        let foreign_keys: bool = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(foreign_keys, "foreign keys are back on");
+        let violations: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(violations, 0);
+
+        // The relaxed CHECK: no parent is fine, two parents are not, and cascades still work.
+        sqlx::query("INSERT INTO projects (id, name) VALUES (12, 'Free')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let both =
+            "INSERT INTO projects (name, parent_goal_id, parent_project_id) VALUES ('Both', 1, 10)";
+        assert!(sqlx::query(both).execute(&pool).await.is_err());
+        sqlx::query("DELETE FROM projects WHERE id = 11")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM tasks), (SELECT count(*) FROM routines), (SELECT count(*) FROM comments)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, (2, 0, 1));
+    }
+
+    #[tokio::test]
+    async fn parentless_projects_migration_refuses_to_run_with_foreign_keys_on() {
+        let pool = pool_at_0004().await;
+        sqlx::query("INSERT INTO goals (id, name) VALUES (1, 'Goal')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO projects (id, name, parent_goal_id) VALUES (10, 'P', 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(sqlx::migrate!().run(&pool).await.is_err());
+        let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM projects")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(projects, 1);
+    }
 }

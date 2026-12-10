@@ -381,10 +381,15 @@ pub async fn outline(
         .filter(|t| t.parent.get().is_none() && (include_done || !closed(&t.item.status)))
         .collect::<Vec<_>>();
     loose.sort_by_key(|t| (t.position, t.item.id));
-    if !loose.is_empty() {
+    let roots = (data.projects.values())
+        .filter(|p| p.parent.get().is_none() && (include_done || !closed(&p.item.status)))
+        .map(|p| (Kind::Project, p.item.id));
+    let loose = roots.chain(loose.into_iter().map(|t| (Kind::Task, t.item.id)));
+    let mut loose = loose.peekable();
+    if loose.peek().is_some() {
         out.push_str("No goal\n");
-        for task in loose {
-            let node = view.node(Kind::Task, task.item.id).unwrap();
+        for (kind, id) in loose {
+            let node = view.node(kind, id).unwrap();
             view.outline(&mut out, node, 1, include_done, steps);
         }
     }
@@ -657,7 +662,7 @@ mod tests {
             )
             .await
             .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
         pool
     }
 

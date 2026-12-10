@@ -35,7 +35,7 @@ export interface Goal {
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Project {
-  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef; labels: string[];
+  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
@@ -70,7 +70,10 @@ export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Times
 export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean; labels?: string[] }
 export type UpdateGoal = Partial<CreateGoal>;
 
-export interface CreateProject { name: string; parent: ParentRef; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[] }
+export interface CreateProject {
+  name: string; parent?: ParentRef | null; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[];
+  backlog_list_id?: Id | null;   // drop the project into a backlog list (appended at the end)
+}
 export type UpdateProject = Partial<CreateProject>;
 
 export interface CreateTask {
@@ -147,6 +150,8 @@ export interface Sidebar {
     goal: { id: Id; name: string; color: GoalColor; pinned: boolean; progress: Progress };
     projects: Array<{ id: Id; name: string; progress: Progress }>;
   }>;
+  /** Pinned projects with no goal above them, shown after the goal groups. */
+  pinned_projects: Array<{ id: Id; name: string; progress: Progress }>;
   environments: Array<Environment & { count: number }>;
 }
 
@@ -198,7 +203,8 @@ export interface GoalRow {
 /** GET /api/labels: labels in use, best match first. */
 export interface LabelOption { name: string; count: number }
 
-export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }> }
+/** `no_goal`: projects without a parent. */
+export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }>; no_goal: ProjectSummary[] }
 export interface GoalDetail extends Goal { progress: Progress; children: TreeNode[] }
 
 // ---------- projects / tasks ----------

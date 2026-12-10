@@ -24,7 +24,7 @@ use crate::{
     writes::{self, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Use search or get_outline first to find where things belong before creating.";
+const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Use search or get_outline first to find where things belong before creating.";
 const ITEM_KINDS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
 const DELETABLE_KINDS: &[Kind] = &[
     Kind::Goal,
@@ -42,7 +42,7 @@ const UPDATES: &[(&str, Kind, &str)] = &[
     (
         "update_project",
         Kind::Project,
-        "Patch a project. Use {kind, id} for its parent or backlog_list_id to append to a list (null for general).",
+        "Patch a project. Use {kind, id} for its parent (null for none) or backlog_list_id to append to a list (null for general).",
     ),
     (
         "update_task",
@@ -186,7 +186,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "search",
-            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Hits are ranked by cosine score and carry kind, id, name (text for steps and comments), status, path ({kind, id, name} from the root goal down to the direct parent) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
+            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Hits are ranked by cosine score and carry kind, id, name (text for steps and comments), status, path ({kind, id, name} from the root goal, or the root project when there is no goal, down to the direct parent) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
             object_schema(
                 json!({
                     "query": { "type": "string" },
@@ -199,7 +199,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_outline",
-            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Each line is <prefix><id> <name> [status], indented two spaces per level; prefixes are G goal, P project, T task, R routine (followed by its schedule) and S step. Tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true.",
+            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Each line is <prefix><id> <name> [status], indented two spaces per level; prefixes are G goal, P project, T task, R routine (followed by its schedule) and S step. Projects (with their subtrees) and then tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true.",
             object_schema(
                 json!({
                     "include_done": { "type": "boolean", "default": false },
@@ -221,7 +221,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "create_project",
-            "Create a project under a goal or another project specified by parent {kind, id}.",
+            "Create a project under a goal or another project specified by parent {kind, id}, or with parent null or omitted for a project without a goal. An optional backlog_list_id drops it into a backlog list.",
             entity_schema(Kind::Project, true),
         ),
         tool(
@@ -631,7 +631,7 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
         let environments = json!(db::environments(&pool).await.unwrap());
         assert_eq!(environments[0], json!({ "id": 1, "name": "Home" }));
         for environment in environments.as_array().unwrap() {
@@ -699,7 +699,7 @@ mod tests {
             )
             .await
             .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
         let mcp = Mcp(pool.clone(), Default::default());
         let call = async |name: &str, args: Value| mcp.call(name, args).await;
 
@@ -813,7 +813,7 @@ mod tests {
             )
             .await
             .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
         let mcp = Mcp(pool, Default::default());
         let call = async |name: &str, args: Value| mcp.call(name, args).await;
         let id = |value: Value| value["id"].as_i64().unwrap();
@@ -936,6 +936,83 @@ mod tests {
             error.1,
             "Invalid kind 'task' for reorder_children; allowed: goal, project"
         );
+    }
+
+    #[tokio::test]
+    async fn projects_can_exist_without_a_goal() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let mcp = Mcp(pool, Default::default());
+        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let id = |value: &Value| value["id"].as_i64().unwrap();
+        let goal = call("create_goal", json!({ "name": "G" })).await.unwrap();
+        let project = call("create_project", json!({ "name": "Spring cleaning" }))
+            .await
+            .unwrap();
+        assert_eq!(project["parent"], Value::Null);
+        let p = id(&project);
+        let task = call(
+            "create_task",
+            json!({ "name": "Wash the windows", "parent": { "kind": "project", "id": p } }),
+        )
+        .await
+        .unwrap();
+        let t = id(&task);
+        call("create_task", json!({ "name": "Loose" }))
+            .await
+            .unwrap();
+        let (g, l) = (id(&goal), t + 1);
+        let outline = call("get_outline", json!({})).await.unwrap();
+        assert_eq!(
+            outline,
+            json!(format!(
+                "G{g} G [draft]\nNo goal\n  P{p} Spring cleaning [todo]\n    T{t} Wash the windows [todo]\n  T{l} Loose [todo]\n"
+            ))
+        );
+        let hierarchy = call("get_hierarchy", json!({ "kind": "task", "id": t }))
+            .await
+            .unwrap();
+        assert_eq!(
+            hierarchy,
+            json!(format!(
+                "P{p} Spring cleaning [todo]\n  T{t} Wash the windows [todo]"
+            ))
+        );
+
+        // Into a goal and back out again.
+        let moved = call(
+            "update_project",
+            json!({ "id": p, "parent": { "kind": "goal", "id": g } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved["parent"], json!({ "kind": "goal", "id": g }));
+        let moved = call("update_project", json!({ "id": p, "parent": null }))
+            .await
+            .unwrap();
+        assert_eq!(moved["parent"], Value::Null);
+        let item = call("get_item", json!({ "kind": "project", "id": p }))
+            .await
+            .unwrap();
+        assert_eq!(item["breadcrumb"], json!([]));
+        assert_eq!(item["progress"], json!({ "done": 0, "total": 1 }));
+        let goals = call("list_goals", json!({})).await.unwrap();
+        assert_eq!(goals["no_goal"][0]["name"], "Spring cleaning");
+        let error = call(
+            "update_project",
+            json!({ "id": p, "parent": { "kind": "project", "id": p } }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.1, "A project cannot be its own ancestor");
+        let error = call("delete_item", json!({ "kind": "project", "id": p }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.1, "project 1 has 1 task; move or delete them first");
     }
 
     #[test]

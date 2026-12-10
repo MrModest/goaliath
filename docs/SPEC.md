@@ -16,12 +16,12 @@ Mock-ups are in `docs/mockups/` (`web-*.png`, `mobile-*.png`). They show the **v
 
 ## Hierarchy
 
-Goal > Project (nestable) > Task > Step. A Routine sits at the same level as a Task.
+Goal > Project (nestable) > Task > Step. A Routine sits at the same level as a Task. Projects and tasks can also stand without a goal.
 
 | Type | Parent | Statuses (any change allowed) | Pin means | Icon |
 |---|---|---|---|---|
 | Goal | none | draft, formalized, in_progress, paused, blocked, done, cancelled | in the sidebar | dart / target (lucide `target`/`crosshair`) |
-| Project | a goal or a project | draft, todo, in_progress, paused, blocked, done, cancelled | in the sidebar | rocket tilted 45° to the right |
+| Project | a goal, a project or **none** | draft, todo, in_progress, paused, blocked, done, cancelled | in the sidebar | rocket tilted 45° to the right |
 | Task | a goal, a project or **none** | todo, in_progress, paused, blocked, done, cancelled | on the Board | clipboard |
 | Step | a task (required) | todo, wip, done, skip | in Focus | circle: empty, half-filled (wip), check, skip |
 | Routine | a goal or a project | draft, paused, building, accomplished, failed | in Focus on scheduled days | repeat / refresh |
@@ -48,7 +48,7 @@ At server-local midnight the job records a `fail` for every building routine tha
 ## Pages
 
 ### Sidebar (desktop)
-App name. A "New step" button (shortcut `Q`). Nav with counts: Focus, Board, Goals, Routines, Backlog. **Pinned**: pinned goals, each with its pinned projects nested under it. A pinned project whose goal isn't pinned still shows under that goal's name, which is muted and not pinned. Then "All goals →". **Task environments**: each with a count of its open Focus steps, and clicking one filters Focus. At the bottom: the theme toggle (dark by default, light available).
+App name. A "New step" button (shortcut `Q`). Nav with counts: Focus, Board, Goals, Routines, Backlog. **Pinned**: pinned goals, each with its pinned projects nested under it. A pinned project whose goal isn't pinned still shows under that goal's name, which is muted and not pinned. Pinned projects without a goal follow as top-level rows. Then "All goals →". **Task environments**: each with a count of its open Focus steps, and clicking one filters Focus. At the bottom: the theme toggle (dark by default, light available).
 
 ### Focus (`/`)
 Cards, not tables. A header with the date and counts. Environment filter chips (Anywhere, plus each environment). "Done steps hidden · show". Sections:
@@ -60,21 +60,21 @@ Cards, not tables. A header with the date and counts. Environment filter chips (
 - The right rail (desktop, wide screens only): "Pinned routines this week" (a 7-day mini grid) and "Steps coming up" (steps due in the next 30 days).
 
 ### Board (`/board`)
-Only pinned tasks. Columns: **To do | In progress | Paused / Blocked | Done / Cancelled** (the last column shows only items updated in the last 7 days). Tasks whose direct parent is a project sit inside that project's wrapper card, which shows the project's name, status and goal. A project without pinned tasks doesn't appear. A task card shows its breadcrumb (if it isn't wrapped), name, a step-progress segment bar (colored by step status), a comment count, a deadline chip and a count of its pinned steps. Drag a card between columns to change its status. Dropping it on "Paused / Blocked" or "Done / Cancelled" defaults to the first status, and an inline status dropdown on the card allows changing it. A filter: "Any goal". On mobile, the columns become tabs.
+Only pinned tasks. Columns: **To do | In progress | Paused / Blocked | Done / Cancelled** (the last column shows only items updated in the last 7 days). Tasks whose direct parent is a project sit inside that project's wrapper card, which shows the project's name, status and goal (no goal line for a project without one). A project without pinned tasks doesn't appear. A task card shows its breadcrumb (if it isn't wrapped), name, a step-progress segment bar (colored by step status), a comment count, a deadline chip and a count of its pinned steps. Drag a card between columns to change its status. Dropping it on "Paused / Blocked" or "Done / Cancelled" defaults to the first status, and an inline status dropdown on the card allows changing it. A filter: "Any goal". On mobile, the columns become tabs.
 
 ### Goals (`/goals`)
-A table grouped by status (In progress, Formalized, Draft, Paused, Blocked, then a collapsed Done / Cancelled). Columns: name (with the goal's color and pinned children), progress (done / total descendant tasks, as a bar), contents ("4 projects · 2 routines · 2 tasks"), last activity, and pin. A "+ Goal" button.
+A table grouped by status (In progress, Formalized, Draft, Paused, Blocked, then a collapsed Done / Cancelled). Columns: name (with the goal's color and pinned children), progress (done / total descendant tasks, as a bar), contents ("4 projects · 2 routines · 2 tasks"), last activity, and pin. A "No goal" group below the open goals lists projects without a parent (name, progress, status, pin), only when there are any. A "+ Goal" button.
 
 ### Routines (`/routines`)
 A table grouped by status. Columns: name with the schedule text, belongs to, this week (a 7-cell mini grid), streak, a status dropdown, and the Focus pin.
 
 ### Backlog (`/backlog`)
-Open projects and tasks (not done or cancelled) from all goals, plus tasks with no parent. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin (tasks only). Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ add task" at the bottom of each list.
+Open projects and tasks (not done or cancelled) from all goals, plus projects and tasks with no parent. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin (tasks only). Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ Add task" and "+ Add project" at the bottom of each list create them with no parent.
 
 ### Detail pages
 The shared layout: a breadcrumb, an icon and an editable title, a status dropdown, a pin button, a Markdown description (click to edit), the main content, a Comments tab, and a right panel with properties. Mobile stacks everything in a single column.
 - **Goal** (`/goals/$id`): a tree of its projects (expandable), tasks and routines in manual order (drag handles), with status, progress and pin columns. "+ Add task, project or routine".
-- **Project** (`/projects/$id`): a progress bar, then contents (tasks and sub-projects) as a list. The properties panel shows the parent and goal (both changeable).
+- **Project** (`/projects/$id`): a progress bar, then contents (tasks and sub-projects) as a list. The properties panel shows the goal and the parent (changeable, including none). A project without a goal has no breadcrumb.
 - **Task** (`/tasks/$id`): a step checklist edited in place: a status circle, inline-editable text, an environment, a due date, a pin and drag-to-reorder. An "Add a step" input parses `@env` and `today` / `tomorrow` / a weekday name into fields, e.g. "call Lena tomorrow @phone". The properties panel shows the status, the Board pin, the parent (changeable, including none), the deadline and the environments (derived).
 - **Routine** (`/routines/$id`): the schedule line, stat cards (streak, done over the last 5 weeks, success rate), and a 5-week Mon–Sun calendar. Clicking a day cycles success → fail → skip. A legend sits under the calendar. The properties panel shows the schedule (editable), belongs to, the Focus pin, today's state and created.
 - **Step**: has no page.
@@ -98,3 +98,6 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 
 ## Decisions (2026-12-09)
 - **Semantic search for agents (MCP only):** an opt-in `search` tool ranks every goal, project, task, routine, step and comment by meaning with EmbeddingGemma (CPU, multilingual), and `get_outline` and `get_hierarchy` give agents the tree as compact text, so they find where things belong before creating. The model downloads at runtime only when `GOALIATH_ACCEPT_GEMMA_TERMS=true`, never into the image. Vectors live in a disposable `embeddings.db` cache next to the main database, synced in the background after writes. The main schema gets no new tables. ONNX Runtime is loaded dynamically, because the statically linked prebuilt crashes at startup on CPUs without AVX. Details are in `docs/API.md`.
+
+## Decisions (2026-12-10)
+- **Projects can exist without a goal:** a project's parent is a goal, a project or none, like a task's. Goal-less projects show in the Backlog, in a "No goal" group on the Goals page, as top-level rows in the sidebar's Pinned section, and in `get_outline`'s "No goal" section before parentless tasks. Migration `0005` rebuilds the `projects` table to relax its CHECK; `db::migrate` runs migrations with foreign keys off because sqlx keeps every SQLite migration in a transaction.

@@ -128,9 +128,26 @@ function SidebarSections({
               )}
             </li>
           ))}
+          {data?.pinned_projects.map((project) => (
+            <li key={`project-${project.id}`}>
+              <Link
+                onClick={onNavigate}
+                to="/projects/$projectId"
+                params={{ projectId: String(project.id) }}
+              >
+                <KindIcon kind="project" />
+                <span className="sidebar-name">{project.name}</span>
+                <span className="sidebar-count">
+                  {project.progress.done}/{project.progress.total}
+                </span>
+              </Link>
+            </li>
+          ))}
         </ul>
         {isPending && <p role="status">Loading sidebar…</p>}
-        {data?.pinned.length === 0 && <p>No pinned items yet</p>}
+        {data?.pinned.length === 0 && data.pinned_projects.length === 0 && (
+          <p>No pinned items yet</p>
+        )}
         <Link className="sidebar-all-goals" to="/goals" onClick={onNavigate}>
           All goals →
         </Link>

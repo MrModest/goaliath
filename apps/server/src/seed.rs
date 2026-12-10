@@ -98,6 +98,17 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         kind: Kind::Project,
         id: german,
     });
+    let spring = new_id(
+        &mut tx,
+        Kind::Project,
+        json!({ "name": "Spring cleaning", "parent": null, "status": "todo", "pinned": true }),
+        None,
+    )
+    .await?;
+    projects.push(ParentRef {
+        kind: Kind::Project,
+        id: spring,
+    });
 
     let mut tasks = Vec::new();
     for (name, parent, status, pinned, christmas) in [
@@ -174,6 +185,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
             false,
             false,
         ),
+        ("Wash the windows", Some(projects[7]), "todo", true, false),
     ] {
         let id = new_id(&mut tx, Kind::Task, json!({
             "name": name, "parent": parent, "status": status, "pinned": pinned,

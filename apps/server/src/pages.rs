@@ -186,6 +186,19 @@ impl Data {
         projects
     }
 
+    /// Pinned projects with no goal above them, in pinned order.
+    fn pinned_goalless_projects(&self) -> Vec<&Project> {
+        let mut projects = (self.projects.values())
+            .filter(|p| {
+                p.item.pin.pinned
+                    && (self.breadcrumb(p.parent.get()).first())
+                        .is_none_or(|crumb| crumb.reference.kind != Kind::Goal)
+            })
+            .collect::<Vec<_>>();
+        projects.sort_by_key(|project| &project.item.pin.pinned_at);
+        projects
+    }
+
     fn focus_routines(&self) -> Vec<&Routine> {
         let mut routines = self
             .routines
@@ -313,7 +326,17 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
             }).collect::<Vec<_>>();
             (!goals.is_empty()).then(|| json!({ "status": status, "goals": goals }))
         }).collect::<Vec<_>>();
-    Ok(json!({ "groups": groups }))
+    let no_goal = (data.projects.values())
+        .filter(|project| project.parent.get().is_none())
+        .map(|project| {
+            let item = &project.item;
+            json!({
+                "id": item.id, "name": item.name, "status": item.status, "pinned": item.pin.pinned,
+                "labels": project.labels, "progress": data.progress(ParentRef { kind: Kind::Project, id: item.id }),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({ "groups": groups, "no_goal": no_goal }))
 }
 
 pub async fn routines(pool: &SqlitePool) -> Result<Value> {
@@ -388,8 +411,11 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
         "WITH RECURSIVE parents(kind, id, name, color, path) AS (
             SELECT 'goal', id, name, color, '' FROM goals
             UNION ALL
+            SELECT 'project', id, name, NULL, '' FROM projects
+            WHERE parent_goal_id IS NULL AND parent_project_id IS NULL AND id IS NOT ?1
+            UNION ALL
             SELECT 'project', p.id, p.name, NULL,
-                CASE WHEN a.kind = 'goal' THEN a.name ELSE a.path || ' › ' || a.name END
+                CASE WHEN a.path = '' THEN a.name ELSE a.path || ' › ' || a.name END
             FROM parents a JOIN projects p ON
                 (a.kind = 'goal' AND p.parent_goal_id = a.id)
                 OR (a.kind = 'project' AND p.parent_project_id = a.id)
@@ -535,6 +561,14 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
             })).collect::<Vec<_>>(),
         }))
     }).collect::<Vec<_>>();
+    let pinned_projects = (data.pinned_goalless_projects().iter())
+        .map(|p| {
+            json!({
+                "id": p.item.id, "name": p.item.name,
+                "progress": data.progress(ParentRef { kind: Kind::Project, id: p.item.id }),
+            })
+        })
+        .collect::<Vec<_>>();
     let environments = environments_in(&mut tx)
         .await?
         .into_iter()
@@ -551,7 +585,7 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
             "routines": data.routines.values().filter(|r| r.item.status == "building").count(),
             "backlog": backlog_members(&mut tx).await?.len(),
         },
-        "pinned": pinned, "environments": environments,
+        "pinned": pinned, "pinned_projects": pinned_projects, "environments": environments,
     }))
 }
 
