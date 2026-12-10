@@ -34,6 +34,7 @@ const MAX_TOKENS: usize = 2048;
 const BATCH: usize = 16;
 const DOCUMENT_PROMPT: &str = "title: none | text: ";
 const QUERY_PROMPT: &str = "task: search result | query: ";
+pub const DEFAULT_MIN_SCORE: f64 = 0.35;
 
 fn closed(status: &str) -> bool {
     matches!(status, "done" | "cancelled" | "accomplished" | "skip")
@@ -320,9 +321,13 @@ impl<'a> View<'a> {
         kinds: &[Kind],
         include_done: bool,
         limit: usize,
+        min_score: Option<f64>,
     ) -> Vec<Value> {
+        let min_score = min_score.unwrap_or(DEFAULT_MIN_SCORE).clamp(0.0, 1.0);
         let reference = |n: &Node| json!({ "kind": n.kind, "id": n.id, "name": n.name });
-        (ranked.into_iter())
+        ranked
+            .into_iter()
+            .take_while(|&(_, _, score)| min_score == 0.0 || score >= min_score)
             .filter_map(|(kind, id, score)| {
                 let kind = Kind::parse(&kind, "", KINDS).ok()?;
                 if !kinds.is_empty() && !kinds.contains(&kind) {
@@ -628,6 +633,7 @@ impl Index {
         kinds: &[Kind],
         limit: usize,
         include_done: bool,
+        min_score: Option<f64>,
     ) -> Result<Value> {
         if let Some(error) = self.unavailable() {
             return Err(error);
@@ -643,7 +649,13 @@ impl Index {
         let mut conn = pool.acquire().await?;
         let data = Data::load(&mut conn).await?;
         let view = View::new(&data, comments(&mut conn).await?);
-        Ok(json!(view.hits(ranked, kinds, include_done, limit)))
+        Ok(json!(view.hits(
+            ranked,
+            kinds,
+            include_done,
+            limit,
+            min_score
+        )))
     }
 }
 
@@ -765,7 +777,7 @@ mod tests {
     async fn search_is_gated_on_the_gemma_terms() {
         let pool = pool().await;
         let error = Arc::<Index>::default()
-            .search(&pool, "dentist", &[], 10, false)
+            .search(&pool, "dentist", &[], 10, false, None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -852,18 +864,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(view.hits(ranked(), &[], false, 10)),
+            ids(view.hits(ranked(), &[], false, 10, None)),
             [t.comment, t.steps[0]]
         );
         assert_eq!(
-            ids(view.hits(ranked(), &[], true, 10)),
+            ids(view.hits(ranked(), &[], true, 10, None)),
             [t.steps[1], t.loose, t.comment, t.steps[0]]
         );
         assert_eq!(
-            ids(view.hits(ranked(), &[Kind::Step], true, 1)),
+            ids(view.hits(ranked(), &[Kind::Step], true, 1, None)),
             [t.steps[1]]
         );
-        let comment = &view.hits(ranked(), &[Kind::Comment], false, 10)[0];
+        let comment = &view.hits(ranked(), &[Kind::Comment], false, 10, None)[0];
         assert_eq!(
             comment,
             &json!({
@@ -889,7 +901,42 @@ mod tests {
         .unwrap();
         let (data, comments) = view_data(&pool).await;
         let view = View::new(&data, comments);
-        assert!(view.hits(ranked(), &[], false, 10).is_empty());
+        assert!(view.hits(ranked(), &[], false, 10, None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn hits_filter_by_unrounded_score_and_allow_a_raw_override() {
+        let pool = pool().await;
+        let t = tree(&pool).await;
+        let (data, comments) = view_data(&pool).await;
+        let view = View::new(&data, comments);
+        let ranked = || {
+            vec![
+                ("goal".into(), t.goal, 1.0),
+                ("task".into(), t.task, DEFAULT_MIN_SCORE),
+                ("task".into(), t.loose, DEFAULT_MIN_SCORE - 0.0001),
+                ("step".into(), t.steps[0], -0.1),
+            ]
+        };
+        let scores = |min_score| {
+            view.hits(ranked(), &[], true, 10, min_score)
+                .into_iter()
+                .map(|hit| hit["score"].as_f64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(scores(None), [1.0, DEFAULT_MIN_SCORE]);
+        assert_eq!(
+            scores(Some(0.3)),
+            [1.0, DEFAULT_MIN_SCORE, DEFAULT_MIN_SCORE]
+        );
+        let raw = [1.0, DEFAULT_MIN_SCORE, DEFAULT_MIN_SCORE, -0.1];
+        assert_eq!(scores(Some(0.0)), raw);
+        assert_eq!(scores(Some(-1.0)), raw);
+        assert_eq!(scores(Some(2.0)), [1.0]);
+        assert!(
+            view.hits(ranked(), &[Kind::Step], true, 10, None)
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -1010,7 +1057,7 @@ No goal
     /// Run with `cargo test --release -- --ignored real_model`.
     #[tokio::test]
     #[ignore]
-    async fn real_model_ranks_demo_data() {
+    async fn real_model_calibrates_relevance_on_demo_data() {
         let pool = pool().await;
         crate::seed::demo(&pool).await.unwrap();
         let models =
@@ -1022,30 +1069,72 @@ No goal
             .sync(&mut pool.acquire().await.unwrap())
             .await
             .unwrap();
-        let top = async |query: &str| {
-            let hits = index.search(&pool, query, &[], 3, true).await.unwrap();
-            println!("{query}: {hits:#}");
-            hits.as_array()
-                .unwrap()
-                .iter()
-                .map(|h| {
-                    h["name"]
-                        .as_str()
-                        .or(h["text"].as_str())
-                        .unwrap()
-                        .to_owned()
-                })
-                .collect::<Vec<_>>()
-        };
-        let dentist = top("dentist").await;
-        assert!(
-            dentist
-                .iter()
-                .any(|n| n == "Remove wisdom teeth" || n.contains("X-ray")),
-            "{dentist:?}"
-        );
-        let german = top("Anmeldung zur Deutschprüfung").await;
-        assert!(german.iter().any(|n| n.contains("telc")), "{german:?}");
+        let positives = [
+            ("dentist", "See the surgeon"),
+            ("Zahnarzt", "Wisdom teeth consultation"),
+            ("wisdom tooth extraction", "Remove wisdom teeth"),
+            ("dental radiograph", "Get X-ray done"),
+            ("learn German", "Develop German enough"),
+            (
+                "Anmeldung zur Deutschprüfung",
+                "Register for the telc B1 exam",
+            ),
+            ("German language teacher", "Find a German tutor"),
+            ("clean the house", "Spring cleaning"),
+            ("Fenster putzen", "Wash the windows"),
+            ("bank paperwork", "Send the residence permit to the bank"),
+            (
+                "marriage certificate translation",
+                "Translate the marriage certificate",
+            ),
+            ("Einbürgerung", "Get citizenship"),
+            ("mount a mirror", "Hang the mirror"),
+            (
+                "take the kids to see animals",
+                "Plan a zoo day over the holidays",
+            ),
+            ("Reise nach Japan", "Trip to Japan with the family"),
+            ("new soup recipe", "Try a new soup recipe"),
+            ("learn how to swim", "Learn to swim properly"),
+            ("grow plants on the balcony", "Plant boxes"),
+            ("get to bed before midnight", "In bed by 23:30"),
+            (
+                "collect a package",
+                "Pick up the parcel, post office closes at 13:00",
+            ),
+        ];
+        let negatives = [
+            "buy a car",
+            "learn guitar",
+            "tax return",
+            "birthday party",
+            "fix the bike",
+            "renew car insurance",
+            "replace the printer cartridge",
+            "adopt a dog",
+            "buy concert tickets",
+            "book a ski lesson",
+        ];
+        for (query, expected) in positives {
+            let hits = index
+                .search(&pool, query, &[], 10, true, None)
+                .await
+                .unwrap();
+            assert!(
+                hits.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|hit| hit["name"] == expected || hit["text"] == expected),
+                "{query:?} missed {expected:?}: {hits}"
+            );
+        }
+        for query in negatives {
+            let hits = index
+                .search(&pool, query, &[], 10, true, None)
+                .await
+                .unwrap();
+            assert!(hits.as_array().unwrap().len() <= 1, "{query:?}: {hits}");
+        }
         let _ = std::fs::remove_file(cache);
     }
 }

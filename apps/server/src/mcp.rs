@@ -186,12 +186,13 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "search",
-            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Hits are ranked by cosine score and carry kind, id, name (text for steps and comments), status, path ({kind, id, name} from the root goal, or the root project when there is no goal, down to the direct parent) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
+            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, id, name (text for steps and comments), status, path ({kind, id, name} from the root goal, or the root project when there is no goal, down to the direct parent) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
             object_schema(
                 json!({
                     "query": { "type": "string" },
                     "kinds": { "type": "array", "items": { "type": "string", "enum": search::KINDS } },
                     "limit": { "type": "integer", "default": 10, "minimum": 1, "maximum": 50 },
+                    "min_score": { "type": "number", "default": search::DEFAULT_MIN_SCORE, "description": "Minimum cosine score, clamped to 0–1. Use 0 for raw ranked matches." },
                     "include_done": { "type": "boolean", "default": false },
                 }),
                 &["query"],
@@ -367,8 +368,9 @@ impl Mcp {
                 }
                 let include_done =
                     optional(&args, "include_done", "a boolean")?.unwrap_or_default();
+                let min_score = optional::<f64>(&args, "min_score", "a number")?;
                 self.1
-                    .search(pool, &query, &kinds, limit, include_done)
+                    .search(pool, &query, &kinds, limit, include_done, min_score)
                     .await
             }
             "get_outline" => {

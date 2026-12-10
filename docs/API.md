@@ -448,7 +448,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `list_environments` | | `{id: Id, name: string}[]` |
 | `get_item` | `kind: ItemKind, id: Id` | The matching detail type |
 | `search_tasks` | `q: string` | Up to 20 open tasks, most recently updated first. An empty query matches all open tasks. |
-| `search` | `query: string, kinds?: SearchKind[], limit?: number (1–50, default 10), include_done?: boolean` | `SearchHit[]`, best first. See "Semantic search" below. |
+| `search` | `query: string, kinds?: SearchKind[], limit?: number (1–50, default 10), min_score?: number (default 0.35), include_done?: boolean` | `SearchHit[]`, best first. See "Semantic search" below. |
 | `get_outline` | `include_done?: boolean, steps?: boolean, root?: {kind: ItemKind, id: Id}` | Text outline of the whole hierarchy or of `root`'s subtree. |
 | `get_hierarchy` | `kind: SearchKind, id: Id` | Text: the item's ancestor chain from the root down to the item. |
 | `create_goal` | `CreateGoal` | `Goal` |
@@ -508,6 +508,8 @@ type SearchHit = {
 ```
 
 Ranking is pure semantic cosine similarity. There is no keyword fusion. The model is EmbeddingGemma 300M (fastembed `EmbeddingGemma300MQ4`, 4-bit ONNX, 768 dimensions, CPU). It is multilingual, so a German query finds English items. Documents use the prompt `title: none | text: …` and queries use `task: search result | query: …`. Inputs are truncated to 2048 tokens. Each goal, project, task, routine, step and comment is one document. Its text names the kind and includes the ancestor names, the labels and the description, e.g. `Task: Register for the telc B1 exam. In: Get citizenship › Pass telc B1 test. Labels: paperwork. …`. A step's path ends with its task, and a comment's path ends with its owner.
+
+Search keeps hits whose unrounded cosine score is at least **0.35** by default. This cutoff was calibrated on English, German and paraphrased queries against the demo data. `min_score` overrides the cutoff and is clamped to 0–1. Use `min_score: 0` (CLI `--min-score 0`) to get raw ranked matches. `limit` caps the number of hits after filtering. An empty array is valid. Use `get_outline` to browse.
 
 Unless `include_done` is true, hits that are closed, or that sit under a closed ancestor, are dropped. Closed has the same meaning as in the outline. `kinds` restricts the kinds returned. Hits for items deleted since the last index sync are dropped too.
 
