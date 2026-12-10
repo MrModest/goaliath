@@ -103,6 +103,10 @@ function FocusPage() {
       .filter(routineOpen).length ?? 0
   const pinned =
     data?.pinned.flatMap((group) => group.steps).filter(open).length ?? 0
+  // Empty sections are hidden; with "Show" on, a section stays while it still has done items to show.
+  const showDue = due.length > 0 || (showDone && !!data?.due.length)
+  const showRoutines = routines > 0 || (showDone && !!data?.routines.length)
+  const showPinned = pinned > 0 || (showDone && !!data?.pinned.length)
 
   function reportError(error: Error) {
     setWriteError(error.message)
@@ -192,7 +196,10 @@ function FocusPage() {
         )}
         {data && (
           <div className="focus-sections" ref={sectionsList}>
-            {(!env || data.due.length > 0) && (
+            {!showDue && !showRoutines && !showPinned && (
+              <p key="empty" className="focus-empty">Nothing to focus on right now.</p>
+            )}
+            {showDue && (
               <section key="due" aria-labelledby="focus-due">
                 <h2 id="focus-due" className="focus-section-heading">
                   <CalendarDays size={14} aria-hidden="true" /> Due
@@ -209,12 +216,10 @@ function FocusPage() {
                       onError={reportError}
                     />
                   ))}
-                  {!due.length && (!showDone || !data.due.length) && (
-                    <p className="focus-empty">No steps due.</p>
-                  )}
                 </div>
               </section>
             )}
+            {showRoutines && (
             <section key="routines" aria-labelledby="focus-routines">
               <h2 id="focus-routines" className="focus-section-heading">
                 <KindIcon kind="routine" size={14} /> Routines today
@@ -229,15 +234,10 @@ function FocusPage() {
                     onError={reportError}
                   />
                 ))}
-                {!data.routines.length && (
-                  <p className="focus-empty">No routines scheduled.</p>
-                )}
-                {!!data.routines.length && !routines && !showDone && (
-                  <p className="focus-empty">All routines done for today ✓</p>
-                )}
               </div>
             </section>
-            {(!env || data.pinned.length > 0) && (
+            )}
+            {showPinned && (
               <section key="pinned" aria-labelledby="focus-pinned">
                 <h2 id="focus-pinned" className="focus-section-heading">
                   <Pin size={14} aria-hidden="true" /> Pinned
@@ -255,9 +255,6 @@ function FocusPage() {
                       onError={reportError}
                     />
                   ))}
-                  {!pinned && (!showDone || !data.pinned.length) && (
-                    <p className="focus-empty">No pinned steps.</p>
-                  )}
                 </div>
               </section>
             )}
