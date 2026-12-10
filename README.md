@@ -49,13 +49,13 @@ The first start downloads the model, about 210 MB, from Hugging Face, so it need
 
 ## CLI
 
-Download the binary for your device from [GitHub Releases](https://github.com/MrModest/goaliath/releases), then put it on your PATH. Files are named `goaliath-cli-<version>-<target>`, and `SHA256SUMS` lists their checksums. For example, on x86-64 Linux:
+Install the latest release on Linux or macOS (x86-64 or ARM) into `~/.local/bin`:
 
 ```sh
-chmod +x goaliath-cli-0.1.0-x86_64-unknown-linux-musl
-mkdir -p ~/.local/bin
-mv goaliath-cli-0.1.0-x86_64-unknown-linux-musl ~/.local/bin/goaliath-cli
+curl -fsSL https://raw.githubusercontent.com/MrModest/goaliath/refs/heads/main/apps/cli/install.sh | sh
 ```
+
+The script picks the binary for your OS and CPU, checks it against `SHA256SUMS`, and installs it as `goaliath-cli`. Set `GOALIATH_VERSION=0.9.1` to pin a version, or `GOALIATH_INSTALL_DIR` to install elsewhere. Run it again to update. To install by hand, download `goaliath-cli-<version>-<target>` from [GitHub Releases](https://github.com/MrModest/goaliath/releases) and put it on your PATH.
 
 You can also install from source with `cargo install --locked --git https://github.com/MrModest/goaliath goaliath-cli` or `cargo install --locked --path apps/cli` from this checkout.
 
