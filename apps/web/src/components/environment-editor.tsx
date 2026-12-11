@@ -1,24 +1,26 @@
-import { type Ref } from "react"
+import { useState, type RefObject } from "react"
 import { Button } from "@workspace/ui/components/button"
+import { PortalContainer } from "@workspace/ui/components/popover"
 import {
   useCreateEnvironment,
   useDeleteEnvironment,
   useUpdateEnvironment,
 } from "@/lib/api"
 import type { Environment } from "@/lib/api-types"
+import { EnvironmentIconPicker } from "./environment-icon-picker"
 
 export function EnvironmentEditor({
   dialog,
   environments,
 }: {
-  dialog: Ref<HTMLDialogElement>
+  dialog: RefObject<HTMLDialogElement | null>
   environments: Environment[]
 }) {
   const create = useCreateEnvironment()
   return (
     <dialog
       ref={dialog}
-      className="new-step-dialog"
+      className="new-step-dialog w-[calc(100%-32px)]"
       aria-labelledby="edit-environments-title"
     >
       <div className="dialog-heading">
@@ -29,18 +31,22 @@ export function EnvironmentEditor({
           </Button>
         </form>
       </div>
-      <div className="mt-4 grid gap-3">
-        {environments.map((environment) => (
-          <EnvironmentRow
-            key={JSON.stringify([
-              environment.id,
-              environment.name,
-            ])}
-            environment={environment}
-          />
-        ))}
-        <EnvironmentForm label="Add" mutation={create} />
-      </div>
+      <PortalContainer.Provider value={dialog}>
+        <div className="mt-4 grid gap-3">
+          {environments.map((environment) => (
+            <EnvironmentRow
+              key={JSON.stringify([
+                environment.id,
+                environment.name,
+                environment.icon,
+                environment.color,
+              ])}
+              environment={environment}
+            />
+          ))}
+          <EnvironmentForm label="Add" mutation={create} />
+        </div>
+      </PortalContainer.Provider>
     </dialog>
   )
 }
@@ -97,10 +103,14 @@ function EnvironmentForm({
   removing?: boolean
   children?: React.ReactNode
 }) {
+  const [appearance, setAppearance] = useState({
+    icon: environment?.icon ?? null,
+    color: environment?.color ?? null,
+  })
   const busy = mutation.isPending || removing
   return (
     <form
-      className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2"
+      className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2"
       aria-label={environment ? `Edit ${environment.name}` : "Add environment"}
       onSubmit={async (event) => {
         event.preventDefault()
@@ -109,15 +119,21 @@ function EnvironmentForm({
         const name = String(fields.get("name")).trim()
         if (busy || !name) return
         try {
-          await mutation.mutateAsync({ name })
+          await mutation.mutateAsync({ name, ...appearance })
           if (!environment) {
             form.reset()
+            setAppearance({ icon: null, color: null })
           }
         } catch {
           // The mutation error is shown below the inputs.
         }
       }}
     >
+      <EnvironmentIconPicker
+        value={appearance}
+        onChange={setAppearance}
+        disabled={busy}
+      />
       <input
         name="name"
         aria-label="Name"

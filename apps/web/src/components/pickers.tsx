@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react"
-import { CalendarDays, Clock, MapPin } from "lucide-react"
+import { CalendarDays, Clock } from "lucide-react"
 import { cn } from "@workspace/ui/lib/utils"
 import { Calendar } from "@workspace/ui/components/calendar"
 import {
@@ -273,15 +273,15 @@ export function EnvMultiSelect({
       >
         {chosen.length ? (
           <span className="flex items-center gap-1" aria-hidden="true">
-            {chosen.map(({ id, name }) => (
-              <EnvironmentIcon key={id} name={name} />
+            {chosen.map(({ id, icon, color }) => (
+              <EnvironmentIcon key={id} icon={icon} color={color} />
             ))}
             {variant === "field" && chosen.length === 1 && (
               <span>{chosen[0].name}</span>
             )}
           </span>
         ) : variant === "chip" ? (
-          <MapPin size={14} aria-hidden="true" />
+          <EnvironmentIcon icon={null} color={null} />
         ) : (
           <span data-placeholder>Anywhere</span>
         )}
@@ -289,9 +289,9 @@ export function EnvMultiSelect({
       <SelectContent>
         <SelectGroup>
           <SelectLabel>Environments</SelectLabel>
-          {environments.map(({ id, name }) => (
+          {environments.map(({ id, name, icon, color }) => (
             <SelectItem key={id} value={id} indicator="checkbox">
-              <EnvironmentIcon name={name} size={16} />
+              <EnvironmentIcon icon={icon} color={color} size={16} />
               {name}
             </SelectItem>
           ))}

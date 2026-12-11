@@ -57,7 +57,8 @@ export interface Routine {
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Comment { id: Id; body: string; created_at: Timestamp; updated_at: Timestamp }
-export interface Environment { id: Id; name: string }
+export type EnvironmentColor = 'orange' | 'blue' | 'teal' | 'violet' | 'slate' | 'amber' | 'rose' | 'green';
+export interface Environment { id: Id; name: string; icon: string | null; color: EnvironmentColor | null }
 export interface BacklogList { id: Id; name: string; position: number }
 
 /** A stored routine tick. Lists hold only these: a missing past date is skip, and today without one is pending when `scheduled_today`. */
@@ -100,7 +101,7 @@ export interface SetTick { value: TickValue }
 export interface CreateComment { body: string }
 export type UpdateComment = CreateComment;
 
-export interface CreateEnvironment { name: string }
+export interface CreateEnvironment { name: string; icon?: string | null; color?: EnvironmentColor | null }
 export type UpdateEnvironment = Partial<CreateEnvironment>;
 
 export interface CreateBacklogList { name: string }

@@ -40,7 +40,7 @@ export function EnvChip({
         aria-label={showName ? undefined : environment.name}
         aria-hidden={showName || undefined}
       >
-        <EnvironmentIcon name={environment.name} />
+        <EnvironmentIcon icon={environment.icon} color={environment.color} />
       </span>
       {showName && <span>{environment.name}</span>}
     </span>

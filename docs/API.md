@@ -81,7 +81,8 @@ export interface Routine {
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Comment { id: Id; body: string; created_at: Timestamp; updated_at: Timestamp }
-export interface Environment { id: Id; name: string }
+export type EnvironmentColor = 'orange' | 'blue' | 'teal' | 'violet' | 'slate' | 'amber' | 'rose' | 'green';
+export interface Environment { id: Id; name: string; icon: string | null; color: EnvironmentColor | null }
 export interface BacklogList { id: Id; name: string; position: number }
 
 /** A stored routine tick. Lists hold only these: a missing past date is skip, and today without one is pending when `scheduled_today`. */
@@ -123,7 +124,7 @@ export interface SetTick { value: TickValue }
 export interface CreateComment { body: string }
 export type UpdateComment = CreateComment;
 
-export interface CreateEnvironment { name: string }
+export interface CreateEnvironment { name: string; icon?: string | null; color?: EnvironmentColor | null }
 export type UpdateEnvironment = Partial<CreateEnvironment>;
 
 export interface CreateBacklogList { name: string }
@@ -320,6 +321,8 @@ export interface RoutineDetail extends Routine {
 
 Create defaults: goal `draft`/`violet`, project `todo`, task `todo` with no parent, step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
 
+**Task environment appearance.** REST returns `icon` and `color` for each environment, including environments in the sidebar. The optional `icon` field stores a Phosphor icon name and must match `^[A-Z][A-Za-z0-9]{1,40}$` or be `null`. The client checks whether the icon exists. The optional `color` field accepts `orange`, `blue`, `teal`, `violet`, `slate`, `amber`, `rose`, `green` or `null`. Both default to `null` on create. On PATCH, omit a field to retain it or send `null` to restore its default. The web app uses a MapPin icon and a muted tone for the respective defaults.
+
 **Item deletes.** A goal or project can be deleted only after its child projects, tasks and routines have been moved or deleted. REST returns `409` with an error such as `{"error":"goal 3 has 2 projects, 3 tasks, 1 routine; move or delete them first"}`. Deleting an empty goal or project also deletes its comments. Deleting a task also deletes its steps, their environment assignments, and its comments. Deleting a routine also deletes its ticks and comments. Deleting a step also deletes its environment assignments.
 
 **Step moves.** PATCH a step with a different `task_id` to append it to the destination task.
@@ -487,7 +490,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 
 `ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone project or task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` and `spaces` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them (`get_item` adds `effective_spaces` and `inherited_spaces`).
 
-The web UI derives environment icons from their names.
+MCP and CLI environment objects contain only `id` and `name`.
 
 Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups have `task: {id, name, status, deadline}` and `steps: [{id, text, status, due}]`. Routine groups have `parent: {kind, id, name, status, color?}` and `routines: [{id, name, status, today}]`, where `today` is an `EffectiveTick` value.
 

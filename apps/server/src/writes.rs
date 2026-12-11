@@ -45,11 +45,16 @@ const STEP_STATUSES: &[&str] = &["todo", "wip", "done", "skip"];
 const COLORS: &[&str] = &[
     "red", "orange", "yellow", "green", "teal", "blue", "violet", "pink",
 ];
+const ENVIRONMENT_COLORS: &[&str] = &[
+    "orange", "blue", "teal", "violet", "slate", "amber", "rose", "green",
+];
+const ICON_PATTERN: &str = "^[A-Z][A-Za-z0-9]{1,40}$";
 pub const TICK_VALUES: &[&str] = &["success", "fail", "skip"];
 
 #[derive(Clone, Copy)]
 enum Input {
     Text,
+    Icon,
     Choice(&'static [&'static str]),
     Flag,
     Integer,
@@ -66,7 +71,7 @@ enum Input {
 impl Input {
     fn expected(self) -> &'static str {
         match self {
-            Self::Text | Self::Choice(_) | Self::Date | Self::Time => "a string",
+            Self::Text | Self::Icon | Self::Choice(_) | Self::Date | Self::Time => "a string",
             Self::Flag => "a boolean",
             Self::Integer => "an integer",
             Self::Positive => "a positive integer",
@@ -142,7 +147,11 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
             field("anchor_date", Date),
             nullable("time", Time),
         ],
-        Kind::Environment => vec![required("name", Text)],
+        Kind::Environment => vec![
+            required("name", Text),
+            nullable("icon", Icon),
+            nullable("color", Choice(ENVIRONMENT_COLORS)),
+        ],
         Kind::BacklogList => {
             let mut fields = vec![required("name", Text)];
             if !creating {
@@ -184,6 +193,7 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
     for field in fields(kind, creating) {
         let mut schema = match field.input {
             Text => json!({ "type": "string" }),
+            Icon => json!({ "type": "string", "pattern": ICON_PATTERN }),
             Choice(options) => json!({ "type": "string", "enum": options }),
             Flag => json!({ "type": "boolean" }),
             Integer => json!({ "type": "integer" }),
@@ -468,6 +478,16 @@ async fn columns(
                             return Err(Error::invalid(format!("{name} must not be empty")));
                         }
                         value = json!(text);
+                    }
+                }
+                Input::Icon => {
+                    let icon = value.as_str().ok_or_else(invalid)?;
+                    let bytes = icon.as_bytes();
+                    if !(2..=41).contains(&bytes.len())
+                        || !bytes[0].is_ascii_uppercase()
+                        || !bytes[1..].iter().all(u8::is_ascii_alphanumeric)
+                    {
+                        return Err(Error::invalid(format!("icon must match {ICON_PATTERN}")));
                     }
                 }
                 Input::Choice(options) => {
@@ -1128,6 +1148,68 @@ pub async fn tick(
 mod tests {
     use super::*;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    #[tokio::test]
+    async fn environment_appearance_is_validated_and_nullable() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let kind = Kind::Environment;
+        let created = create(
+            &pool,
+            kind,
+            json!({
+                "name": "Test", "icon": "Invented42", "color": "amber"
+            }),
+        )
+        .await
+        .unwrap();
+        let id = created["id"].as_i64().unwrap();
+        assert_eq!(
+            created,
+            json!({
+                "id": id, "name": "Test", "icon": "Invented42", "color": "amber"
+            })
+        );
+
+        for (field, value) in [
+            ("icon", json!("house")),
+            ("icon", json!("A")),
+            ("icon", json!("A".repeat(42))),
+            ("icon", json!("House-Icon")),
+            ("icon", json!("House ")),
+            ("icon", json!(42)),
+            ("color", json!("#112233")),
+            ("color", json!("Blue")),
+        ] {
+            let error = create(&pool, kind, json!({ "name": "Bad", (field): value }))
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+            assert!(error.1.contains(field));
+            let error = update(&pool, kind, id, json!({ (field): value }))
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+            assert!(error.1.contains(field));
+        }
+
+        let renamed = update(&pool, kind, id, json!({ "name": "Renamed" }))
+            .await
+            .unwrap();
+        assert_eq!(renamed["icon"], "Invented42");
+        assert_eq!(renamed["color"], "amber");
+        let cleared = update(&pool, kind, id, json!({ "icon": null, "color": null }))
+            .await
+            .unwrap();
+        assert_eq!(
+            cleared,
+            json!({ "id": id, "name": "Renamed", "icon": null, "color": null })
+        );
+    }
 
     #[tokio::test]
     async fn delete_guards_goals_and_projects_with_children() {

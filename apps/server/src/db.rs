@@ -249,7 +249,9 @@ pub struct Routine {
 #[derive(FromRow, Serialize)]
 pub struct Environment {
     pub id: i64,
-    name: String,
+    pub name: String,
+    icon: Option<String>,
+    color: Option<String>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -508,7 +510,7 @@ mod tests {
         "backlog_lists",
     ];
 
-    async fn pool_at_0004() -> SqlitePool {
+    async fn pool_at(version: i64) -> SqlitePool {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -522,11 +524,66 @@ mod tests {
         migrator.migrations = migrator
             .migrations
             .iter()
-            .filter(|m| m.version <= 4)
+            .filter(|m| m.version <= version)
             .cloned()
             .collect();
-        migrator.run(&pool).await.unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        migrator.run(&mut *conn).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
         pool
+    }
+
+    #[tokio::test]
+    async fn environment_icon_migration_backfills_known_names_and_aliases() {
+        let pool = pool_at(6).await;
+        sqlx::query(
+            "INSERT INTO environments (name) VALUES
+             ('Something'), (' HOUSE '), ('Desk'), ('CALLS'), ('Outside'), ('Work'),
+             ('Shopping'), ('Driving'), ('Garden'), ('Other')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate(&pool).await.unwrap();
+        let actual: Vec<_> = environments(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|env| (env.name, env.icon, env.color))
+            .collect();
+        let expected = [
+            ("Home", Some("House"), Some("orange")),
+            ("Computer", Some("Laptop"), Some("blue")),
+            ("Phone", Some("Phone"), Some("teal")),
+            ("Town", Some("City"), Some("violet")),
+            ("Something", None, None),
+            (" HOUSE ", Some("House"), Some("orange")),
+            ("Desk", Some("Laptop"), Some("blue")),
+            ("CALLS", Some("Phone"), Some("teal")),
+            ("Outside", Some("City"), Some("violet")),
+            ("Work", Some("Buildings"), Some("slate")),
+            ("Shopping", Some("ShoppingCart"), Some("amber")),
+            ("Driving", Some("Car"), Some("rose")),
+            ("Garden", Some("Tree"), Some("green")),
+            ("Other", Some("MapPin"), None),
+        ]
+        .map(|(name, icon, color)| {
+            (
+                name.to_owned(),
+                icon.map(str::to_owned),
+                color.map(str::to_owned),
+            )
+        });
+        assert_eq!(actual, expected);
     }
 
     /// Every row of every table, as JSON text in rowid order.
@@ -549,7 +606,7 @@ mod tests {
 
     #[tokio::test]
     async fn parentless_projects_migration_keeps_every_row_and_link() {
-        let pool = pool_at_0004().await;
+        let pool = pool_at(4).await;
         for sql in [
             "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
             "INSERT INTO backlog_lists (id, name) VALUES (1, 'List')",
@@ -609,7 +666,7 @@ mod tests {
 
     #[tokio::test]
     async fn parentless_projects_migration_refuses_to_run_with_foreign_keys_on() {
-        let pool = pool_at_0004().await;
+        let pool = pool_at(4).await;
         sqlx::query("INSERT INTO goals (id, name) VALUES (1, 'Goal')")
             .execute(&pool)
             .await

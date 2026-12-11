@@ -32,7 +32,7 @@ Common fields: `name`, `description` (Markdown), `status`, `pinned` + `pinned_at
 - A Goal also has a `color`, picked from a small palette. Its color tints the goal's icon everywhere.
 - A Task also has an optional `deadline` (a date).
 - A Step has `text`, an optional `due` date, zero or more environments (`environment_ids`) and a `position` (manual order within its task).
-- A Task environment has a `name` (such as Home, Computer, Phone or Town); the UI derives its icon from that name. It is a user-editable list, and **only steps carry them** (multi-choice). Tasks, projects and goals show no environments.
+- A Task environment stores a `name` (such as Home, Computer, Phone or Town), an optional Phosphor icon name and an optional palette color. Edit task environments lets users choose the duotone icon and color for each row, including new environments. Migration `0007` backfills names recognized by the old icon matcher. Environments without a stored icon use MapPin, and a missing color uses the muted foreground. MCP and CLI expose the environment ID and name. **Only steps carry environments**, and a step can have more than one. Tasks, projects and goals show no environments.
 - A Routine also has a schedule: `weekdays` (a set of Mon to Sun), `every_n_weeks` (default 1, an anchor date for "every other Sat") and an optional `time` (shown only). It also has ticks.
 - A Backlog list has a `name`, a `position`, and ordered items, each a project or a task. An item belongs to at most one list. An item in no list sits in the general Backlog, ordered by a `backlog_position`.
 

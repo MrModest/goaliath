@@ -173,7 +173,7 @@ function SidebarSections({
                 activeOptions={{ exact: true, includeSearch: true }}
                 activeProps={{ className: "active" }}
               >
-                <EnvironmentIcon name={environment.name} size={18} />
+                <EnvironmentIcon icon={environment.icon} color={environment.color} size={18} />
                 <span className="sidebar-name">{environment.name}</span>
                 <span className="sidebar-count">{environment.count}</span>
               </Link>

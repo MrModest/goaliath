@@ -364,7 +364,14 @@ impl Mcp {
             "list_spaces" => pages::spaces(pool).await,
             "list_goals" => pages::goals(pool).await,
             "list_routines" => pages::routines(pool).await,
-            "list_environments" => Ok(json!(db::environments(pool).await?)),
+            "list_environments" => {
+                let environments = db::environments(pool)
+                    .await?
+                    .into_iter()
+                    .map(|env| json!({ "id": env.id, "name": env.name }))
+                    .collect::<Vec<_>>();
+                Ok(json!(environments))
+            }
             "get_item" => pages::detail(pool, kind(&args, name, ITEM_KINDS)?, id()?).await,
             "search_tasks" => {
                 let q = argument::<String>(&args, "q", "a string")?;
@@ -669,30 +676,17 @@ mod tests {
             .await
             .unwrap();
         crate::db::migrate(&pool).await.unwrap();
-        let environments = json!(db::environments(&pool).await.unwrap());
-        assert_eq!(environments[0], json!({ "id": 1, "name": "Home" }));
-        for environment in environments.as_array().unwrap() {
-            assert_eq!(environment.as_object().unwrap().len(), 2);
-        }
-        let created = writes::create(&pool, Kind::Environment, json!({ "name": "Test" }))
-            .await
-            .unwrap();
-        assert_eq!(created.as_object().unwrap().len(), 2);
-        let updated = writes::update(
-            &pool,
-            Kind::Environment,
-            created["id"].as_i64().unwrap(),
-            json!({ "name": "Renamed" }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(updated["name"], "Renamed");
-        assert_eq!(updated.as_object().unwrap().len(), 2);
         let focus = pages::focus(&pool, None, false, false).await.unwrap();
         let mcp = Mcp(pool, Default::default());
+        let environments = mcp.call("list_environments", json!({})).await.unwrap();
         assert_eq!(
-            mcp.call("list_environments", json!({})).await.unwrap(),
-            json!(db::environments(&mcp.0).await.unwrap())
+            environments,
+            json!([
+                { "id": 1, "name": "Home" },
+                { "id": 2, "name": "Computer" },
+                { "id": 3, "name": "Phone" },
+                { "id": 4, "name": "Town" }
+            ])
         );
         assert_eq!(
             mcp.call("get_focus", json!({ "compact": false }))
@@ -701,7 +695,11 @@ mod tests {
             focus
         );
         let old_field = ["emo", "ji"].concat();
-        assert!(!focus.to_string().contains(&format!("\"{old_field}\":")));
+        for output in [focus, environments] {
+            for field in [old_field.as_str(), "icon", "color"] {
+                assert!(!output.to_string().contains(&format!("\"{field}\":")));
+            }
+        }
     }
 
     #[test]
