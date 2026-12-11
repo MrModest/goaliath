@@ -59,7 +59,8 @@ enum Input {
     Parent,
     Weekdays,
     EnvironmentIds,
-    Labels,
+    /// `labels` or `spaces`: the field name is also the table.
+    Tags,
 }
 
 impl Input {
@@ -72,7 +73,7 @@ impl Input {
             Self::Parent => "an object",
             Self::Weekdays => "an array of integers from 1 to 7",
             Self::EnvironmentIds => "an array of integers",
-            Self::Labels => "an array of strings",
+            Self::Tags => "an array of strings",
         }
     }
 }
@@ -167,7 +168,7 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
         ]);
     }
     if matches!(kind, Kind::Goal | Kind::Project | Kind::Task) {
-        fields.push(field("labels", Labels));
+        fields.extend([field("labels", Tags), field("spaces", Tags)]);
     }
     fields
 }
@@ -196,7 +197,7 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
                 &["kind", "id"],
             ),
             EnvironmentIds => json!({ "type": "array", "items": { "type": "integer" } }),
-            Labels => json!({ "type": "array", "items": { "type": "string" } }),
+            Tags => json!({ "type": "array", "items": { "type": "string" } }),
             Weekdays => {
                 json!({ "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 } })
             }
@@ -216,6 +217,9 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
             "task_id" => Some("Move the step to the end of this task."),
             "labels" => Some(
                 "Replaces the whole set of labels. Whitespace inside a label becomes '-'; labels match case-insensitively and reuse the existing casing. Send [] to clear it.",
+            ),
+            "spaces" => Some(
+                "Replaces the item's own spaces (scopes such as homelab or household), normalized like labels. Children inherit them: an item's effective spaces are its own plus every ancestor's, and a child can add spaces but not remove inherited ones. Send [] to clear it.",
             ),
             _ => None,
         } {
@@ -291,23 +295,23 @@ type Columns = Vec<(&'static str, Value)>;
 #[derive(Default)]
 struct Relations {
     environment_ids: Option<Vec<i64>>,
-    labels: Option<Vec<String>>,
+    tags: Vec<(&'static str, Vec<String>)>,
 }
 
 const MAX_LABEL_LEN: usize = 50;
 
-/// Trims each label, joins inner whitespace with '-', and drops case-insensitive duplicates
-/// (the first spelling wins). Shared by REST and MCP.
-pub fn normalize_labels(labels: Vec<String>) -> Result<Vec<String>> {
+/// Trims each label or space name, joins inner whitespace with '-', and drops case-insensitive
+/// duplicates (the first spelling wins). `field` is `labels` or `spaces`. Shared by REST and MCP.
+pub fn normalize_labels(field: &str, labels: Vec<String>) -> Result<Vec<String>> {
     let mut result: Vec<String> = Vec::new();
     for label in labels {
         let label = label.split_whitespace().collect::<Vec<_>>().join("-");
         if label.is_empty() {
-            return Err(Error::invalid("labels must not be empty"));
+            return Err(Error::invalid(format!("{field} must not be empty")));
         }
         if label.chars().count() > MAX_LABEL_LEN {
             return Err(Error::invalid(format!(
-                "labels must be at most {MAX_LABEL_LEN} characters"
+                "{field} must be at most {MAX_LABEL_LEN} characters"
             )));
         }
         if !result
@@ -320,39 +324,57 @@ pub fn normalize_labels(labels: Vec<String>) -> Result<Vec<String>> {
     Ok(result)
 }
 
+/// The link column of `labels` or `spaces`.
+fn tag_id(table: &str) -> &'static str {
+    if table == "spaces" {
+        "space_id"
+    } else {
+        "label_id"
+    }
+}
+
+/// Replaces an item's `labels` or `spaces` (`table`) with `names`.
 pub async fn replace_labels(
     conn: &mut SqliteConnection,
     kind: Kind,
     id: i64,
-    labels: Vec<String>,
+    table: &str,
+    names: Vec<String>,
 ) -> Result<()> {
     let column = kind.comment_column()?;
-    sqlx::query(&format!("DELETE FROM item_labels WHERE {column} = ?"))
+    let tag_id = tag_id(table);
+    sqlx::query(&format!("DELETE FROM item_{table} WHERE {column} = ?"))
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    for label in labels {
-        sqlx::query("INSERT INTO labels (name) VALUES (?) ON CONFLICT (name) DO NOTHING")
-            .bind(&label)
-            .execute(&mut *conn)
-            .await?;
+    for name in names {
         sqlx::query(&format!(
-            "INSERT INTO item_labels (label_id, {column}) SELECT id, ? FROM labels WHERE name = ?"
+            "INSERT INTO {table} (name) VALUES (?) ON CONFLICT (name) DO NOTHING"
+        ))
+        .bind(&name)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(&format!(
+            "INSERT INTO item_{table} ({tag_id}, {column}) SELECT id, ? FROM {table} WHERE name = ?"
         ))
         .bind(id)
-        .bind(&label)
+        .bind(&name)
         .execute(&mut *conn)
         .await?;
     }
     drop_unused_labels(conn).await
 }
 
+/// Deletes labels and spaces that no item uses.
 async fn drop_unused_labels(conn: &mut SqliteConnection) -> Result<()> {
-    sqlx::query(
-        "DELETE FROM labels WHERE NOT EXISTS (SELECT 1 FROM item_labels WHERE label_id = labels.id)",
-    )
-    .execute(conn)
-    .await?;
+    for table in ["labels", "spaces"] {
+        let tag_id = tag_id(table);
+        sqlx::query(&format!(
+            "DELETE FROM {table} WHERE NOT EXISTS (SELECT 1 FROM item_{table} WHERE {tag_id} = {table}.id)"
+        ))
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(())
 }
 
@@ -365,8 +387,8 @@ async fn write_relations(
     if let Some(ids) = relations.environment_ids {
         replace_step_environments(conn, id, ids).await?;
     }
-    if let Some(labels) = relations.labels {
-        replace_labels(conn, kind, id, labels).await?;
+    for (table, names) in relations.tags {
+        replace_labels(conn, kind, id, table, names).await?;
     }
     Ok(())
 }
@@ -478,9 +500,9 @@ async fn columns(
                         Some(serde_json::from_value(value).map_err(|_| invalid())?);
                     continue;
                 }
-                Input::Labels => {
-                    let labels = serde_json::from_value(value).map_err(|_| invalid())?;
-                    relations.labels = Some(normalize_labels(labels)?);
+                Input::Tags => {
+                    let names = serde_json::from_value(value).map_err(|_| invalid())?;
+                    relations.tags.push((name, normalize_labels(name, names)?));
                     continue;
                 }
                 Input::Weekdays => {
@@ -818,6 +840,7 @@ async fn delete_counts(conn: &mut SqliteConnection) -> Result<Vec<(&'static str,
         "routine_ticks",
         "step_environments",
         "item_labels",
+        "item_spaces",
         "environments",
         "backlog_lists",
     ] {

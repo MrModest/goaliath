@@ -2,7 +2,7 @@ import { useState } from "react"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
-import { KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, StatusBadge } from "@/components"
+import { KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, SpaceChips, StatusBadge } from "@/components"
 import { useCreateGoal, useGoals, useUpdateGoal, useUpdateProject } from "@/lib/api"
 import type { GoalRow, GoalStatus, ProjectSummary } from "@/lib/api-types"
 
@@ -149,6 +149,7 @@ function Goal({ goal }: { goal: GoalRow }) {
             <KindIcon kind="goal" />
             <span className="truncate">{goal.name}</span>
           </Link>
+          <SpaceChips spaces={goal.spaces} className="shrink-[2]" />
           <LabelChips labels={goal.labels} max={2} className="shrink-[2]" />
         </div>
         {goal.pinned_projects.length > 0 && (
@@ -185,6 +186,7 @@ function GoallessProject({ project }: { project: ProjectSummary }) {
           <KindIcon kind="project" />
           <span className="truncate">{project.name}</span>
         </Link>
+        <SpaceChips spaces={project.spaces} className="shrink-[2]" />
         <LabelChips labels={project.labels} max={2} className="shrink-[2]" />
       </div>
       <ProgressBar progress={project.progress} />

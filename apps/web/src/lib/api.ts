@@ -280,7 +280,7 @@ export function useSidebar() {
   return useRead<Api.Sidebar>("/sidebar")
 }
 export function useBoard(
-  filters: { pinned?: boolean; goals?: string | number } = {}
+  filters: { pinned?: boolean; goals?: string | number; space?: string } = {}
 ) {
   return useRead<Api.Board>(withSearch("/board", filters))
 }
@@ -538,8 +538,9 @@ export function useParents(
     placeholderData: keepPreviousData,
   })
 }
-export function useLabels(q: string, enabled: boolean) {
-  const path = withSearch("/labels", { q, limit: 20 })
+/** Label suggestions, or space suggestions with `source` "/spaces". */
+export function useLabels(q: string, enabled: boolean, source = "/labels") {
+  const path = withSearch(source, { q, limit: 20 })
   return useQuery({
     queryKey: ["api", path],
     queryFn: ({ signal }) => apiRequest<Api.LabelOption[]>(path, { signal }),

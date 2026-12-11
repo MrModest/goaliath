@@ -24,7 +24,7 @@ use crate::{
     writes::{self, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Use search or get_outline first to find where things belong before creating.";
+const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
 const ITEM_KINDS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
 const DELETABLE_KINDS: &[Kind] = &[
     Kind::Goal,
@@ -82,7 +82,7 @@ fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
     let (read_only, destructive, idempotent) = match name {
         "get_version" | "get_focus" | "get_backlog" | "list_goals" | "list_routines"
         | "list_environments" | "get_item" | "search_tasks" | "list_comments" | "search"
-        | "get_outline" | "get_hierarchy" => (true, false, true),
+        | "get_outline" | "get_hierarchy" | "list_spaces" => (true, false, true),
         "create_goal" | "create_project" | "create_task" | "create_routine" | "add_step"
         | "add_steps" | "add_comment" => (false, false, false),
         "update_goal" | "update_project" | "update_task" | "update_routine" | "update_step"
@@ -131,8 +131,11 @@ fn item_schema(kinds: &[Kind]) -> Value {
     )
 }
 
+const SPACE_FILTER: &str = "Only items whose effective spaces (their own plus every ancestor's) include this space, case-insensitively.";
+
 fn tools() -> Vec<Tool> {
     let empty = object_schema(json!({}), &[]);
+    let space = json!({ "type": "string", "description": SPACE_FILTER });
     let step = entity_schema(Kind::Step, true);
     let mut add_comment = item_schema(ITEM_KINDS);
     add_comment["properties"]["body"] = json!({ "type": "string" });
@@ -157,7 +160,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "get_backlog",
             "List open projects and tasks in the general backlog and each named list, in display order.",
-            empty.clone(),
+            object_schema(json!({ "space": space }), &[]),
         ),
         tool(
             "list_goals",
@@ -172,21 +175,26 @@ fn tools() -> Vec<Tool> {
         tool(
             "list_environments",
             "List environment IDs and names for tagging steps or filtering Focus.",
+            empty.clone(),
+        ),
+        tool(
+            "list_spaces",
+            "List spaces in use, most used first. count is the goals, projects and tasks that set the space themselves; inherited_count is those that only inherit it from an ancestor.",
             empty,
         ),
         tool(
             "get_item",
-            "Get a goal, project, task or routine with its details, such as goal or project children (in their manual order), task steps or routine history. A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
+            "Get a goal, project, task or routine with its details, including spaces (its own) and effective_spaces (its own plus every ancestor's), and its details such as goal or project children (in their manual order), task steps or routine history. A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
             item_schema(ITEM_KINDS),
         ),
         tool(
             "search_tasks",
             "Search only open tasks by name. An empty query returns up to 20 open tasks, most recently updated first.",
-            object_schema(json!({ "q": { "type": "string" } }), &["q"]),
+            object_schema(json!({ "q": { "type": "string" }, "space": space }), &["q"]),
         ),
         tool(
             "search",
-            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, id, name (text for steps and comments), status, path ({kind, id, name} from the root goal, or the root project when there is no goal, down to the direct parent) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
+            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, id, name (text for steps and comments), status, path ({kind, id, name} from the root goal, or the root project when there is no goal, down to the direct parent), spaces (effective: the hit's own plus every ancestor's) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
             object_schema(
                 json!({
                     "query": { "type": "string" },
@@ -194,18 +202,20 @@ fn tools() -> Vec<Tool> {
                     "limit": { "type": "integer", "default": 10, "minimum": 1, "maximum": 50 },
                     "min_score": { "type": "number", "default": search::DEFAULT_MIN_SCORE, "description": "Minimum cosine score, clamped to 0–1. Use 0 for raw ranked matches." },
                     "include_done": { "type": "boolean", "default": false },
+                    "space": space,
                 }),
                 &["query"],
             ),
         ),
         tool(
             "get_outline",
-            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Each line is <prefix><id> <name> [status], indented two spaces per level; prefixes are G goal, P project, T task, R routine (followed by its schedule) and S step. Projects (with their subtrees) and then tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true.",
+            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Each line is <prefix><id> <name> [status], indented two spaces per level; prefixes are G goal, P project, T task, R routine (followed by its schedule) and S step. Projects (with their subtrees) and then tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: an item that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
             object_schema(
                 json!({
                     "include_done": { "type": "boolean", "default": false },
                     "steps": { "type": "boolean", "default": false },
                     "root": item_schema(ITEM_KINDS),
+                    "space": space,
                 }),
                 &[],
             ),
@@ -314,6 +324,13 @@ fn optional<T: DeserializeOwned>(args: &Value, key: &str, expected: &str) -> Res
     argument(args, key, expected).map(Some)
 }
 
+/// The optional `space` filter; blank means none.
+fn space_arg(args: &Value) -> Result<Option<String>> {
+    Ok(optional::<String>(args, "space", "a string")?
+        .map(|space| space.split_whitespace().collect::<Vec<_>>().join("-"))
+        .filter(|space| !space.is_empty()))
+}
+
 fn kind(args: &Value, tool: &str, allowed: &[Kind]) -> Result<Kind> {
     Kind::parse(
         &argument::<String>(args, "kind", "a string")?,
@@ -343,13 +360,15 @@ impl Mcp {
                 )
                 .await
             }
-            "get_backlog" => pages::backlog(pool).await,
+            "get_backlog" => pages::backlog(pool, space_arg(&args)?.as_deref()).await,
+            "list_spaces" => pages::spaces(pool).await,
             "list_goals" => pages::goals(pool).await,
             "list_routines" => pages::routines(pool).await,
             "list_environments" => Ok(json!(db::environments(pool).await?)),
             "get_item" => pages::detail(pool, kind(&args, name, ITEM_KINDS)?, id()?).await,
             "search_tasks" => {
-                pages::search_tasks(pool, &argument::<String>(&args, "q", "a string")?).await
+                let q = argument::<String>(&args, "q", "a string")?;
+                pages::search_tasks(pool, &q, space_arg(&args)?.as_deref()).await
             }
             "search" => {
                 let query = argument::<String>(&args, "query", "a string")?;
@@ -369,8 +388,17 @@ impl Mcp {
                 let include_done =
                     optional(&args, "include_done", "a boolean")?.unwrap_or_default();
                 let min_score = optional::<f64>(&args, "min_score", "a number")?;
+                let space = space_arg(&args)?;
                 self.1
-                    .search(pool, &query, &kinds, limit, include_done, min_score)
+                    .search(
+                        pool,
+                        &query,
+                        &kinds,
+                        limit,
+                        include_done,
+                        min_score,
+                        space.as_deref(),
+                    )
                     .await
             }
             "get_outline" => {
@@ -385,9 +413,15 @@ impl Mcp {
                 let include_done =
                     optional(&args, "include_done", "a boolean")?.unwrap_or_default();
                 let steps = optional(&args, "steps", "a boolean")?.unwrap_or_default();
-                search::outline(pool, root, include_done, steps)
-                    .await
-                    .map(Value::String)
+                search::outline(
+                    pool,
+                    root,
+                    include_done,
+                    steps,
+                    space_arg(&args)?.as_deref(),
+                )
+                .await
+                .map(Value::String)
             }
             "get_hierarchy" => search::hierarchy(pool, kind(&args, name, search::KINDS)?, id()?)
                 .await
@@ -562,6 +596,7 @@ mod tests {
             "search",
             "get_outline",
             "get_hierarchy",
+            "list_spaces",
         ];
         let additive = [
             "create_goal",
@@ -583,7 +618,7 @@ mod tests {
             "reorder_children",
         ];
         let destructive = ["delete_item", "delete_comment"];
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 30);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             let annotations = &tool["annotations"];
@@ -672,10 +707,14 @@ mod tests {
     #[test]
     fn labels_are_offered_on_goal_project_and_task_tools_only() {
         for tool in tools() {
-            let has_labels = tool.input_schema["properties"]
-                .as_object()
-                .unwrap()
-                .contains_key("labels");
+            let properties = tool.input_schema["properties"].as_object().unwrap();
+            let has_labels = properties.contains_key("labels");
+            assert_eq!(
+                properties.contains_key("spaces"),
+                has_labels,
+                "{}",
+                tool.name
+            );
             let expected = [
                 "create_goal",
                 "create_project",
@@ -801,6 +840,127 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.1, "Unknown field labels");
+    }
+
+    #[tokio::test]
+    async fn spaces_round_trip_and_filter_through_tools() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let mcp = Mcp(pool.clone(), Default::default());
+        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let id = |value: &Value| value["id"].as_i64().unwrap();
+
+        let goal = call(
+            "create_goal",
+            json!({ "name": "Homelab", "spaces": [" Home  lab "] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(goal["spaces"], json!(["Home-lab"]));
+        let parent = json!({ "kind": "goal", "id": id(&goal) });
+        let project = call(
+            "create_project",
+            json!({ "name": "Proxy", "parent": parent }),
+        )
+        .await
+        .unwrap();
+        let p = json!({ "kind": "project", "id": id(&project) });
+        let task = call(
+            "create_task",
+            json!({ "name": "Launcher icons", "parent": p, "spaces": ["android", "HOME-LAB"] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            task["spaces"],
+            json!(["android", "Home-lab"]),
+            "first casing wins"
+        );
+        let loose = call(
+            "create_task",
+            json!({ "name": "Mop", "spaces": ["household"] }),
+        )
+        .await
+        .unwrap();
+
+        let item = call("get_item", json!({ "kind": "task", "id": id(&task) }))
+            .await
+            .unwrap();
+        assert_eq!(item["effective_spaces"], json!(["android", "Home-lab"]));
+        let item = call("get_item", json!({ "kind": "project", "id": id(&project) }))
+            .await
+            .unwrap();
+        assert_eq!(item["spaces"], json!([]));
+        assert_eq!(item["effective_spaces"], json!(["Home-lab"]));
+        assert_eq!(item["inherited_spaces"][0]["from"]["name"], "Homelab");
+
+        assert_eq!(
+            call("list_spaces", json!({})).await.unwrap(),
+            json!([
+                { "name": "Home-lab", "count": 2, "inherited_count": 1 },
+                { "name": "android", "count": 1, "inherited_count": 0 },
+                { "name": "household", "count": 1, "inherited_count": 0 },
+            ])
+        );
+        assert_eq!(
+            pages::search_spaces(&pool, "HO", None).await.unwrap(),
+            json!([{ "name": "Home-lab", "count": 2 }, { "name": "household", "count": 1 }])
+        );
+
+        let names = |value: Value| {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let tasks = call("search_tasks", json!({ "q": "", "space": "home lab" }))
+            .await
+            .unwrap();
+        assert_eq!(names(tasks), ["Launcher icons"]);
+        let tasks = call("search_tasks", json!({ "q": "", "space": "Household" }))
+            .await
+            .unwrap();
+        assert_eq!(names(tasks), ["Mop"]);
+        let backlog = call("get_backlog", json!({ "space": "home-lab" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            names(backlog["general"].clone()),
+            ["Proxy", "Launcher icons"]
+        );
+        assert_eq!(
+            backlog["general"][1]["effective_spaces"],
+            json!(["android", "Home-lab"])
+        );
+        let backlog = call("get_backlog", json!({})).await.unwrap();
+        assert_eq!(backlog["general"].as_array().unwrap().len(), 3);
+
+        call("update_task", json!({ "id": id(&loose), "spaces": [] }))
+            .await
+            .unwrap();
+        let spaces: Vec<String> = sqlx::query_scalar("SELECT name FROM spaces ORDER BY name")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(spaces, ["android", "Home-lab"], "unused spaces are dropped");
+        let deleted = call("delete_item", json!({ "kind": "task", "id": id(&task) }))
+            .await
+            .unwrap();
+        assert_eq!(deleted["deleted"], json!({ "tasks": 1, "item_spaces": 2 }));
+        let error = call("update_goal", json!({ "id": id(&goal), "spaces": [""] }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.1, "spaces must not be empty");
+        let error = call("update_goal", json!({ "id": id(&goal), "spaces": "x" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.1, "spaces must be an array of strings");
     }
 
     #[tokio::test]

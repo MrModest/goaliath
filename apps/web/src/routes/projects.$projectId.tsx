@@ -95,6 +95,15 @@ function ProjectPage() {
           <PropRow label="Labels">
             <LabelPicker inlineEdit value={project.labels} onChange={(labels) => update.mutate({ labels })} />
           </PropRow>
+          <PropRow label="Spaces">
+            <LabelPicker
+              inlineEdit
+              kind="space"
+              value={project.spaces}
+              inherited={project.inherited_spaces}
+              onChange={(spaces) => update.mutate({ spaces })}
+            />
+          </PropRow>
           <PropRow label="Created">
             {new Date(project.created_at).toLocaleDateString()}
           </PropRow>

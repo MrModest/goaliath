@@ -79,6 +79,15 @@ function GoalPage() {
           <PropRow label="Labels">
             <LabelPicker inlineEdit value={goal.labels} onChange={(labels) => update.mutate({ labels })} />
           </PropRow>
+          <PropRow label="Spaces">
+            <LabelPicker
+              inlineEdit
+              kind="space"
+              value={goal.spaces}
+              inherited={goal.inherited_spaces}
+              onChange={(spaces) => update.mutate({ spaces })}
+            />
+          </PropRow>
           <PropRow label="Created">
             {new Date(goal.created_at).toLocaleDateString()}
           </PropRow>

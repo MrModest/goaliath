@@ -55,16 +55,16 @@ export interface ApiError { error: string }
 
 // ---------- entities (returned by create / update) ----------
 export interface Goal {
-  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor; labels: string[];
+  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Project {
-  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[];
+  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
   id: Id; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
-  deadline: DateStr | null; labels: string[];
+  deadline: DateStr | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Step {
@@ -90,19 +90,19 @@ export interface TickRecord { date: DateStr; value: 'success' | 'fail'; ticked_a
 export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Timestamp | null }
 
 // ---------- request bodies ----------
-/** `labels` replaces the whole set (see Labels below). */
-export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean; labels?: string[] }
+/** `labels` and `spaces` (own spaces) replace the whole set (see Labels and Spaces below). */
+export interface CreateGoal { name: string; description?: string; status?: GoalStatus; color?: GoalColor; pinned?: boolean; labels?: string[]; spaces?: string[] }
 export type UpdateGoal = Partial<CreateGoal>;
 
 export interface CreateProject {
-  name: string; parent?: ParentRef | null; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[];
+  name: string; parent?: ParentRef | null; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[]; spaces?: string[];
   backlog_list_id?: Id | null;   // append to a named list, or use null for general
 }
 export type UpdateProject = Partial<CreateProject>;
 
 export interface CreateTask {
   name: string; parent?: ParentRef | null; description?: string; status?: TaskStatus;
-  deadline?: DateStr | null; pinned?: boolean; labels?: string[];
+  deadline?: DateStr | null; pinned?: boolean; labels?: string[]; spaces?: string[];
   backlog_list_id?: Id | null;   // append to a named list, or use null for general
 }
 export type UpdateTask = Partial<CreateTask>;
@@ -137,6 +137,7 @@ export interface BacklogMove {
 // ---------- shared summaries ----------
 export interface TaskSummary {
   id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null; labels: string[];
+  spaces: string[]; effective_spaces: string[];
   progress: Progress;              // steps done+skip / all steps
   step_statuses: StepStatus[];     // in step order, for the segment bar
   environment_ids: Id[];           // distinct, from the task's steps (any status), ascending
@@ -144,7 +145,7 @@ export interface TaskSummary {
   pinned_step_count: number;       // pinned steps with status todo|wip
   updated_at: Timestamp;
 }
-export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; progress: Progress }
+export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; spaces: string[]; effective_spaces: string[]; progress: Progress }
 export interface RoutineSummary {
   id: Id; name: string; status: RoutineStatus; pinned: boolean;
   schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
@@ -200,7 +201,7 @@ export interface Focus {
 // ---------- GET /api/board ----------
 export type BoardColumnId = 'todo' | 'in_progress' | 'paused_blocked' | 'done_cancelled';
 export type BoardItem =
-  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus; labels: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
+  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus; labels: string[]; spaces: string[]; effective_spaces: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
   | { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb };
 export interface Board {
   today: DateStr;
@@ -208,7 +209,7 @@ export interface Board {
 }
 
 // ---------- GET /api/backlog ----------
-export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[] }
+export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[]; spaces: string[]; effective_spaces: string[] }
 export interface Backlog {
   general: BacklogItem[];
   lists: Array<BacklogList & { items: BacklogItem[] }>;
@@ -217,22 +218,27 @@ export interface Backlog {
 // ---------- goals ----------
 export interface GoalRow {
   id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean; labels: string[];
+  spaces: string[]; effective_spaces: string[];
   progress: Progress;
   contents: { projects: number; routines: number; tasks: number };
   pinned_projects: Array<{ id: Id; name: string }>;
   last_activity: Timestamp;
 }
-/** GET /api/labels: labels in use, best match first. */
+/** GET /api/labels and GET /api/spaces: names in use, best match first. */
 export interface LabelOption { name: string; count: number }
 
+/** Effective spaces are an item's own plus every ancestor's; `inherited_spaces` names the nearest ancestor setting each. */
+export interface InheritedSpace { name: string; from: Crumb }
+export interface SpacesDetail { effective_spaces: string[]; inherited_spaces: InheritedSpace[] }
+
 export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }>; no_goal: ProjectSummary[] }
-export interface GoalDetail extends Goal { progress: Progress; children: TreeNode[] }
+export interface GoalDetail extends Goal, SpacesDetail { progress: Progress; children: TreeNode[] }
 
 // ---------- projects / tasks ----------
-export interface ProjectDetail extends Project {
+export interface ProjectDetail extends Project, SpacesDetail {
   breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[];
 }
-export interface TaskDetail extends Task {
+export interface TaskDetail extends Task, SpacesDetail {
   breadcrumb: Breadcrumb; progress: Progress; environment_ids: Id[]; pinned_step_count: number; steps: Step[];
 }
 
@@ -258,8 +264,8 @@ export interface RoutineDetail extends Routine {
 |---|---|---|
 | GET | `/api/sidebar` | `Sidebar` |
 | GET | `/api/focus?env=<id>&show_done=<bool>` | `Focus` (both params optional, `show_done` defaults to `false`) |
-| GET | `/api/board?pinned=<bool>&goals=<id>,<id>` | `Board` (both params optional) |
-| GET | `/api/backlog` | `Backlog` |
+| GET | `/api/board?pinned=<bool>&goals=<id>,<id>&space=<name>` | `Board` (all params optional; `space` keeps tasks whose effective spaces include it) |
+| GET | `/api/backlog?space=<name>` | `Backlog` (`space` optional, filters rows by effective space) |
 | GET | `/api/goals` | `GoalsPage` |
 | GET | `/api/goals/:id` | `GoalDetail` |
 | GET | `/api/parents?q=<text>&kinds=goal,project&exclude_project=<id>&limit=20` | `ParentsResponse` (all params optional) |
@@ -267,6 +273,7 @@ export interface RoutineDetail extends Routine {
 | GET | `/api/projects/:id` | `ProjectDetail` |
 | GET | `/api/tasks/search?q=<text>` | `TaskOption[]` |
 | GET | `/api/labels?q=<text>&limit=20` | `LabelOption[]` (both params optional) |
+| GET | `/api/spaces?q=<text>&limit=20` | `LabelOption[]`: spaces, ranked like labels; `count` is items that set the space themselves |
 | GET | `/api/tasks/:id` | `TaskDetail` |
 | GET | `/api/routines` | `RoutinesPage` |
 | GET | `/api/routines/:id` | `RoutineDetail` |
@@ -345,6 +352,13 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 - Normalization (shared by REST and MCP): trim each label and join inner whitespace runs with `-` (`"deep work"` → `"deep-work"`). Empty labels return `labels must not be empty`, and labels longer than 50 characters return `labels must be at most 50 characters`. Duplicates are dropped case-insensitively, keeping the first.
 - Labels match case-insensitively everywhere. An existing label keeps the casing it was first created with, so sending `"HEALTH"` links to an existing `"health"`.
 - There is no label management. A label is created on first use and deleted by the write that removes its last link. Deleting an item removes its links.
+
+### Spaces
+
+- A space is a scope such as `homelab`, `household` or `android-launcher`, for narrowing searches and pages. Goals, projects and tasks carry their own `spaces: string[]`, stored in `spaces` and `item_spaces` (migration `0006`) with exactly the label rules above: same normalization (errors say `spaces …`), case-insensitive matching with the first casing kept, replace-the-whole-set writes, created on first use and deleted with their last link.
+- **Inheritance is a union.** An item's `effective_spaces` are its own spaces plus those of every ancestor (task → parent projects → goal), sorted case-insensitively. A task tagged `android` under a `homelab` goal is in `{android, homelab}`. A child can add spaces but cannot remove inherited ones. Steps, routines and comments have no spaces of their own and use their parent's effective set.
+- Detail pages (`GoalDetail`, `ProjectDetail`, `TaskDetail`) return `spaces`, `effective_spaces` and `inherited_spaces` (each inherited name with the nearest ancestor crumb that sets it). `RoutineDetail` returns `effective_spaces`. Board cards, Backlog rows, Goals rows and tree children return `spaces` and `effective_spaces`.
+- Filters take one space name, match it case-insensitively against the effective set, and are optional everywhere: `/api/board` and `/api/backlog` take `space`, and so do the MCP tools `search`, `get_outline`, `search_tasks` and `get_backlog`.
 
 ### Parent search
 
@@ -442,14 +456,15 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 |---|---|---|
 | `get_version` | | `{version: string}` |
 | `get_focus` | `env_id?: Id, show_done?: boolean, compact?: boolean` | Compact Focus by default. Pass `compact: false` for full `Focus`. |
-| `get_backlog` | | `Backlog` |
+| `get_backlog` | `space?: string` | `Backlog`, only rows in `space` when given |
 | `list_goals` | | `GoalsPage` |
 | `list_routines` | | `RoutinesPage` |
 | `list_environments` | | `{id: Id, name: string}[]` |
+| `list_spaces` | | `{name, count, inherited_count}[]`, most used first: `count` is items that set the space themselves, `inherited_count` items that only inherit it |
 | `get_item` | `kind: ItemKind, id: Id` | The matching detail type |
-| `search_tasks` | `q: string` | Up to 20 open tasks, most recently updated first. An empty query matches all open tasks. |
-| `search` | `query: string, kinds?: SearchKind[], limit?: number (1–50, default 10), min_score?: number (default 0.35), include_done?: boolean` | `SearchHit[]`, best first. See "Semantic search" below. |
-| `get_outline` | `include_done?: boolean, steps?: boolean, root?: {kind: ItemKind, id: Id}` | Text outline of the whole hierarchy or of `root`'s subtree. |
+| `search_tasks` | `q: string, space?: string` | Up to 20 open tasks (in `space` when given), most recently updated first. An empty query matches all open tasks. |
+| `search` | `query: string, kinds?: SearchKind[], limit?: number (1–50, default 10), min_score?: number (default 0.35), include_done?: boolean, space?: string` | `SearchHit[]`, best first. See "Semantic search" below. |
+| `get_outline` | `include_done?: boolean, steps?: boolean, root?: {kind: ItemKind, id: Id}, space?: string` | Text outline of the whole hierarchy or of `root`'s subtree. |
 | `get_hierarchy` | `kind: SearchKind, id: Id` | Text: the item's ancestor chain from the root down to the item. |
 | `create_goal` | `CreateGoal` | `Goal` |
 | `create_project` | `CreateProject` | `Project` |
@@ -470,7 +485,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `reorder_children` | `parent_kind: "goal" \| "project", parent_id: Id, items: ReorderChildren["items"]` | `{children: [{kind, id, name}]}` in the new order. Same validation as REST. |
 | `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
-`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone project or task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them.
+`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone project or task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` and `spaces` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them (`get_item` adds `effective_spaces` and `inherited_spaces`).
 
 The web UI derives environment icons from their names.
 
@@ -480,13 +495,21 @@ Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups 
 
 Tick dates default to today. Use `success` or `fail` to store a result and `skip` to delete it. `value` is the effective value for the requested date after the write, in the same transaction as the returned streak.
 
-`delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks`, `step_environments` and `item_labels` when present.
+`delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks`, `step_environments`, `item_labels` and `item_spaces` when present.
 
 ### Outline and hierarchy text
 
 `get_outline` and `get_hierarchy` need no model; they read the main database. Each line is `<prefix><id> <name> [status]`, indented two spaces per level. The prefixes are `G` goal, `P` project, `T` task, `R` routine and `S` step. A routine line adds its schedule text before the status: `R4 Lessons with the tutor (Tue, Thu) [building]`.
 
 `get_outline` lists goals by ID, each followed by its children in their manual order (the order of `get_item` children), then a `No goal` line with the parentless projects (by ID, each with its subtree) and then the parentless tasks (by position) indented under it. The line is left out when both are empty. `steps: true` adds each task's steps in their order. Unless `include_done` is true, closed items are hidden together with their subtrees. Closed means done, cancelled or accomplished, and for steps done or skip. `root` always shows the root line itself. A missing root is a tool error such as `task 9 not found`.
+
+`space` keeps only subtrees in that effective space. An item that sets the space keeps its whole subtree, since everything under it inherits the space. An ancestor outside the space stays as a context line ending in ` (outside space)` when something below it sets the space, and everything else is left out; so is the `No goal` line when nothing under it matches. With `root`, a root that already inherits the space shows its whole subtree. For example, `space: "android"`:
+
+```
+G3 Homelab [in_progress] (outside space)
+  P9 Android launcher [todo]
+    T21 Icon pack [todo]
+```
 
 `get_hierarchy` returns the chain from the root (a goal, or a parentless project or task) down to the item, at increasing depth, so nested projects show at every level. For a comment the chain is its owner's, followed by `C<id> comment: <first 80 characters of the body>`. An unknown item is a tool error such as `step 999 not found`.
 
@@ -503,15 +526,16 @@ type SearchHit = {
   status?: string;   // everything except comments
   parent?: PathItem; // comments only: the item the comment belongs to
   path: PathItem[];  // ancestors from the root (a goal, or a parentless project or task) down to the direct parent (for comments, the parent's ancestors)
+  spaces: string[];  // effective spaces: the hit's own plus every ancestor's
   score: number;     // cosine similarity, 3 decimals
 };
 ```
 
-Ranking is pure semantic cosine similarity. There is no keyword fusion. The model is EmbeddingGemma 300M (fastembed `EmbeddingGemma300MQ4`, 4-bit ONNX, 768 dimensions, CPU). It is multilingual, so a German query finds English items. Documents use the prompt `title: none | text: …` and queries use `task: search result | query: …`. Inputs are truncated to 2048 tokens. Each goal, project, task, routine, step and comment is one document. Its text names the kind and includes the ancestor names, the labels and the description, e.g. `Task: Register for the telc B1 exam. In: Get citizenship › Pass telc B1 test. Labels: paperwork. …`. A step's path ends with its task, and a comment's path ends with its owner.
+Ranking is pure semantic cosine similarity. There is no keyword fusion. The model is EmbeddingGemma 300M (fastembed `EmbeddingGemma300MQ4`, 4-bit ONNX, 768 dimensions, CPU). It is multilingual, so a German query finds English items. Documents use the prompt `title: none | text: …` and queries use `task: search result | query: …`. Inputs are truncated to 2048 tokens. Each goal, project, task, routine, step and comment is one document. Its text names the kind and includes the ancestor names, the labels, the effective spaces and the description, e.g. `Task: Register for the telc B1 exam. In: Get citizenship › Pass telc B1 test. Labels: paperwork. Spaces: paperwork. …`. A step's path ends with its task, and a comment's path ends with its owner.
 
 Search keeps hits whose unrounded cosine score is at least **0.35** by default. This cutoff was calibrated on English, German and paraphrased queries against the demo data. `min_score` overrides the cutoff and is clamped to 0–1. Use `min_score: 0` (CLI `--min-score 0`) to get raw ranked matches. `limit` caps the number of hits after filtering. An empty array is valid. Use `get_outline` to browse.
 
-Unless `include_done` is true, hits that are closed, or that sit under a closed ancestor, are dropped. Closed has the same meaning as in the outline. `kinds` restricts the kinds returned. Hits for items deleted since the last index sync are dropped too.
+Unless `include_done` is true, hits that are closed, or that sit under a closed ancestor, are dropped. Closed has the same meaning as in the outline. `kinds` restricts the kinds returned, and `space` keeps hits whose effective spaces include it (case-insensitive). Both filter after scoring over every stored vector, so `limit` still fills. Hits for items deleted since the last index sync are dropped too.
 
 Search is disabled unless the server runs with `GOALIATH_ACCEPT_GEMMA_TERMS=true`. Without it, `search` returns the tool error `Semantic search is disabled: set GOALIATH_ACCEPT_GEMMA_TERMS=true to accept the Gemma terms (https://ai.google.dev/gemma/terms) and enable it.` When enabled, a background task downloads the model on first start, then loads it and indexes. Until the first full sync finishes, `search` returns an error instead of partial results: `Semantic search is warming up: the model is downloading or loading. Try again shortly.` or `Semantic search index is warming up (N/M documents). Try again shortly.` If loading fails, the error is `Semantic search is unavailable: <reason>`.
 

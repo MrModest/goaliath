@@ -179,6 +179,8 @@ pub struct Goal {
     pub color: String,
     #[sqlx(json)]
     pub labels: Vec<String>,
+    #[sqlx(json)]
+    pub spaces: Vec<String>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -192,6 +194,8 @@ pub struct Project {
     pub position: i64,
     #[sqlx(json)]
     pub labels: Vec<String>,
+    #[sqlx(json)]
+    pub spaces: Vec<String>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -206,6 +210,8 @@ pub struct Task {
     pub deadline: Option<NaiveDate>,
     #[sqlx(json)]
     pub labels: Vec<String>,
+    #[sqlx(json)]
+    pub spaces: Vec<String>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -290,16 +296,21 @@ const STEP_SELECT: &str = "SELECT steps.*, (
     FROM step_environments WHERE step_id = steps.id
 ) AS environment_ids FROM steps";
 
-/// Goals, projects and tasks with their `labels` (names, case-insensitive order).
+/// Goals, projects and tasks with their own `labels` and `spaces` (names, case-insensitive order).
 fn labeled_select(kind: Kind) -> String {
     let table = kind.table();
     let column = kind.comment_column().unwrap();
+    let names = |tags: &str, tag: &str| {
+        format!(
+            "(SELECT json_group_array({tags}.name ORDER BY {tags}.name)
+              FROM item_{tags} JOIN {tags} ON {tags}.id = item_{tags}.{tag}_id
+              WHERE item_{tags}.{column} = {table}.id)"
+        )
+    };
     format!(
-        "SELECT {table}.*, (
-            SELECT json_group_array(labels.name ORDER BY labels.name)
-            FROM item_labels JOIN labels ON labels.id = item_labels.label_id
-            WHERE item_labels.{column} = {table}.id
-        ) AS labels FROM {table}"
+        "SELECT {table}.*, {} AS labels, {} AS spaces FROM {table}",
+        names("labels", "label"),
+        names("spaces", "space")
     )
 }
 

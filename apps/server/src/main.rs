@@ -145,12 +145,23 @@ fn api() -> Router<SqlitePool> {
                 let pinned = query_field(&params, "pinned", "a boolean")?.unwrap_or(true);
                 let goals =
                     board_goals(params.get("goals").map(String::as_str).unwrap_or_default())?;
-                pages::board(&pool, pinned, &goals).await.map(Json)
+                let space = params
+                    .get("space")
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty());
+                pages::board(&pool, pinned, &goals, space).await.map(Json)
             }),
         )
         .route(
             "/backlog",
-            get(async |State(pool): State<SqlitePool>| pages::backlog(&pool).await.map(Json)),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                let params = query(params)?;
+                let space = params
+                    .get("space")
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty());
+                pages::backlog(&pool, space).await.map(Json)
+            }),
         )
         .route(
             "/goals",
@@ -192,11 +203,25 @@ fn api() -> Router<SqlitePool> {
             }),
         )
         .route(
-            "/tasks/search",
+            "/spaces",
             get(async |State(pool): State<SqlitePool>, params: Params| {
-                pages::search_tasks(&pool, query(params)?.get("q").map_or("", String::as_str))
+                let params = query(params)?;
+                let limit = query_field(&params, "limit", "an integer")?;
+                pages::search_spaces(&pool, params.get("q").map_or("", String::as_str), limit)
                     .await
                     .map(Json)
+            }),
+        )
+        .route(
+            "/tasks/search",
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                pages::search_tasks(
+                    &pool,
+                    query(params)?.get("q").map_or("", String::as_str),
+                    None,
+                )
+                .await
+                .map(Json)
             }),
         )
         .route(

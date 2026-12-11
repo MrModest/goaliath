@@ -414,7 +414,17 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         (tasks[8], &["health"]),
     ] {
         let labels = labels.iter().map(|label| label.to_string()).collect();
-        replace_labels(&mut tx, item.kind, item.id, labels).await?;
+        replace_labels(&mut tx, item.kind, item.id, "labels", labels).await?;
+    }
+    // Goals scope everything under them; tasks add their own.
+    for (item, space) in [
+        (goals[0], "paperwork"),
+        (goals[2], "homelab"),
+        (goals[3], "health"),
+        (tasks[7], "networking"),
+        (tasks[10], "household"),
+    ] {
+        replace_labels(&mut tx, item.kind, item.id, "spaces", vec![space.into()]).await?;
     }
     // Preparation before the exam.
     for children in [

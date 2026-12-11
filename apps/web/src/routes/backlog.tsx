@@ -15,7 +15,7 @@ import { sortableKeyboardCoordinates } from "@dnd-kit/sortable"
 import { createFileRoute } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
 import { toast } from "sonner"
-import { KindIcon } from "@/components"
+import { KindIcon, SpaceFilter } from "@/components"
 import { edgeOf, finalIndex } from "@/components/drag"
 import {
   BacklogList,
@@ -28,9 +28,25 @@ import { InlineName } from "@/components/backlog/inline-name"
 import { useBacklog, useCreateBacklogList, useMoveBacklogItem } from "@/lib/api"
 import type { BacklogItem } from "@/lib/api-types"
 
-export const Route = createFileRoute("/backlog")({ component: BacklogPage })
+export const Route = createFileRoute("/backlog")({
+  validateSearch: (search: Record<string, unknown>): { space?: string } => ({
+    space: typeof search.space === "string" && search.space.trim() ? search.space.trim() : undefined,
+  }),
+  component: BacklogPage,
+})
+
+const same = (a: BacklogItem, b: BacklogItem) => a.kind === b.kind && a.id === b.id
+
+/** Maps a drop index among the shown rows of a list to its index in the whole list. */
+function fullIndex(full: BacklogItem[], shown: BacklogItem[], moved: BacklogItem, index: number) {
+  const rest = full.filter((item) => !same(item, moved))
+  const before = shown.filter((item) => !same(item, moved))[index]
+  return before ? rest.findIndex((item) => same(item, before)) : rest.length
+}
 
 function BacklogPage() {
+  const { space } = Route.useSearch()
+  const navigate = Route.useNavigate()
   const backlog = useBacklog()
   const create = useCreateBacklogList()
   const move = useMoveBacklogItem()
@@ -38,12 +54,20 @@ function BacklogPage() {
   const [addingList, setAddingList] = useState(false)
   const [dragging, setDragging] = useState<BacklogItem | null>(null)
   const [dropAt, setDropAt] = useState<string | null>(null)
-  const lists: List[] = backlog.data
+  const fullLists: List[] = backlog.data
     ? [
         { id: null, name: "Backlog", items: backlog.data.general },
         ...backlog.data.lists,
       ]
     : []
+  // The space filter only hides rows: moves map indexes back onto the whole lists.
+  const lists = space
+    ? fullLists.map((list) => ({
+        ...list,
+        items: list.items.filter((item) => item.effective_spaces.some((name) => name.toLowerCase() === space.toLowerCase())),
+      }))
+    : fullLists
+  const whole = (list: List) => fullLists.find(({ id }) => id === list.id) ?? list
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -57,9 +81,8 @@ function BacklogPage() {
   ) {
     if (moveInFlight.current) return
     const { kind, id } = item
-    const oldIndex = from.items.findIndex(
-      (row) => row.kind === kind && row.id === id
-    )
+    const oldIndex = whole(from).items.findIndex((row) => same(row, item))
+    index = fullIndex(whole(to).items, to.items, item, index)
     if (oldIndex < 0 || (from.id === to.id && oldIndex === index)) return
 
     moveInFlight.current = true
@@ -129,9 +152,19 @@ function BacklogPage() {
 
   return (
     <div className="space-y-4">
-      <header>
-        <h1>Backlog</h1>
-        <p className="text-sm text-muted-foreground">Open projects and tasks</p>
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1>Backlog</h1>
+          <p className="text-sm text-muted-foreground">
+            Open projects and tasks{space && ` · ${space}`}
+          </p>
+        </div>
+        <SpaceFilter
+          value={space}
+          onChange={(space) =>
+            void navigate({ resetScroll: false, viewTransition: false, search: { space } })
+          }
+        />
       </header>
       {backlog.isPending && <p role="status">Loading backlog…</p>}
       {backlog.error && <p role="alert">{backlog.error.message}</p>}

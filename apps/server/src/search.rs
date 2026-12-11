@@ -29,7 +29,7 @@ pub const KINDS: &[Kind] = &[
 ];
 const TERMS_URL: &str = "https://ai.google.dev/gemma/terms";
 /// Bump when the cache schema or the model changes: an older embeddings.db is dropped and rebuilt.
-const CACHE_VERSION: i64 = 1;
+const CACHE_VERSION: i64 = 2;
 const MAX_TOKENS: usize = 2048;
 const BATCH: usize = 16;
 const DOCUMENT_PROMPT: &str = "title: none | text: ";
@@ -91,6 +91,8 @@ struct Node<'a> {
     status: &'a str,
     parent: Option<ParentRef>,
     labels: &'a [String],
+    /// Own spaces only; see `View::spaces` for the effective set.
+    spaces: &'a [String],
     description: &'a str,
 }
 
@@ -99,6 +101,7 @@ fn item_node<'a>(
     item: &'a Item,
     parent: Option<ParentRef>,
     labels: &'a [String],
+    spaces: &'a [String],
 ) -> Node<'a> {
     Node {
         kind,
@@ -107,8 +110,15 @@ fn item_node<'a>(
         status: &item.status,
         parent,
         labels,
+        spaces,
         description: &item.description,
     }
+}
+
+fn has_space(spaces: &[String], space: &str) -> bool {
+    spaces
+        .iter()
+        .any(|name| name.to_lowercase() == space.to_lowercase())
 }
 
 struct Doc {
@@ -157,19 +167,19 @@ impl<'a> View<'a> {
             Kind::Goal => data
                 .goals
                 .get(&id)
-                .map(|g| item_node(kind, &g.item, None, &g.labels)),
+                .map(|g| item_node(kind, &g.item, None, &g.labels, &g.spaces)),
             Kind::Project => data
                 .projects
                 .get(&id)
-                .map(|p| item_node(kind, &p.item, p.parent.get(), &p.labels)),
+                .map(|p| item_node(kind, &p.item, p.parent.get(), &p.labels, &p.spaces)),
             Kind::Task => data
                 .tasks
                 .get(&id)
-                .map(|t| item_node(kind, &t.item, t.parent.get(), &t.labels)),
+                .map(|t| item_node(kind, &t.item, t.parent.get(), &t.labels, &t.spaces)),
             Kind::Routine => data
                 .routines
                 .get(&id)
-                .map(|r| item_node(kind, &r.item, r.parent.get(), &[])),
+                .map(|r| item_node(kind, &r.item, r.parent.get(), &[], &[])),
             Kind::Step => self.steps.get(&id).map(|s| Node {
                 kind,
                 id,
@@ -180,6 +190,7 @@ impl<'a> View<'a> {
                     id: s.task_id,
                 }),
                 labels: &[],
+                spaces: &[],
                 description: "",
             }),
             Kind::Comment => self.comments.get(&id).map(|c| Node {
@@ -189,6 +200,7 @@ impl<'a> View<'a> {
                 status: "",
                 parent: Some(c.owner),
                 labels: &[],
+                spaces: &[],
                 description: "",
             }),
             _ => None,
@@ -204,6 +216,23 @@ impl<'a> View<'a> {
         }
         path.reverse();
         path
+    }
+
+    /// Effective spaces: the node's own plus every ancestor's on `path`, sorted case-insensitively.
+    fn spaces(&self, node: &Node, path: &[Node]) -> Vec<String> {
+        let mut spaces = (path.iter().chain([node]))
+            .flat_map(|n| n.spaces.iter().cloned())
+            .collect::<Vec<_>>();
+        spaces.sort_by_key(|name| name.to_lowercase());
+        spaces.dedup();
+        spaces
+    }
+
+    /// Whether any visible descendant sets `space` itself.
+    fn space_below(&self, node: &Node, space: &str, done: bool) -> bool {
+        (self.children(node, false).iter())
+            .filter(|child| done || !closed(child.status))
+            .any(|child| has_space(child.spaces, space) || self.space_below(child, space, done))
     }
 
     /// Direct children in their shared manual order (ties: projects, tasks, routines, then id).
@@ -263,12 +292,32 @@ impl<'a> View<'a> {
         )
     }
 
-    fn outline(&self, out: &mut String, node: Node, depth: usize, done: bool, steps: bool) {
+    /// Writes `node` and its subtree. With `space`, a node outside the space is kept only as
+    /// context for descendants inside it, marked "(outside space)"; a node in it keeps its whole
+    /// subtree, which inherits the space.
+    fn outline(
+        &self,
+        out: &mut String,
+        node: Node,
+        depth: usize,
+        done: bool,
+        steps: bool,
+        space: Option<&str>,
+    ) {
+        let space = space.filter(|space| !has_space(node.spaces, space));
+        if let Some(space) = space
+            && !self.space_below(&node, space, done)
+        {
+            return;
+        }
         out.push_str(&self.line(&node, depth));
+        if space.is_some() {
+            out.push_str(" (outside space)");
+        }
         out.push('\n');
         for child in self.children(&node, steps) {
             if done || !closed(child.status) {
-                self.outline(out, child, depth + 1, done, steps);
+                self.outline(out, child, depth + 1, done, steps, space);
             }
         }
     }
@@ -285,6 +334,10 @@ impl<'a> View<'a> {
         }
         if !node.labels.is_empty() {
             text += &format!(". Labels: {}", node.labels.join(", "));
+        }
+        let spaces = self.spaces(node, &path);
+        if !spaces.is_empty() {
+            text += &format!(". Spaces: {}", spaces.join(", "));
         }
         text.push('.');
         if !node.description.trim().is_empty() {
@@ -322,6 +375,7 @@ impl<'a> View<'a> {
         include_done: bool,
         limit: usize,
         min_score: Option<f64>,
+        space: Option<&str>,
     ) -> Vec<Value> {
         let min_score = min_score.unwrap_or(DEFAULT_MIN_SCORE).clamp(0.0, 1.0);
         let reference = |n: &Node| json!({ "kind": n.kind, "id": n.id, "name": n.name });
@@ -336,6 +390,10 @@ impl<'a> View<'a> {
                 let node = self.node(kind, id)?;
                 let mut path = self.path(node.parent);
                 if !include_done && (closed(node.status) || path.iter().any(|n| closed(n.status))) {
+                    return None;
+                }
+                let spaces = self.spaces(&node, &path);
+                if space.is_some_and(|space| !has_space(&spaces, space)) {
                     return None;
                 }
                 let mut hit = json!({ "kind": kind, "id": id });
@@ -354,6 +412,7 @@ impl<'a> View<'a> {
                     }
                 }
                 hit["path"] = path.iter().map(reference).collect();
+                hit["spaces"] = json!(spaces);
                 hit["score"] = json!((score * 1000.0).round() / 1000.0);
                 Some(hit)
             })
@@ -367,19 +426,22 @@ pub async fn outline(
     root: Option<ParentRef>,
     include_done: bool,
     steps: bool,
+    space: Option<&str>,
 ) -> Result<String> {
     let data = Data::load(&mut *pool.acquire().await?).await?;
     let view = View::new(&data, HashMap::new());
     let mut out = String::new();
     if let Some(root) = root {
         let node = (view.node(root.kind, root.id)).ok_or_else(|| root.kind.missing(root.id))?;
-        view.outline(&mut out, node, 0, include_done, steps);
+        let inherited = view.spaces(&node, &view.path(node.parent));
+        let space = space.filter(|space| !has_space(&inherited, space));
+        view.outline(&mut out, node, 0, include_done, steps, space);
         return Ok(out);
     }
     for &id in data.goals.keys() {
         let goal = view.node(Kind::Goal, id).unwrap();
         if include_done || !closed(goal.status) {
-            view.outline(&mut out, goal, 0, include_done, steps);
+            view.outline(&mut out, goal, 0, include_done, steps, space);
         }
     }
     let mut loose = (data.tasks.values())
@@ -390,13 +452,14 @@ pub async fn outline(
         .filter(|p| p.parent.get().is_none() && (include_done || !closed(&p.item.status)))
         .map(|p| (Kind::Project, p.item.id));
     let loose = roots.chain(loose.into_iter().map(|t| (Kind::Task, t.item.id)));
-    let mut loose = loose.peekable();
-    if loose.peek().is_some() {
+    let mut section = String::new();
+    for (kind, id) in loose {
+        let node = view.node(kind, id).unwrap();
+        view.outline(&mut section, node, 1, include_done, steps, space);
+    }
+    if !section.is_empty() {
         out.push_str("No goal\n");
-        for (kind, id) in loose {
-            let node = view.node(kind, id).unwrap();
-            view.outline(&mut out, node, 1, include_done, steps);
-        }
+        out.push_str(&section);
     }
     Ok(out)
 }
@@ -626,6 +689,7 @@ impl Index {
         Some(Error(StatusCode::SERVICE_UNAVAILABLE, message))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn search(
         self: &Arc<Self>,
         pool: &SqlitePool,
@@ -634,6 +698,7 @@ impl Index {
         limit: usize,
         include_done: bool,
         min_score: Option<f64>,
+        space: Option<&str>,
     ) -> Result<Value> {
         if let Some(error) = self.unavailable() {
             return Err(error);
@@ -654,7 +719,8 @@ impl Index {
             kinds,
             include_done,
             limit,
-            min_score
+            min_score,
+            space
         )))
     }
 }
@@ -777,7 +843,7 @@ mod tests {
     async fn search_is_gated_on_the_gemma_terms() {
         let pool = pool().await;
         let error = Arc::<Index>::default()
-            .search(&pool, "dentist", &[], 10, false, None)
+            .search(&pool, "dentist", &[], 10, false, None, None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -864,18 +930,18 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(view.hits(ranked(), &[], false, 10, None)),
+            ids(view.hits(ranked(), &[], false, 10, None, None)),
             [t.comment, t.steps[0]]
         );
         assert_eq!(
-            ids(view.hits(ranked(), &[], true, 10, None)),
+            ids(view.hits(ranked(), &[], true, 10, None, None)),
             [t.steps[1], t.loose, t.comment, t.steps[0]]
         );
         assert_eq!(
-            ids(view.hits(ranked(), &[Kind::Step], true, 1, None)),
+            ids(view.hits(ranked(), &[Kind::Step], true, 1, None, None)),
             [t.steps[1]]
         );
-        let comment = &view.hits(ranked(), &[Kind::Comment], false, 10, None)[0];
+        let comment = &view.hits(ranked(), &[Kind::Comment], false, 10, None, None)[0];
         assert_eq!(
             comment,
             &json!({
@@ -887,6 +953,7 @@ mod tests {
                     { "kind": "project", "id": t.outer, "name": "Pass telc B1" },
                     { "kind": "project", "id": t.inner, "name": "Develop German" },
                 ],
+                "spaces": [],
             })
         );
 
@@ -901,7 +968,7 @@ mod tests {
         .unwrap();
         let (data, comments) = view_data(&pool).await;
         let view = View::new(&data, comments);
-        assert!(view.hits(ranked(), &[], false, 10, None).is_empty());
+        assert!(view.hits(ranked(), &[], false, 10, None, None).is_empty());
     }
 
     #[tokio::test]
@@ -919,7 +986,7 @@ mod tests {
             ]
         };
         let scores = |min_score| {
-            view.hits(ranked(), &[], true, 10, min_score)
+            view.hits(ranked(), &[], true, 10, min_score, None)
                 .into_iter()
                 .map(|hit| hit["score"].as_f64().unwrap())
                 .collect::<Vec<_>>()
@@ -934,8 +1001,159 @@ mod tests {
         assert_eq!(scores(Some(-1.0)), raw);
         assert_eq!(scores(Some(2.0)), [1.0]);
         assert!(
-            view.hits(ranked(), &[Kind::Step], true, 10, None)
+            view.hits(ranked(), &[Kind::Step], true, 10, None, None)
                 .is_empty()
+        );
+    }
+
+    /// Spaces on the tree: G (paperwork) > P outer > P inner (+german) > T (+tutoring, german);
+    /// the loose task has its own (household); the goal's other branch (routine) inherits.
+    async fn spaced_tree(pool: &SqlitePool) -> Tree {
+        let t = tree(pool).await;
+        for (kind, id, spaces) in [
+            (Kind::Goal, t.goal, json!(["paperwork"])),
+            (Kind::Project, t.inner, json!(["German"])),
+            (Kind::Task, t.task, json!(["tutoring", "german"])),
+            (Kind::Task, t.loose, json!(["household"])),
+        ] {
+            writes::update(pool, kind, id, json!({ "spaces": spaces }))
+                .await
+                .unwrap();
+        }
+        t
+    }
+
+    #[tokio::test]
+    async fn spaces_are_inherited_as_a_union_and_filter_hits() {
+        let pool = pool().await;
+        let t = spaced_tree(&pool).await;
+        let (data, comments) = view_data(&pool).await;
+        let view = View::new(&data, comments);
+        let docs = view.documents();
+        let input = |kind: Kind, id| {
+            &docs
+                .iter()
+                .find(|d| d.kind == kind && d.id == id)
+                .unwrap()
+                .input
+        };
+        assert_eq!(
+            input(Kind::Task, t.task),
+            "title: none | text: Task: Find a tutor. In: Get citizenship › Pass telc B1 › Develop German. Labels: paperwork. Spaces: German, paperwork, tutoring. Ask around at the *Volkshochschule*."
+        );
+        assert!(input(Kind::Step, t.steps[0]).ends_with("Spaces: German, paperwork, tutoring."));
+        assert_eq!(
+            input(Kind::Task, t.loose),
+            "title: none | text: Task: Loose task. Spaces: household."
+        );
+
+        let ranked = || {
+            vec![
+                ("goal".into(), t.goal, 0.9),
+                ("routine".into(), t.routine, 0.85),
+                ("task".into(), t.task, 0.8),
+                ("comment".into(), t.comment, 0.75),
+                ("task".into(), t.loose, 0.7),
+                ("project".into(), t.outer, 0.6),
+            ]
+        };
+        let hits = |space, limit| {
+            view.hits(ranked(), &[], false, limit, None, Some(space))
+                .iter()
+                .map(|h| {
+                    (
+                        h["kind"].as_str().unwrap().to_owned(),
+                        h["id"].as_i64().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let key = |kind: &str, id| (kind.to_owned(), id);
+        assert_eq!(
+            hits("PAPERWORK", 10),
+            [
+                key("goal", t.goal),
+                key("routine", t.routine),
+                key("task", t.task),
+                key("comment", t.comment),
+                key("project", t.outer),
+            ],
+            "the whole goal subtree inherits paperwork"
+        );
+        assert_eq!(
+            hits("german", 10),
+            [key("task", t.task), key("comment", t.comment)]
+        );
+        assert_eq!(
+            hits("tutoring", 1),
+            [key("task", t.task)],
+            "limit applies after the filter"
+        );
+        assert_eq!(hits("household", 10), [key("task", t.loose)]);
+        assert!(hits("homelab", 10).is_empty());
+        let task = &view.hits(ranked(), &[Kind::Task], false, 1, None, None)[0];
+        assert_eq!(task["spaces"], json!(["German", "paperwork", "tutoring"]));
+
+        let item = crate::pages::detail(&pool, Kind::Task, t.task)
+            .await
+            .unwrap();
+        assert_eq!(
+            item["spaces"],
+            json!(["German", "tutoring"]),
+            "own, first casing kept"
+        );
+        assert_eq!(
+            item["effective_spaces"],
+            json!(["German", "paperwork", "tutoring"])
+        );
+        assert_eq!(
+            item["inherited_spaces"],
+            json!([
+                { "name": "German", "from": { "kind": "project", "id": t.inner, "name": "Develop German" } },
+                { "name": "paperwork", "from": { "kind": "goal", "id": t.goal, "name": "Get citizenship", "color": "violet" } },
+            ])
+        );
+        let loose = crate::pages::detail(&pool, Kind::Task, t.loose)
+            .await
+            .unwrap();
+        assert_eq!(loose["effective_spaces"], json!(["household"]));
+        assert_eq!(loose["inherited_spaces"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn outline_keeps_only_subtrees_in_a_space() {
+        let pool = pool().await;
+        let t = spaced_tree(&pool).await;
+        let (g, o, i, k, l) = (t.goal, t.outer, t.inner, t.task, t.loose);
+        let outline = |space, root| outline(&pool, root, false, false, Some(space));
+        assert_eq!(
+            outline("german", None).await.unwrap(),
+            format!(
+                "G{g} Get citizenship [in_progress] (outside space)
+  P{o} Pass telc B1 [todo] (outside space)
+    P{i} Develop German [todo]
+      T{k} Find a tutor [in_progress]
+"
+            )
+        );
+        assert_eq!(
+            outline("Household", None).await.unwrap(),
+            format!("No goal\n  T{l} Loose task [todo]\n")
+        );
+        assert_eq!(outline("homelab", None).await.unwrap(), "");
+        let all = outline("paperwork", None).await.unwrap();
+        assert!(all.starts_with(&format!("G{g} Get citizenship [in_progress]\n")));
+        assert!(!all.contains("outside space") && !all.contains("No goal"));
+        // A root that inherits the space shows its whole subtree.
+        let root = Some(ParentRef {
+            kind: Kind::Project,
+            id: o,
+        });
+        assert!(
+            !outline("paperwork", root)
+                .await
+                .unwrap()
+                .contains("outside space")
         );
     }
 
@@ -966,7 +1184,7 @@ mod tests {
         .unwrap();
         let (g, o, i, k, r, l) = (t.goal, t.outer, t.inner, t.task, t.routine, t.loose);
         assert_eq!(
-            outline(&pool, None, false, false).await.unwrap(),
+            outline(&pool, None, false, false, None).await.unwrap(),
             format!(
                 "G{g} Get citizenship [in_progress]
   R{r} Lessons (Tue, Thu) [building]
@@ -987,7 +1205,8 @@ No goal
                     id: i
                 }),
                 false,
-                true
+                true,
+                None
             )
             .await
             .unwrap(),
@@ -998,7 +1217,7 @@ No goal
 "
             )
         );
-        let all = outline(&pool, None, true, true).await.unwrap();
+        let all = outline(&pool, None, true, true, None).await.unwrap();
         assert!(all.contains(&format!("    S{s1} Pay the deposit [done]\n")));
         assert!(all.contains(&format!("G{done} Old goal [done]\n")));
         let missing = outline(
@@ -1009,6 +1228,7 @@ No goal
             }),
             false,
             false,
+            None,
         );
         assert_eq!(missing.await.unwrap_err().1, "task 999 not found");
     }
@@ -1117,7 +1337,7 @@ No goal
         ];
         for (query, expected) in positives {
             let hits = index
-                .search(&pool, query, &[], 10, true, None)
+                .search(&pool, query, &[], 10, true, None, None)
                 .await
                 .unwrap();
             assert!(
@@ -1130,7 +1350,7 @@ No goal
         }
         for query in negatives {
             let hits = index
-                .search(&pool, query, &[], 10, true, None)
+                .search(&pool, query, &[], 10, true, None, None)
                 .await
                 .unwrap();
             assert!(hits.as_array().unwrap().len() <= 1, "{query:?}: {hits}");

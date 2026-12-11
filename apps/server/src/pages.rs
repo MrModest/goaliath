@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::Days;
 use serde::Serialize;
@@ -22,7 +22,7 @@ fn extend(base: impl Serialize, extra: Value) -> Value {
     value
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 struct Crumb<'a> {
     #[serde(flatten)]
     reference: ParentRef,
@@ -60,6 +60,50 @@ impl Data {
         }
         crumbs.reverse();
         crumbs
+    }
+
+    fn own_spaces(&self, reference: ParentRef) -> &[String] {
+        match reference.kind {
+            Kind::Goal => &self.goals[&reference.id].spaces,
+            Kind::Project => &self.projects[&reference.id].spaces,
+            Kind::Task => &self.tasks[&reference.id].spaces,
+            _ => &[],
+        }
+    }
+
+    /// Spaces the ancestors from `parent` up set, each with the nearest ancestor that sets it.
+    fn inherited_spaces(&self, parent: Option<ParentRef>) -> Vec<(&str, Crumb<'_>)> {
+        let mut inherited = Vec::<(&str, Crumb)>::new();
+        for crumb in self.breadcrumb(parent).into_iter().rev() {
+            for space in self.own_spaces(crumb.reference) {
+                if !inherited.iter().any(|(name, _)| name == space) {
+                    inherited.push((space, crumb));
+                }
+            }
+        }
+        inherited
+    }
+
+    /// Own spaces plus every ancestor's, sorted case-insensitively. Space names are unique
+    /// case-insensitively, so one space has one spelling everywhere.
+    pub fn effective_spaces(&self, own: &[String], parent: Option<ParentRef>) -> Vec<String> {
+        let mut spaces = own.to_vec();
+        spaces.extend(
+            self.inherited_spaces(parent)
+                .into_iter()
+                .map(|(name, _)| name.to_owned()),
+        );
+        spaces.sort_by_key(|name| name.to_lowercase());
+        spaces.dedup();
+        spaces
+    }
+
+    /// Whether `space` (any casing) is among the effective spaces; always true without a filter.
+    pub fn in_space(&self, own: &[String], parent: Option<ParentRef>, space: Option<&str>) -> bool {
+        space.is_none_or(|space| {
+            let space = space.to_lowercase();
+            (self.effective_spaces(own, parent).iter()).any(|name| name.to_lowercase() == space)
+        })
     }
 
     fn under(&self, parent: Option<ParentRef>, ancestor: ParentRef) -> bool {
@@ -115,6 +159,7 @@ impl Data {
             json!({
                 "id": id, "name": task.item.name, "status": task.item.status, "pinned": task.item.pin.pinned,
                 "deadline": task.deadline, "step_statuses": step_statuses, "labels": task.labels,
+                "spaces": task.spaces, "effective_spaces": self.effective_spaces(&task.spaces, task.parent.get()),
                 "comment_count": self.comment_counts.get(&id).copied().unwrap_or_default(),
                 "updated_at": task.item.updated_at,
             }),
@@ -145,6 +190,7 @@ impl Data {
             children.push(((project.position, 0, item.id), json!({
                 "kind": "project", "id": item.id, "name": item.name, "status": item.status,
                 "pinned": item.pin.pinned, "labels": project.labels, "progress": self.progress(reference),
+                "spaces": project.spaces, "effective_spaces": self.effective_spaces(&project.spaces, project.parent.get()),
                 "children": self.children(reference),
             })));
         }
@@ -230,13 +276,22 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
     let data = snapshot(pool).await?;
     let reference = ParentRef { kind, id };
     let missing = || kind.missing(id);
+    let spaces = |own: &[String], parent| {
+        let inherited = (data.inherited_spaces(parent).into_iter())
+            .map(|(name, from)| json!({ "name": name, "from": from }))
+            .collect::<Vec<_>>();
+        json!({ "effective_spaces": data.effective_spaces(own, parent), "inherited_spaces": inherited })
+    };
     Ok(match kind {
-        Kind::Goal => extend(
-            data.goals.get(&id).ok_or_else(missing)?,
-            json!({
-                "progress": data.progress(reference), "children": data.children(reference),
-            }),
-        ),
+        Kind::Goal => {
+            let goal = data.goals.get(&id).ok_or_else(missing)?;
+            extend(
+                extend(goal, spaces(&goal.spaces, None)),
+                json!({
+                    "progress": data.progress(reference), "children": data.children(reference),
+                }),
+            )
+        }
         Kind::Project => {
             let project = data.projects.get(&id).ok_or_else(missing)?;
             let pinned_step_count = data
@@ -245,7 +300,7 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
                 .filter(|step| step_open(step) && step.pin.pinned)
                 .count();
             extend(
-                project,
+                extend(project, spaces(&project.spaces, project.parent.get())),
                 json!({
                     "breadcrumb": data.breadcrumb(project.parent.get()), "progress": data.progress(reference),
                     "pinned_step_count": pinned_step_count, "children": data.children(reference),
@@ -255,7 +310,10 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
         Kind::Task => {
             let task = data.tasks.get(&id).ok_or_else(missing)?;
             extend(
-                extend(task, data.task_properties(task)),
+                extend(
+                    extend(task, data.task_properties(task)),
+                    spaces(&task.spaces, task.parent.get()),
+                ),
                 json!({
                     "breadcrumb": data.breadcrumb(task.parent.get()), "steps": data.steps(id),
                 }),
@@ -270,6 +328,7 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
                 routine,
                 json!({
                     "breadcrumb": data.breadcrumb(routine.parent.get()), "schedule_text": routine.schedule.text(),
+                    "effective_spaces": data.effective_spaces(&[], routine.parent.get()),
                     "scheduled_today": routine.schedule.scheduled(data.today), "streak": calendar.streak(),
                     "success_rate": success_rate, "done_5w": done_5w, "days": days,
                 }),
@@ -319,7 +378,7 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
                     .map(|p| json!({ "id": p.item.id, "name": p.item.name })).collect::<Vec<_>>();
                 json!({
                     "id": id, "name": goal.item.name, "color": goal.color, "status": status, "pinned": goal.item.pin.pinned,
-                    "labels": goal.labels,
+                    "labels": goal.labels, "spaces": goal.spaces, "effective_spaces": goal.spaces,
                     "progress": data.progress(root), "contents": { "projects": projects, "routines": routines, "tasks": tasks },
                     "last_activity": last_activity, "pinned_projects": pinned_projects,
                 })
@@ -333,6 +392,7 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
             json!({
                 "id": item.id, "name": item.name, "status": item.status, "pinned": item.pin.pinned,
                 "labels": project.labels, "progress": data.progress(ParentRef { kind: Kind::Project, id: item.id }),
+                "spaces": project.spaces, "effective_spaces": project.spaces,
             })
         })
         .collect::<Vec<_>>();
@@ -452,15 +512,29 @@ fn like_escape(q: &str) -> String {
 
 /// Labels in use whose name contains `q` (case-insensitive): prefix matches first, then by usage.
 pub async fn search_labels(pool: &SqlitePool, q: &str, limit: Option<i64>) -> Result<Value> {
+    search_tags(pool, "labels", q, limit).await
+}
+
+/// Spaces in use, ranked like labels. `count` is the items that set the space themselves.
+pub async fn search_spaces(pool: &SqlitePool, q: &str, limit: Option<i64>) -> Result<Value> {
+    search_tags(pool, "spaces", q, limit).await
+}
+
+async fn search_tags(pool: &SqlitePool, table: &str, q: &str, limit: Option<i64>) -> Result<Value> {
     let escaped = like_escape(q.trim());
-    let labels = sqlx::query_as::<_, (String, i64)>(
-        "SELECT labels.name, count(*) AS uses FROM labels
-         JOIN item_labels ON item_labels.label_id = labels.id
-         WHERE labels.name LIKE ?1 ESCAPE '!'
-         GROUP BY labels.id
-         ORDER BY labels.name LIKE ?2 ESCAPE '!' DESC, uses DESC, labels.name
-         LIMIT ?3",
-    )
+    let tag_id = if table == "spaces" {
+        "space_id"
+    } else {
+        "label_id"
+    };
+    let labels = sqlx::query_as::<_, (String, i64)>(&format!(
+        "SELECT {table}.name, count(*) AS uses FROM {table}
+         JOIN item_{table} ON item_{table}.{tag_id} = {table}.id
+         WHERE {table}.name LIKE ?1 ESCAPE '!'
+         GROUP BY {table}.id
+         ORDER BY {table}.name LIKE ?2 ESCAPE '!' DESC, uses DESC, {table}.name
+         LIMIT ?3"
+    ))
     .bind(format!("%{escaped}%"))
     .bind(format!("{escaped}%"))
     .bind(limit.unwrap_or(20))
@@ -474,46 +548,83 @@ pub async fn search_labels(pool: &SqlitePool, q: &str, limit: Option<i64>) -> Re
     ))
 }
 
-pub async fn search_tasks(pool: &SqlitePool, q: &str) -> Result<Value> {
+/// Every space in use with `count` (items that set it themselves) and `inherited_count` (items
+/// that only inherit it), most used first.
+pub async fn spaces(pool: &SqlitePool) -> Result<Value> {
+    let data = snapshot(pool).await?;
+    let mut counts = BTreeMap::<String, (usize, usize)>::new();
+    let items = (data.goals.values().map(|g| (&g.spaces, None)))
+        .chain(data.projects.values().map(|p| (&p.spaces, p.parent.get())))
+        .chain(data.tasks.values().map(|t| (&t.spaces, t.parent.get())));
+    for (own, parent) in items {
+        for name in data.effective_spaces(own, parent) {
+            let (count, inherited) = counts.entry(name.clone()).or_default();
+            if own.contains(&name) {
+                *count += 1;
+            } else {
+                *inherited += 1;
+            }
+        }
+    }
+    let mut counts = counts.into_iter().collect::<Vec<_>>();
+    counts.sort_by_key(|(name, (count, _))| (std::cmp::Reverse(*count), name.to_lowercase()));
+    Ok(json!(
+        counts
+            .into_iter()
+            .map(|(name, (count, inherited))| json!({ "name": name, "count": count, "inherited_count": inherited }))
+            .collect::<Vec<_>>()
+    ))
+}
+
+pub async fn search_tasks(pool: &SqlitePool, q: &str, space: Option<&str>) -> Result<Value> {
     let mut tx = pool.begin().await?;
     let escaped = like_escape(q);
     let ids = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM tasks WHERE status NOT IN ('done', 'cancelled')
-         AND name LIKE ? ESCAPE '!' ORDER BY updated_at DESC, id DESC LIMIT 20",
+         AND name LIKE ? ESCAPE '!' ORDER BY updated_at DESC, id DESC",
     )
     .bind(format!("%{escaped}%"))
     .fetch_all(&mut *tx)
     .await?;
     let data = Data::load(&mut tx).await?;
     Ok(json!(
-        ids.iter()
-            .map(|id| {
-                let task = &data.tasks[id];
-                picker_option(&task.item, &data.breadcrumb(task.parent.get()))
-            })
+        (ids.iter().map(|id| &data.tasks[id]))
+            .filter(|task| data.in_space(&task.spaces, task.parent.get(), space))
+            .take(20)
+            .map(|task| picker_option(&task.item, &data.breadcrumb(task.parent.get())))
             .collect::<Vec<_>>()
     ))
 }
 
-pub async fn backlog(pool: &SqlitePool) -> Result<Value> {
+/// Backlog rows, only those whose effective spaces include `space` when given.
+pub async fn backlog(pool: &SqlitePool, space: Option<&str>) -> Result<Value> {
     let mut tx = pool.begin().await?;
     let data = Data::load(&mut tx).await?;
     let mut sections = HashMap::<_, Vec<Value>>::new();
     for member in backlog_members(&mut tx).await? {
-        let (item, parent, labels) = match member.kind {
+        let (item, parent, labels, spaces) = match member.kind {
             Kind::Project => {
                 let project = &data.projects[&member.id];
-                (&project.item, project.parent.get(), &project.labels)
+                (
+                    &project.item,
+                    project.parent.get(),
+                    &project.labels,
+                    &project.spaces,
+                )
             }
             Kind::Task => {
                 let task = &data.tasks[&member.id];
-                (&task.item, task.parent.get(), &task.labels)
+                (&task.item, task.parent.get(), &task.labels, &task.spaces)
             }
             _ => unreachable!(),
         };
+        if !data.in_space(spaces, parent, space) {
+            continue;
+        }
         sections.entry(member.list_id).or_default().push(json!({
             "kind": member.kind, "id": item.id, "name": item.name, "status": item.status,
             "pinned": item.pin.pinned, "breadcrumb": data.breadcrumb(parent), "labels": labels,
+            "spaces": spaces, "effective_spaces": data.effective_spaces(spaces, parent),
         }));
     }
     let lists =
@@ -736,7 +847,12 @@ fn focus_groups<K: Ord>(
     }).collect()
 }
 
-pub async fn board(pool: &SqlitePool, pinned: bool, goals: &BTreeSet<i64>) -> Result<Value> {
+pub async fn board(
+    pool: &SqlitePool,
+    pinned: bool,
+    goals: &BTreeSet<i64>,
+    space: Option<&str>,
+) -> Result<Value> {
     let data = snapshot(pool).await?;
     let mut tasks = data
         .tasks
@@ -751,6 +867,7 @@ pub async fn board(pool: &SqlitePool, pinned: bool, goals: &BTreeSet<i64>) -> Re
                             crumb.reference.kind == Kind::Goal
                                 && goals.contains(&crumb.reference.id)
                         }))
+                && data.in_space(&task.spaces, task.parent.get(), space)
                 && (open(&task.item.status)
                     || local_date(&task.item.updated_at) >= data.today - Days::new(6))
         })
@@ -771,7 +888,10 @@ pub async fn board(pool: &SqlitePool, pinned: bool, goals: &BTreeSet<i64>) -> Re
                     let project = &data.projects[&parent.id];
                     items.push(json!({
                         "kind": "project",
-                        "project": { "id": parent.id, "name": project.item.name, "status": project.item.status, "labels": project.labels },
+                        "project": {
+                            "id": parent.id, "name": project.item.name, "status": project.item.status, "labels": project.labels,
+                            "spaces": project.spaces, "effective_spaces": data.effective_spaces(&project.spaces, project.parent.get()),
+                        },
                         "breadcrumb": data.breadcrumb(project.parent.get()), "tasks": [],
                     }));
                     items.len() - 1

@@ -9,7 +9,7 @@ import { Link } from "@tanstack/react-router"
 import { GripVertical, Pencil } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@workspace/ui/components/button"
-import { Breadcrumb, KindIcon, LabelChips, PinButton, StatusSelect } from "@/components"
+import { Breadcrumb, KindIcon, LabelChips, PinButton, SpaceChips, StatusSelect } from "@/components"
 import { OptionSelect } from "@/components/pickers"
 import {
   useCreateProject,
@@ -239,6 +239,7 @@ function BacklogRow({
             {item.name}
           </Link>
         )}
+        <SpaceChips spaces={item.effective_spaces} className="shrink-[2]" />
         <LabelChips labels={item.labels} max={2} className="shrink-[2]" />
       </div>
       <div className="col-span-3 row-start-2 min-w-0 wrap-anywhere md:col-span-1 md:row-auto">

@@ -850,3 +850,32 @@ li.step-highlight {
 .label-tag:not(:last-child) {
   flex-shrink: 1;
 }
+
+/* Spaces: label-shaped, tinted with the low-chroma accent; inherited ones are outlined and muted. */
+.space-chip,
+.space-tag {
+  background: color-mix(in oklch, var(--primary) 16%, transparent);
+  color: light-dark(oklch(0.42 0.1 295), oklch(0.84 0.06 295));
+}
+.label-view .space-tag {
+  border-color: transparent;
+  background: color-mix(in oklch, var(--primary) 16%, transparent);
+}
+.space-chip.space-inherited,
+.label-view .space-tag.space-inherited {
+  padding-right: 6px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--primary) 30%, transparent);
+  color: var(--muted-foreground);
+  cursor: default;
+}
+.space-chips {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 3px;
+}
+.space-icon {
+  flex: none;
+  color: color-mix(in oklch, var(--primary) 70%, var(--muted-foreground));
+}

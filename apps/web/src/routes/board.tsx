@@ -17,6 +17,7 @@ import {
   columnLabels,
   columnStatuses,
 } from "@/components/board/board-column"
+import { SpaceFilter } from "@/components"
 import { BoardGoalPicker } from "@/components/board/board-goal-picker"
 import { useBoard, useUpdateTaskStatus } from "@/lib/api"
 import type { BoardColumnId } from "@/lib/api-types"
@@ -45,11 +46,12 @@ function goalParam(ids: number[]) {
 export const Route = createFileRoute("/board")({
   validateSearch: (
     search: Record<string, unknown>
-  ): { pinned?: 0 | 1; goals?: number | string; column?: BoardColumnId } => {
-    const { pinned, goals, column } = search
+  ): { pinned?: 0 | 1; goals?: number | string; space?: string; column?: BoardColumnId } => {
+    const { pinned, goals, space, column } = search
     return {
       pinned: pinned === 0 || pinned === 1 ? pinned : undefined,
       goals: goalParam(goalIds(goals)),
+      space: typeof space === "string" && space.trim() ? space.trim() : undefined,
       column:
         typeof column === "string" && Object.hasOwn(columnLabels, column)
           ? (column as BoardColumnId)
@@ -60,11 +62,11 @@ export const Route = createFileRoute("/board")({
 })
 
 function BoardPage() {
-  const { pinned, goals, column: searchColumn } = Route.useSearch()
+  const { pinned, goals, space, column: searchColumn } = Route.useSearch()
   const navigate = Route.useNavigate()
   const pinnedOnly = pinned !== 0
   const selectedGoals = goalIds(goals)
-  const board = useBoard({ pinned: pinnedOnly ? undefined : false, goals })
+  const board = useBoard({ pinned: pinnedOnly ? undefined : false, goals, space })
   const [selected, setSelected] = useState(0)
   const [desktop, setDesktop] = useState(() => matchMedia(desktopQuery).matches)
   const scroller = useRef<HTMLDivElement>(null)
@@ -141,6 +143,7 @@ function BoardPage() {
             {pinnedOnly ? "Pinned tasks" : "All tasks"}
             {selectedGoals.length > 0 &&
               ` · ${selectedGoals.length} ${selectedGoals.length === 1 ? "goal" : "goals"}`}
+            {space && ` · ${space}`}
           </p>
         </div>
         <div className="flex w-full items-center gap-2 md:w-auto">
@@ -175,6 +178,16 @@ function BoardPage() {
                 resetScroll: false,
                 viewTransition: false,
                 search: (previous) => ({ ...previous, goals: goalParam(ids) }),
+              })
+            }
+          />
+          <SpaceFilter
+            value={space}
+            onChange={(space) =>
+              void navigate({
+                resetScroll: false,
+                viewTransition: false,
+                search: (previous) => ({ ...previous, space }),
               })
             }
           />

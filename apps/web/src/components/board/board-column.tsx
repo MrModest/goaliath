@@ -7,6 +7,7 @@ import {
   DueChip,
   KindIcon,
   LabelChips,
+  SpaceChips,
   StatusBadge,
   StatusSelect,
   StepSegments,
@@ -230,7 +231,12 @@ function TaskCard({
           <GripVertical size={14} aria-hidden="true" />
         </button>
       </div>
-      <LabelChips labels={task.labels} className="flex pl-5" />
+      {(task.effective_spaces.length > 0 || task.labels.length > 0) && (
+        <div className="flex min-w-0 items-center gap-1.5 pl-5">
+          <SpaceChips spaces={task.effective_spaces} />
+          <LabelChips labels={task.labels} />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
         {statuses.length > 1 && (
           <span className="max-md:hidden">
