@@ -220,7 +220,7 @@ function BacklogRow({
       >
         <GripVertical size={13} aria-hidden="true" />
       </button>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <KindIcon kind={item.kind} className="shrink-0" />
         {item.kind === "task" ? (
           <Link
@@ -239,8 +239,8 @@ function BacklogRow({
             {item.name}
           </Link>
         )}
-        <SpaceChips spaces={item.effective_spaces} className="shrink-[2]" />
-        <LabelChips labels={item.labels} max={2} className="shrink-[2]" />
+        <SpaceChips spaces={item.effective_spaces} />
+        <LabelChips labels={item.labels} max={2} />
       </div>
       <div className="col-span-3 row-start-2 min-w-0 wrap-anywhere md:col-span-1 md:row-auto">
         {item.breadcrumb.length ? (

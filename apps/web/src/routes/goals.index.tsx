@@ -140,7 +140,7 @@ function Goal({ goal }: { goal: GoalRow }) {
   return (
     <div className="list-row grid grid-cols-[minmax(0,1fr)_110px_32px] items-center gap-3 md:grid-cols-[minmax(0,2fr)_150px_minmax(0,1fr)_100px_40px]">
       <div className="min-w-0">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Link
             className="flex min-w-0 items-center gap-2 font-medium hover:underline"
             to="/goals/$goalId"
@@ -149,8 +149,8 @@ function Goal({ goal }: { goal: GoalRow }) {
             <KindIcon kind="goal" />
             <span className="truncate">{goal.name}</span>
           </Link>
-          <SpaceChips spaces={goal.spaces} className="shrink-[2]" />
-          <LabelChips labels={goal.labels} max={2} className="shrink-[2]" />
+          <SpaceChips spaces={goal.spaces} />
+          <LabelChips labels={goal.labels} max={2} />
         </div>
         {goal.pinned_projects.length > 0 && (
           <p className="mt-0.5 ml-6 hidden truncate text-xs text-muted-foreground md:block">
@@ -177,7 +177,7 @@ function GoallessProject({ project }: { project: ProjectSummary }) {
   const update = useUpdateProject(project.id)
   return (
     <div className="list-row grid grid-cols-[minmax(0,1fr)_110px_32px] items-center gap-3 md:grid-cols-[minmax(0,2fr)_150px_minmax(0,1fr)_100px_40px]">
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Link
           className="flex min-w-0 items-center gap-2 font-medium hover:underline"
           to="/projects/$projectId"
@@ -186,8 +186,8 @@ function GoallessProject({ project }: { project: ProjectSummary }) {
           <KindIcon kind="project" />
           <span className="truncate">{project.name}</span>
         </Link>
-        <SpaceChips spaces={project.spaces} className="shrink-[2]" />
-        <LabelChips labels={project.labels} max={2} className="shrink-[2]" />
+        <SpaceChips spaces={project.spaces} />
+        <LabelChips labels={project.labels} max={2} />
       </div>
       <ProgressBar progress={project.progress} />
       <span className="hidden md:block">

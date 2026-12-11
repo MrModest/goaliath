@@ -833,13 +833,14 @@ li.step-highlight {
 .label-chips {
   display: inline-flex;
   min-width: 0;
-  flex-wrap: nowrap;
+  max-width: 100%;
+  flex-wrap: wrap;
   gap: 4px;
-  overflow: hidden;
 }
 .label-tag {
   display: inline-block;
-  max-width: 9rem;
+  max-width: min(9rem, 100%);
+  flex-shrink: 0;
   height: 18px;
   padding: 0 5px;
   overflow: hidden;
@@ -847,10 +848,6 @@ li.step-highlight {
   line-height: 18px;
   text-overflow: ellipsis;
 }
-.label-tag:not(:last-child) {
-  flex-shrink: 1;
-}
-
 /* Spaces: label-shaped, tinted with the low-chroma accent; inherited ones are outlined and muted. */
 .space-chip,
 .space-tag {
@@ -872,6 +869,7 @@ li.step-highlight {
 .space-chips {
   display: inline-flex;
   min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 3px;
 }

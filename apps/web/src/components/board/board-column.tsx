@@ -232,7 +232,7 @@ function TaskCard({
         </button>
       </div>
       {(task.effective_spaces.length > 0 || task.labels.length > 0) && (
-        <div className="flex min-w-0 items-center gap-1.5 pl-5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-5">
           <SpaceChips spaces={task.effective_spaces} />
           <LabelChips labels={task.labels} />
         </div>
