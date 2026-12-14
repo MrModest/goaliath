@@ -161,18 +161,23 @@ function Level({ nodes, ...props }: LevelProps) {
 function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nodes"> & { node: TreeNode }) {
   const [open, setOpen] = useState(!folded)
   const project = useUpdateProject(node.id), task = useUpdateTask(node.id), routine = useUpdateRoutine(node.id)
-  const sortable = useSortable({ id: nodeKey(node), data: { parent: parentKey(parent), node }, disabled: busy })
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
+    useSortable({
+      id: nodeKey(node),
+      data: { parent: parentKey(parent), node },
+      disabled: busy,
+    })
   const update = (patch: { pinned: boolean }) => node.kind === "project" ? project.mutate(patch) : node.kind === "task" ? task.mutate(patch) : routine.mutate(patch)
   const done = node.status === "done" || node.status === "cancelled" || node.status === "accomplished"
-  return <div ref={sortable.setNodeRef} className={`relative ${sortable.isDragging ? "drag-source" : ""}`}>
+  return <div ref={setNodeRef} className={`relative ${isDragging ? "drag-source" : ""}`}>
     <DropLine edge={drop?.id === nodeKey(node) && drop.edge} />
     <div className="tree-row group">
       <div className="flex min-w-0 items-center gap-1.5" style={{ paddingInlineStart: `min(${depth * 22}px, 30%)` }}>
         <button
           type="button"
-          ref={sortable.setActivatorNodeRef}
-          {...sortable.attributes}
-          {...sortable.listeners}
+          ref={setActivatorNodeRef}
+          {...attributes}
+          {...listeners}
           aria-label={`Reorder ${node.name}`}
           className="tree-handle shrink-0 cursor-grab touch-none rounded px-0.5 text-muted-foreground group-focus-within:opacity-100 group-hover:opacity-100 active:cursor-grabbing [@media(hover:hover)]:opacity-0"
         >
