@@ -15,7 +15,7 @@ COPY apps/server ./
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/apps/server/target \
     cargo build --release --locked && install -m 555 target/release/goaliath /goaliath \
-    && mkdir -m 1777 /data
+    && mkdir -p -m 1777 /rootfs/data
 
 FROM debian:bookworm-slim AS ort
 # Microsoft's official ONNX Runtime, dlopened only when semantic search is enabled. It picks AVX/AVX2 kernels at
@@ -29,7 +29,7 @@ RUN tar -xzf /tmp/${TARGETARCH}.tgz -C /tmp && install -D -m 444 /tmp/onnxruntim
 FROM gcr.io/distroless/cc-debian12:nonroot
 WORKDIR /app
 COPY --from=server /goaliath /app/goaliath
-COPY --from=server /data /data
+COPY --from=server /rootfs/ /
 COPY --from=web /app/apps/web/dist /app/web
 COPY --from=ort /ort/libonnxruntime.so /app/lib/libonnxruntime.so
 # A world-writable sticky directory supports arbitrary UIDs in new named volumes; bind mounts need host permissions.
