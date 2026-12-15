@@ -1,3 +1,5 @@
+Read [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) before changing code, running the app, or testing in a browser.
+
 # Commit and PR titles
 Use type(scope): summary (scope is optional), with type fix, feat, or chore.
 Examples: fix(web): …, feat(mcp): …, fix(cli): …, chore(ci): …, chore(docs): ….
