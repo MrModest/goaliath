@@ -24,8 +24,10 @@ use crate::{
     writes::{self, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Goals, projects and tasks have keys such as G-1, P-2 or T-3, which people read in the app: pass one as key to get_item (or get_hierarchy, list_comments, add_comment, get_outline's root), or put it in a search query to get that item first. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
+const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Goals, projects and tasks have keys such as G-1, P-2 or T-3, which people read in the app. Any tool argument that names a goal, project or task also takes its key: key in place of kind and id (or id on update tools), {key} for a parent, root or reordered item, task_key for task_id and parent_key for reorder_children's parent. Put a key in a search query to get that item first. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
 const ITEM_KINDS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
+const KEYED: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task];
+const PARENTS: &[Kind] = &[Kind::Goal, Kind::Project];
 const DELETABLE_KINDS: &[Kind] = &[
     Kind::Goal,
     Kind::Project,
@@ -121,17 +123,7 @@ fn with_id(mut schema: Value, field: &str) -> Value {
     schema
 }
 
-fn item_schema(kinds: &[Kind]) -> Value {
-    object_schema(
-        json!({
-            "kind": { "type": "string", "enum": kinds },
-            "id": { "type": "integer" },
-        }),
-        &["kind", "id"],
-    )
-}
-
-/// Like `item_schema`, but a `key` such as T-3 can name the goal, project or task instead.
+/// An item as `kind` and `id`, or as a `key` such as T-3 for a goal, project or task.
 fn item_ref_schema(kinds: &[Kind]) -> Value {
     object_schema(
         json!({
@@ -144,6 +136,16 @@ fn item_ref_schema(kinds: &[Kind]) -> Value {
 }
 
 const KEY: &str = "A goal, project or task key such as T-3 (any case), in place of kind and id. The number alone identifies the item, so a key with another type's prefix still finds it.";
+
+/// `schema` plus an `id_field` and a `key_field`, either of which names the item.
+fn with_id_or_key(mut schema: Value, id_field: &str, key_field: &str, what: &str) -> Value {
+    schema["properties"][id_field] = json!({ "type": "integer" });
+    schema["properties"][key_field] = json!({
+        "type": "string",
+        "description": format!("The {what}'s key such as T-3 (any case), in place of {id_field}."),
+    });
+    schema
+}
 
 const SPACE_FILTER: &str = "Only items whose effective spaces (their own plus every ancestor's) include this space, case-insensitively.";
 
@@ -223,7 +225,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_outline",
-            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Each line is <prefix><id> <name> [status], indented two spaces per level, where <id> is the numeric id, not the key (T12 is task id 12, not key T-12); prefixes are G goal, P project, T task, R routine (followed by its schedule) and S step. Projects (with their subtrees) and then tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: an item that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
+            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Lines are indented two spaces per level. Goals, projects and tasks read <key> <name> [status] (id <id>), such as T-19 Register for telc [todo] (id 42); routines read R<id> <name> (<schedule>) [status] and steps S<id> <text> [status]. Projects (with their subtrees) and then tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: an item that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
             object_schema(
                 json!({
                     "include_done": { "type": "boolean", "default": false },
@@ -262,17 +264,19 @@ fn tools() -> Vec<Tool> {
         tool(
             "add_step",
             "Append one step to a task. Set due in YYYY-MM-DD or null, and use environment_ids to assign its environment set.",
-            with_id(step.clone(), "task_id"),
+            with_id_or_key(step.clone(), "task_id", "task_key", "task"),
         ),
         tool(
             "add_steps",
             "Append steps to a task in array order as one transaction. Each step takes the same fields as add_step except task_id, which is supplied once for the batch.",
-            with_id(
+            with_id_or_key(
                 object_schema(
                     json!({ "steps": { "type": "array", "items": step } }),
                     &["steps"],
                 ),
                 "task_id",
+                "task_key",
+                "task",
             ),
         ),
         tool(
@@ -309,24 +313,33 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "reorder_children",
-            "Set the manual order of a goal's or project's direct children. List every child project, task and routine of the parent exactly once, in the new order.",
+            "Set the manual order of a goal's or project's direct children. Name the parent by parent_kind and parent_id, or by parent_key. List every child project, task and routine of the parent exactly once, in the new order, each as {kind, id} or {key}.",
             object_schema(
                 json!({
-                    "parent_kind": { "type": "string", "enum": [Kind::Goal, Kind::Project] },
+                    "parent_kind": { "type": "string", "enum": PARENTS },
                     "parent_id": { "type": "integer" },
-                    "items": { "type": "array", "items": item_schema(&[Kind::Project, Kind::Task, Kind::Routine]) },
+                    "parent_key": { "type": "string", "description": "The goal's or project's key such as P-2, in place of parent_kind and parent_id." },
+                    "items": { "type": "array", "items": item_ref_schema(&[Kind::Project, Kind::Task, Kind::Routine]) },
                 }),
-                &["parent_kind", "parent_id", "items"],
+                &["items"],
             ),
         ),
         tool(
             "delete_item",
             "Permanently delete an item and return counts of deleted rows by table. Goals and projects can only be deleted once their child projects, tasks and routines have been moved or deleted. Their comments are deleted with them. Deleting a task also deletes its steps, their environment assignments, and its comments. Deleting a routine also deletes its ticks and comments. Deleting a step also deletes its environment assignments.",
-            item_schema(DELETABLE_KINDS),
+            item_ref_schema(DELETABLE_KINDS),
         ),
     ];
     tools.extend(UPDATES.iter().map(|&(name, kind, description)| {
-        tool(name, description, with_id(entity_schema(kind, false), "id"))
+        let mut schema = entity_schema(kind, false);
+        schema = match kind {
+            Kind::Goal | Kind::Project | Kind::Task => {
+                with_id_or_key(schema, "id", "key", kind.name())
+            }
+            Kind::Step => with_id(with_id_or_key(schema, "task_id", "task_key", "task"), "id"),
+            _ => with_id(schema, "id"),
+        };
+        tool(name, description, schema)
     }));
     tools
 }
@@ -345,16 +358,8 @@ fn space_arg(args: &Value) -> Result<Option<String>> {
         .filter(|space| !space.is_empty()))
 }
 
-/// The item `key` names, or else `kind` and `id`.
-async fn item_ref(
-    pool: &SqlitePool,
-    args: &Value,
-    tool: &str,
-    allowed: &[Kind],
-) -> Result<db::ParentRef> {
-    if let Some(key) = optional::<String>(args, "key", "a string")? {
-        return db::find_key(&mut *pool.acquire().await?, &key).await;
-    }
+/// The item named by `kind` and `id`; `Mcp::expand_keys` has already turned a `key` into them.
+fn item_ref(args: &Value, tool: &str, allowed: &[Kind]) -> Result<db::ParentRef> {
     if args["kind"].is_null() {
         return Err(Error::invalid("Pass key (such as T-3), or kind and id"));
     }
@@ -362,6 +367,16 @@ async fn item_ref(
         kind: kind(args, tool, allowed)?,
         id: argument(args, "id", "an integer")?,
     })
+}
+
+/// The id in `field`, or a clear error naming `key_field`, its key alternative.
+fn id_or_key(args: &Value, field: &str, key_field: &str) -> Result<i64> {
+    if args[field].is_null() {
+        return Err(Error::invalid(format!(
+            "Pass {key_field} (such as T-3), or {field}"
+        )));
+    }
+    argument(args, field, "an integer")
 }
 
 fn kind(args: &Value, tool: &str, allowed: &[Kind]) -> Result<Kind> {
@@ -373,15 +388,84 @@ fn kind(args: &Value, tool: &str, allowed: &[Kind]) -> Result<Kind> {
 }
 
 impl Mcp {
+    /// The goal, project or task `key` names, if its type (not its prefix) is one of `allowed`.
+    async fn resolve(&self, key: Value, what: &str, allowed: &[Kind]) -> Result<db::ParentRef> {
+        let key: String =
+            serde_json::from_value(key).map_err(|_| Error::expected(what, "a key such as T-3"))?;
+        let item = db::find_key(&mut *self.0.acquire().await?, &key).await?;
+        if !allowed.contains(&item.kind) {
+            let names = allowed.iter().map(|kind| kind.name()).collect::<Vec<_>>();
+            return Err(Error::invalid(format!(
+                "{} is a {}, but {what} needs a {}",
+                key.trim().to_uppercase(),
+                item.kind.name(),
+                names.join(" or ")
+            )));
+        }
+        Ok(item)
+    }
+
+    /// Rewrites every key argument into the id form the tool takes, so all tools resolve keys
+    /// alike: `key` (into `id` for update tools, else `kind` and `id`), `task_key` into
+    /// `task_id`, `parent_key` into `parent_kind` and `parent_id`, and `{key}` objects in
+    /// `parent`, `root` and `items` into `{kind, id}`.
+    async fn expand_keys(&self, tool: &str, args: &mut Value) -> Result<()> {
+        let Some(args) = args.as_object_mut() else {
+            return Ok(());
+        };
+        if let Some(key) = args.remove("key") {
+            let update = UPDATES.iter().find(|(name, ..)| *name == tool);
+            let allowed = update.map_or(KEYED, |(_, kind, _)| std::slice::from_ref(kind));
+            let item = self.resolve(key, tool, allowed).await?;
+            args.insert("id".into(), json!(item.id));
+            if update.is_none() {
+                args.insert("kind".into(), json!(item.kind));
+            }
+        }
+        if let Some(key) = args.remove("task_key") {
+            let task = self.resolve(key, tool, &[Kind::Task]).await?;
+            args.insert("task_id".into(), json!(task.id));
+        }
+        if let Some(key) = args.remove("parent_key") {
+            let parent = self.resolve(key, "parent_key", PARENTS).await?;
+            args.insert("parent_kind".into(), json!(parent.kind));
+            args.insert("parent_id".into(), json!(parent.id));
+        }
+        for (field, allowed) in [
+            ("parent", PARENTS),
+            ("root", KEYED),
+            ("items", &[Kind::Project, Kind::Task][..]),
+        ] {
+            let refs = match args.get_mut(field) {
+                Some(Value::Array(items)) => items.iter_mut().collect(),
+                Some(item) => vec![item],
+                None => Vec::new(),
+            };
+            for item in refs {
+                if let Some(key) = item.as_object_mut().and_then(|item| item.remove("key")) {
+                    let found = self.resolve(key, field, allowed).await?;
+                    item["kind"] = json!(found.kind);
+                    item["id"] = json!(found.id);
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn call(&self, name: &str, mut args: Value) -> Result<Value> {
         let pool = &self.0;
+        self.expand_keys(name, &mut args).await?;
         if let Some(&(_, kind, _)) = UPDATES.iter().find(|&&(tool, _, _)| tool == name) {
-            let id = argument(&args, "id", "an integer")?;
+            let id = if matches!(kind, Kind::Goal | Kind::Project | Kind::Task) {
+                id_or_key(&args, "id", "key")?
+            } else {
+                argument(&args, "id", "an integer")?
+            };
             args.as_object_mut().unwrap().remove("id");
             return writes::update(pool, kind, id, args).await;
         }
         let id = || argument(&args, "id", "an integer");
-        let task_id = || argument(&args, "task_id", "an integer");
+        let task_id = || id_or_key(&args, "task_id", "task_key");
         match name {
             "get_version" => Ok(json!({ "version": crate::VERSION })),
             "get_focus" => {
@@ -406,7 +490,7 @@ impl Mcp {
                 Ok(json!(environments))
             }
             "get_item" => {
-                let item = item_ref(pool, &args, name, ITEM_KINDS).await?;
+                let item = item_ref(&args, name, ITEM_KINDS)?;
                 pages::detail(pool, item.kind, item.id).await
             }
             "search_tasks" => {
@@ -446,7 +530,7 @@ impl Mcp {
             }
             "get_outline" => {
                 let root = match optional::<Value>(&args, "root", "an object")? {
-                    Some(root) => Some(item_ref(pool, &root, name, ITEM_KINDS).await?),
+                    Some(root) => Some(item_ref(&root, name, ITEM_KINDS)?),
                     None => None,
                 };
                 let include_done =
@@ -463,7 +547,7 @@ impl Mcp {
                 .map(Value::String)
             }
             "get_hierarchy" => {
-                let item = item_ref(pool, &args, name, search::KINDS).await?;
+                let item = item_ref(&args, name, search::KINDS)?;
                 (search::hierarchy(pool, item.kind, item.id).await).map(Value::String)
             }
             "create_goal" => writes::create(pool, Kind::Goal, args).await,
@@ -481,11 +565,11 @@ impl Mcp {
                 Ok(json!(writes::add_steps(pool, task_id, steps).await?))
             }
             "list_comments" => {
-                let item = item_ref(pool, &args, name, ITEM_KINDS).await?;
+                let item = item_ref(&args, name, ITEM_KINDS)?;
                 Ok(json!(db::comments(pool, item.kind, item.id).await?))
             }
             "add_comment" => {
-                let item = item_ref(pool, &args, name, ITEM_KINDS).await?;
+                let item = item_ref(&args, name, ITEM_KINDS)?;
                 let body = json!({ "body": args["body"] });
                 writes::add_comment(pool, item.kind, item.id, body).await
             }
@@ -493,21 +577,26 @@ impl Mcp {
                 writes::update(pool, Kind::Comment, id()?, json!({ "body": args["body"] })).await
             }
             "delete_item" | "delete_comment" => {
-                let kind = if name == "delete_comment" {
-                    Kind::Comment
+                let (kind, id) = if name == "delete_comment" {
+                    (Kind::Comment, id()?)
                 } else {
-                    kind(&args, name, DELETABLE_KINDS)?
+                    let item = item_ref(&args, name, DELETABLE_KINDS)?;
+                    (item.kind, item.id)
                 };
-                let id = id()?;
                 let deleted = writes::delete(pool, kind, id).await?;
                 Ok(json!({ "kind": kind, "id": id, "deleted": deleted }))
             }
             "reorder_children" => {
+                if args["parent_kind"].is_null() {
+                    return Err(Error::invalid(
+                        "Pass parent_key (such as P-2), or parent_kind and parent_id",
+                    ));
+                }
                 let parent = db::ParentRef {
                     kind: Kind::parse(
                         &argument::<String>(&args, "parent_kind", "a string")?,
                         &format!(" for {name}"),
-                        &[Kind::Goal, Kind::Project],
+                        PARENTS,
                     )?,
                     id: argument(&args, "parent_id", "an integer")?,
                 };
@@ -1171,7 +1260,7 @@ mod tests {
         assert_eq!(
             outline,
             json!(format!(
-                "G{g} G [draft]\nNo goal\n  P{p} Spring cleaning [todo]\n    T{t} Wash the windows [todo]\n  T{l} Loose [todo]\n"
+                "G-1 G [draft] (id {g})\nNo goal\n  P-2 Spring cleaning [todo] (id {p})\n    T-3 Wash the windows [todo] (id {t})\n  T-4 Loose [todo] (id {l})\n"
             ))
         );
         let hierarchy = call("get_hierarchy", json!({ "kind": "task", "id": t }))
@@ -1180,7 +1269,7 @@ mod tests {
         assert_eq!(
             hierarchy,
             json!(format!(
-                "P{p} Spring cleaning [todo]\n  T{t} Wash the windows [todo]"
+                "P-2 Spring cleaning [todo] (id {p})\n  T-3 Wash the windows [todo] (id {t})"
             ))
         );
 
@@ -1255,7 +1344,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             hierarchy,
-            json!(format!("G1 G [draft]\n  T{} T [todo]", task["id"]))
+            json!(format!(
+                "G-1 G [draft] (id 1)\n  T-2 T [todo] (id {})",
+                task["id"]
+            ))
         );
 
         // search finds the key with semantic search disabled, as does the CLI through the same tool.
@@ -1274,6 +1366,74 @@ mod tests {
             call("get_item", json!({})).await.unwrap_err().1,
             "Pass key (such as T-3), or kind and id"
         );
+
+        // Writes take keys too, checked against the resolved item's type, not the prefix.
+        let renamed = call("update_task", json!({ "key": "g-2", "name": "Renamed" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&renamed["key"], &renamed["name"]),
+            (&json!("T-2"), &json!("Renamed"))
+        );
+        let error = call("update_task", json!({ "key": "G-1", "name": "X" })).await;
+        assert_eq!(
+            error.unwrap_err().1,
+            "G-1 is a goal, but update_task needs a task"
+        );
+        let error = call("update_goal", json!({ "name": "X" })).await;
+        assert_eq!(error.unwrap_err().1, "Pass key (such as T-3), or id");
+        let project = call(
+            "create_project",
+            json!({ "name": "P", "parent": { "key": "G-1" } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(project["key"], "P-3");
+        assert_eq!(project["parent"], json!({ "kind": "goal", "id": 1 }));
+        let error = call(
+            "create_task",
+            json!({ "name": "X", "parent": { "key": "T-2" } }),
+        )
+        .await;
+        assert_eq!(
+            error.unwrap_err().1,
+            "T-2 is a task, but parent needs a goal or project"
+        );
+        let moved = call(
+            "update_task",
+            json!({ "key": "T-2", "parent": { "key": "P-3" } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            moved["parent"],
+            json!({ "kind": "project", "id": project["id"] })
+        );
+        let step = call("add_step", json!({ "task_key": "t-2", "text": "S" }))
+            .await
+            .unwrap();
+        assert_eq!(step["task_id"], task["id"]);
+        let error = call("add_steps", json!({ "steps": [] })).await;
+        assert_eq!(
+            error.unwrap_err().1,
+            "Pass task_key (such as T-3), or task_id"
+        );
+        let error = call("add_step", json!({ "task_key": "P-3", "text": "S" })).await;
+        assert_eq!(
+            error.unwrap_err().1,
+            "P-3 is a project, but add_step needs a task"
+        );
+        let order = call(
+            "reorder_children",
+            json!({ "parent_key": "G-1", "items": [{ "key": "P-3" }, { "kind": "routine", "id": 1 }] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(order["children"][0]["key"], "P-3");
+        let deleted = call("delete_item", json!({ "key": "T-2" })).await.unwrap();
+        assert_eq!(deleted["kind"], "task");
+        let error = call("delete_item", json!({ "key": "T-2" })).await;
+        assert_eq!(error.unwrap_err().1, "item T-2 not found");
     }
 
     #[test]

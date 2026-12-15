@@ -357,7 +357,7 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 - One number sequence is shared by all three types, so the number alone is unique across goals, projects and tasks. Only the number is stored (the `number` column, migration `0008`); the prefix comes from the current type, `G` goal, `P` project, `T` task. The number stays with the item, so a future type conversion keeps it and changes only the prefix.
 - A new item takes the next number from the `item_numbers` counter (SQLite `AUTOINCREMENT`, through an insert trigger). A number is never reused, even after its item is deleted. Migration `0008` numbered the existing items in creation order (`created_at`, then goals, projects, tasks, then id).
 - Every response that carries a goal, project or task includes its `key`: entities and details, summaries and rows, breadcrumbs (`Crumb`), backlog items, board items, Focus task groups, sidebar entries, picker options and search hits.
-- **Lookup** goes by the number: a key is a `G`, `P` or `T` prefix in any case, `-`, then digits. The prefix is not checked against the type, so `p-3` finds the task `T-3`; responses always carry the current key. Lookups are MCP `get_item` (and the other tools that take `key`), the MCP `search` query, `/api/tasks/search` and `/api/parents`.
+- **Lookup** goes by the number: a key is a `G`, `P` or `T` prefix in any case, `-`, then digits. The prefix is not checked against the type, so `p-3` finds the task `T-3`; responses always carry the current key. Lookups are every MCP tool argument that names a goal, project or task (see Keys in tool arguments), the MCP `search` query, `/api/tasks/search` and `/api/parents`.
 
 ### Labels
 
@@ -484,22 +484,24 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `create_project` | `CreateProject` | `Project` |
 | `create_task` | `CreateTask` | `Task` |
 | `create_routine` | `CreateRoutine` | `Routine` |
-| `add_step` | `{task_id: Id}` + `CreateStep` | `Step` |
-| `add_steps` | `{task_id: Id, steps: CreateStep[]}` | `Step[]` in input order. The batch is atomic. |
-| `update_goal` | `{id: Id}` + `UpdateGoal` | `Goal` |
-| `update_project` | `{id: Id}` + `UpdateProject` | `Project` |
-| `update_task` | `{id: Id}` + `UpdateTask` | `Task` |
-| `update_step` | `{id: Id}` + `UpdateStep` | `Step` |
+| `add_step` | `{task_id: Id}` or `{task_key: string}`, + `CreateStep` | `Step` |
+| `add_steps` | `{task_id: Id}` or `{task_key: string}`, + `{steps: CreateStep[]}` | `Step[]` in input order. The batch is atomic. |
+| `update_goal` | `{id: Id}` or `{key: string}`, + `UpdateGoal` | `Goal` |
+| `update_project` | `{id: Id}` or `{key: string}`, + `UpdateProject` | `Project` |
+| `update_task` | `{id: Id}` or `{key: string}`, + `UpdateTask` | `Task` |
+| `update_step` | `{id: Id}` + `UpdateStep` (`task_key` may replace `task_id`) | `Step` |
 | `update_routine` | `{id: Id}` + `UpdateRoutine` | `Routine` |
 | `list_comments` | `kind: ItemKind, id: Id` or `key: string` | `Comment[]`, newest first |
 | `add_comment` | `kind: ItemKind, id: Id` or `key: string`, `body: string` | `Comment` |
 | `edit_comment` | `id: Id, body: string` | `Comment` |
 | `delete_comment` | `id: Id` | `{kind: "comment", id, deleted: {comments: 1}}` |
-| `delete_item` | `kind: ItemKind \| "step", id: Id` | `{kind, id, deleted}`, with nonzero counts by table name |
-| `reorder_children` | `parent_kind: "goal" \| "project", parent_id: Id, items: ReorderChildren["items"]` | `{children: [{kind, id, key?, name}]}` in the new order (`key` on projects and tasks). Same validation as REST. |
+| `delete_item` | `kind: ItemKind \| "step", id: Id` or `key: string` | `{kind, id, deleted}`, with nonzero counts by table name |
+| `reorder_children` | `parent_kind: "goal" \| "project", parent_id: Id` or `parent_key: string`, `items: Array<{kind, id} \| {key}>` | `{children: [{kind, id, key?, name}]}` in the new order (`key` on projects and tasks). Same validation as REST. |
 | `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
-`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone project or task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` and `spaces` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them (`get_item` adds `effective_spaces` and `inherited_spaces`).
+`ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` or `{key}` for parents and `null` for a standalone project or task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` and `spaces` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them (`get_item` adds `effective_spaces` and `inherited_spaces`).
+
+**Keys in tool arguments.** Every argument that names a goal, project or task also takes its key (see Item keys), and all tools resolve keys the same way before running: `key` replaces `kind` and `id` (or `id` alone on `update_goal`, `update_project` and `update_task`), `{key}` replaces `{kind, id}` in `parent`, `root` and `reorder_children` items, `task_key` replaces `task_id`, and `parent_key` replaces `parent_kind` and `parent_id`. The prefix is not checked, but the resolved item's type must fit, or the tool errors, e.g. `G-1 is a goal, but update_task needs a task` or `T-2 is a task, but parent needs a goal or project`. A call with neither form errors with `Pass key (such as T-3), or id` (or the matching field names). The CLI mirrors these as `--key`, `--task-key` and `--parent-key`.
 
 MCP and CLI environment objects contain only `id` and `name`.
 
@@ -513,16 +515,16 @@ Tick dates default to today. Use `success` or `fail` to store a result and `skip
 
 ### Outline and hierarchy text
 
-`get_outline` and `get_hierarchy` need no model; they read the main database. Each line is `<prefix><id> <name> [status]`, indented two spaces per level. `<id>` is the numeric id, not the key: `T12` is task id 12, which is not necessarily key `T-12`. The prefixes are `G` goal, `P` project, `T` task, `R` routine and `S` step. A routine line adds its schedule text before the status: `R4 Lessons with the tutor (Tue, Thu) [building]`.
+`get_outline` and `get_hierarchy` need no model; they read the main database. Lines are indented two spaces per level. A goal, project or task line leads with its key and ends with its id: `<key> <name> [status] (id <id>)`, such as `T-19 Register for telc [todo] (id 42)`. Routines and steps have no keys and read `R<id> <name> (<schedule>) [status]` and `S<id> <text> [status]`, such as `R4 Lessons with the tutor (Tue, Thu) [building]`.
 
 `get_outline` lists goals by ID, each followed by its children in their manual order (the order of `get_item` children), then a `No goal` line with the parentless projects (by ID, each with its subtree) and then the parentless tasks (by position) indented under it. The line is left out when both are empty. `steps: true` adds each task's steps in their order. Unless `include_done` is true, closed items are hidden together with their subtrees. Closed means done, cancelled or accomplished, and for steps done or skip. `root` always shows the root line itself. A missing root is a tool error such as `task 9 not found`.
 
 `space` keeps only subtrees in that effective space. An item that sets the space keeps its whole subtree, since everything under it inherits the space. An ancestor outside the space stays as a context line ending in ` (outside space)` when something below it sets the space, and everything else is left out; so is the `No goal` line when nothing under it matches. With `root`, a root that already inherits the space shows its whole subtree. For example, `space: "android"`:
 
 ```
-G3 Homelab [in_progress] (outside space)
-  P9 Android launcher [todo]
-    T21 Icon pack [todo]
+G-3 Homelab [in_progress] (id 3) (outside space)
+  P-9 Android launcher [todo] (id 9)
+    T-21 Icon pack [todo] (id 21)
 ```
 
 `get_hierarchy` returns the chain from the root (a goal, or a parentless project or task) down to the item, at increasing depth, so nested projects show at every level. For a comment the chain is its owner's, followed by `C<id> comment: <first 80 characters of the body>`. An unknown item is a tool error such as `step 999 not found`.

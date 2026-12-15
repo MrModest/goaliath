@@ -276,26 +276,23 @@ impl<'a> View<'a> {
         }
     }
 
-    /// One outline line: `<prefix><id> <name> [status]`, indented two spaces per level.
+    /// One outline line, indented two spaces per level: `<key> <name> [status] (id <id>)` for
+    /// goals, projects and tasks, `<prefix><id> <name> [status]` for routines (R, with their
+    /// schedule) and steps (S), and `C<id> comment: <body>` for comments.
     fn line(&self, node: &Node, depth: usize) -> String {
         let indent = "  ".repeat(depth);
-        let id = node.id;
-        let prefix = match node.kind {
-            Kind::Goal => "G",
-            Kind::Project => "P",
-            Kind::Task => "T",
-            Kind::Routine => "R",
-            Kind::Step => "S",
-            _ => return format!("{indent}C{id} comment: {}", snippet(node.name, 80)),
-        };
-        let schedule = match node.kind {
-            Kind::Routine => format!(" ({})", self.data.routines[&id].schedule.text()),
-            _ => String::new(),
-        };
-        format!(
-            "{indent}{prefix}{id} {}{schedule} [{}]",
-            node.name, node.status
-        )
+        let (id, name, status) = (node.id, node.name, node.status);
+        if let Some(key) = node.key {
+            return format!("{indent}{key} {name} [{status}] (id {id})");
+        }
+        match node.kind {
+            Kind::Routine => {
+                let schedule = self.data.routines[&id].schedule.text();
+                format!("{indent}R{id} {name} ({schedule}) [{status}]")
+            }
+            Kind::Step => format!("{indent}S{id} {name} [{status}]"),
+            _ => format!("{indent}C{id} comment: {}", snippet(name, 80)),
+        }
     }
 
     /// Writes `node` and its subtree. With `space`, a node outside the space is kept only as
@@ -1227,20 +1224,20 @@ mod tests {
         assert_eq!(
             outline("german", None).await.unwrap(),
             format!(
-                "G{g} Get citizenship [in_progress] (outside space)
-  P{o} Pass telc B1 [todo] (outside space)
-    P{i} Develop German [todo]
-      T{k} Find a tutor [in_progress]
+                "G-1 Get citizenship [in_progress] (id {g}) (outside space)
+  P-2 Pass telc B1 [todo] (id {o}) (outside space)
+    P-3 Develop German [todo] (id {i})
+      T-4 Find a tutor [in_progress] (id {k})
 "
             )
         );
         assert_eq!(
             outline("Household", None).await.unwrap(),
-            format!("No goal\n  T{l} Loose task [todo]\n")
+            format!("No goal\n  T-5 Loose task [todo] (id {l})\n")
         );
         assert_eq!(outline("homelab", None).await.unwrap(), "");
         let all = outline("paperwork", None).await.unwrap();
-        assert!(all.starts_with(&format!("G{g} Get citizenship [in_progress]\n")));
+        assert!(all.starts_with(&format!("G-1 Get citizenship [in_progress] (id {g})\n")));
         assert!(!all.contains("outside space") && !all.contains("No goal"));
         // A root that inherits the space shows its whole subtree.
         let root = Some(ParentRef {
@@ -1284,13 +1281,13 @@ mod tests {
         assert_eq!(
             outline(&pool, None, false, false, None).await.unwrap(),
             format!(
-                "G{g} Get citizenship [in_progress]
+                "G-1 Get citizenship [in_progress] (id {g})
   R{r} Lessons (Tue, Thu) [building]
-  P{o} Pass telc B1 [todo]
-    P{i} Develop German [todo]
-      T{k} Find a tutor [in_progress]
+  P-2 Pass telc B1 [todo] (id {o})
+    P-3 Develop German [todo] (id {i})
+      T-4 Find a tutor [in_progress] (id {k})
 No goal
-  T{l} Loose task [todo]
+  T-5 Loose task [todo] (id {l})
 "
             )
         );
@@ -1309,15 +1306,15 @@ No goal
             .await
             .unwrap(),
             format!(
-                "P{i} Develop German [todo]
-  T{k} Find a tutor [in_progress]
+                "P-3 Develop German [todo] (id {i})
+  T-4 Find a tutor [in_progress] (id {k})
     S{s0} Agree with Lena on a schedule [todo]
 "
             )
         );
         let all = outline(&pool, None, true, true, None).await.unwrap();
         assert!(all.contains(&format!("    S{s1} Pay the deposit [done]\n")));
-        assert!(all.contains(&format!("G{done} Old goal [done]\n")));
+        assert!(all.contains(&format!("G-6 Old goal [done] (id {done})\n")));
         let missing = outline(
             &pool,
             Some(ParentRef {
@@ -1337,10 +1334,10 @@ No goal
         let t = tree(&pool).await;
         let (g, o, i, k, r) = (t.goal, t.outer, t.inner, t.task, t.routine);
         let chain = format!(
-            "G{g} Get citizenship [in_progress]
-  P{o} Pass telc B1 [todo]
-    P{i} Develop German [todo]
-      T{k} Find a tutor [in_progress]"
+            "G-1 Get citizenship [in_progress] (id {g})
+  P-2 Pass telc B1 [todo] (id {o})
+    P-3 Develop German [todo] (id {i})
+      T-4 Find a tutor [in_progress] (id {k})"
         );
         let get = async |kind, id| hierarchy(&pool, kind, id).await;
         assert_eq!(
@@ -1352,11 +1349,13 @@ No goal
         );
         assert_eq!(
             get(Kind::Task, t.loose).await.unwrap(),
-            format!("T{} Loose task [todo]", t.loose)
+            format!("T-5 Loose task [todo] (id {})", t.loose)
         );
         assert_eq!(
             get(Kind::Routine, r).await.unwrap(),
-            format!("G{g} Get citizenship [in_progress]\n  R{r} Lessons (Tue, Thu) [building]")
+            format!(
+                "G-1 Get citizenship [in_progress] (id {g})\n  R{r} Lessons (Tue, Thu) [building]"
+            )
         );
         assert_eq!(
             get(Kind::Comment, t.comment).await.unwrap(),
