@@ -11,7 +11,7 @@ export const Route = createFileRoute("/goals/")({ component: GoalsPage })
 const openGroups: GoalStatus[] = ["in_progress", "formalized", "draft", "paused", "blocked"]
 
 function GoalsPage() {
-  const { data, error } = useGoals()
+  const { data, error, dataUpdatedAt } = useGoals()
   const [open, setOpen] = useState(false)
   const group = (status: GoalStatus) =>
     data?.groups.find((g) => g.status === status)?.goals ?? []
@@ -47,7 +47,7 @@ function GoalsPage() {
               <span>{group(status).length}</span>
             </h2>
             {group(status).map((goal) => (
-              <Goal key={goal.id} goal={goal} />
+              <Goal key={goal.id} goal={goal} dataUpdatedAt={dataUpdatedAt} />
             ))}
           </section>
         ))}
@@ -71,7 +71,7 @@ function GoalsPage() {
             <span>{closed.length}</span>
           </summary>
           {closed.map((goal) => (
-            <Goal key={goal.id} goal={goal} />
+            <Goal key={goal.id} goal={goal} dataUpdatedAt={dataUpdatedAt} />
           ))}
         </details>
       )}
@@ -134,9 +134,12 @@ function NewGoal({ close }: { close: () => void }) {
   )
 }
 
-function Goal({ goal }: { goal: GoalRow }) {
+function Goal({ goal, dataUpdatedAt }: { goal: GoalRow; dataUpdatedAt: number }) {
   const update = useUpdateGoal(goal.id)
-  const days = Math.max(0, Math.floor((Date.now() - Date.parse(goal.last_activity)) / 86400000))
+  const days = Math.max(
+    0,
+    Math.floor((dataUpdatedAt - Date.parse(goal.last_activity)) / 86_400_000)
+  )
   return (
     <div className="list-row grid grid-cols-[minmax(0,1fr)_110px_32px] items-center gap-3 md:grid-cols-[minmax(0,2fr)_150px_minmax(0,1fr)_100px_40px]">
       <div className="min-w-0">

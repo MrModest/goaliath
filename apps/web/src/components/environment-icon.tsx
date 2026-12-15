@@ -51,6 +51,7 @@ export function EnvironmentIcon({
   const SelectedIcon = getIcon(icon)
   return (
     <Suspense fallback={<MapPinIcon {...props} />}>
+      {/* eslint-disable-next-line react-hooks/static-components -- getIcon caches a lazy component per icon name. */}
       <SelectedIcon {...props} />
     </Suspense>
   )

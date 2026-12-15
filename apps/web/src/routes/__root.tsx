@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { createRootRoute, Link, Outlet, useMatch } from "@tanstack/react-router"
 import {
   Columns3,
@@ -236,8 +236,7 @@ function Shell() {
     setPeek(false)
     setCollapsed(!collapsed)
   }
-  const toggleRef = useRef(toggleSidebar)
-  toggleRef.current = toggleSidebar
+  const toggleFromKeyboard = useEffectEvent(toggleSidebar)
   const toggleLabel = `${collapsed ? "Expand" : "Collapse"} sidebar (${toggleKey})`
 
   useEffect(() => {
@@ -250,7 +249,7 @@ function Shell() {
       )
         return
       event.preventDefault()
-      toggleRef.current()
+      toggleFromKeyboard()
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)

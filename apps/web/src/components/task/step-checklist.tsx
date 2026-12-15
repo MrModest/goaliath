@@ -204,7 +204,8 @@ function StepRow({
   const [draft, setDraft] = useState<string | null>(null)
   const complete = step.status === "done" || step.status === "skip"
   const busy = remove.isPending
-  const sortable = useSortable({ id: step.id, disabled: busy || structureBusy })
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
+    useSortable({ id: step.id, disabled: busy || structureBusy })
 
   function deleteStep() {
     if (!busy && !structureBusy && window.confirm(`Delete “${step.text}”?`)) {
@@ -215,15 +216,15 @@ function StepRow({
   return (
     <li
       id={`step-${step.id}`}
-      ref={(element) => { row.current = element; sortable.setNodeRef(element) }}
-      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 px-1 py-1.5 transition-colors duration-100 hover:bg-muted/30 md:grid-cols-[auto_auto_minmax(288px,1fr)_max-content] ${sortable.isDragging ? "drag-source" : ""} ${hash === `step-${step.id}` ? "step-highlight" : ""}`}
+      ref={(element) => { row.current = element; setNodeRef(element) }}
+      className={`group relative grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-x-2 px-1 py-1.5 transition-colors duration-100 hover:bg-muted/30 md:grid-cols-[auto_auto_minmax(288px,1fr)_max-content] ${isDragging ? "drag-source" : ""} ${hash === `step-${step.id}` ? "step-highlight" : ""}`}
     >
       <DropLine edge={dropEdge} />
       <button
         type="button"
-        ref={sortable.setActivatorNodeRef}
-        {...sortable.attributes}
-        {...sortable.listeners}
+        ref={setActivatorNodeRef}
+        {...attributes}
+        {...listeners}
         aria-label={`Reorder ${step.text}`}
         className="cursor-grab touch-none rounded px-0.5 text-muted-foreground active:cursor-grabbing"
       >
