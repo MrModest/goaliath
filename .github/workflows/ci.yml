@@ -10,7 +10,6 @@ permissions:
 
 jobs:
   web:
-    name: Web
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,8 +25,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
 
-  rust:
-    name: Rust
+  server:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,15 +34,24 @@ jobs:
       - run: rustup component add clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: |
-            apps/server
-            apps/cli
+          workspaces: apps/server
       - name: Clippy (server)
         working-directory: apps/server
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test (server)
         working-directory: apps/server
         run: cargo test --locked
+
+  cli:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup component add clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/cli
       - name: Clippy (CLI)
         working-directory: apps/cli
         run: cargo clippy --all-targets --locked -- -D warnings
