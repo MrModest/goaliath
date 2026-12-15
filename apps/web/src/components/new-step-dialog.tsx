@@ -7,6 +7,7 @@ import { PortalContainer } from "@workspace/ui/components/popover"
 import { useCreateStep, useSidebar, useTask, useTaskSearch } from "@/lib/api"
 import { parseStep } from "@/lib/parse-step"
 import type { DateStr, Id, TaskOption } from "@/lib/api-types"
+import { ItemKey } from "./item-key"
 import { KindIcon } from "./kind-icon"
 import { DatePicker, EnvMultiSelect } from "./pickers"
 
@@ -135,7 +136,7 @@ function NewStepForm({
         className="field-control"
         type="search"
         autoComplete="off"
-        placeholder="Search open tasks…"
+        placeholder="Search open tasks or a key like T-3…"
         value={search}
         readOnly={create.isPending}
         onChange={(event) => setSearch(event.target.value)}
@@ -155,6 +156,7 @@ function NewStepForm({
                 onClick={() => setSelection(result)}
               >
                 <KindIcon kind="task" />
+                <ItemKey value={result.key} />
                 <span>
                   {result.name}
                   {!!result.breadcrumb.length && (

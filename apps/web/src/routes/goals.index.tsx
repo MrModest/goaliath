@@ -2,7 +2,7 @@ import { useState } from "react"
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
-import { KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, SpaceChips, StatusBadge } from "@/components"
+import { ItemKey, KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, SpaceChips, StatusBadge } from "@/components"
 import { useCreateGoal, useGoals, useUpdateGoal, useUpdateProject } from "@/lib/api"
 import type { GoalRow, GoalStatus, ProjectSummary } from "@/lib/api-types"
 
@@ -150,6 +150,7 @@ function Goal({ goal, dataUpdatedAt }: { goal: GoalRow; dataUpdatedAt: number })
             params={{ goalId: String(goal.id) }}
           >
             <KindIcon kind="goal" />
+            <ItemKey value={goal.key} />
             <span className="truncate">{goal.name}</span>
           </Link>
           <SpaceChips spaces={goal.spaces} />
@@ -187,6 +188,7 @@ function GoallessProject({ project }: { project: ProjectSummary }) {
           params={{ projectId: String(project.id) }}
         >
           <KindIcon kind="project" />
+          <ItemKey value={project.key} />
           <span className="truncate">{project.name}</span>
         </Link>
         <SpaceChips spaces={project.spaces} />

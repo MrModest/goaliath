@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { LabelPicker, ParentPicker } from "@/components"
+import { ItemKey, LabelPicker, ParentPicker } from "@/components"
 import {
   AddChild,
   Breadcrumb,
@@ -55,6 +55,7 @@ function ProjectPage() {
       header={
         <div className="flex flex-wrap items-center gap-2.5">
           <KindIcon kind="project" size={24} />
+          <ItemKey value={project.key} copy />
           <Title
             key={id}
             name={project.name}

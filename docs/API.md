@@ -45,8 +45,11 @@ export type CommentableKind = 'goals' | 'projects' | 'tasks' | 'routines';
 
 export interface ParentRef { kind: 'goal' | 'project'; id: Id }
 
+/** Human-readable key of a goal, project or task, such as "G-1", "P-2" or "T-3" (see Item keys). */
+export type ItemKey = string;
+
 /** Ancestors only, root goal first, the item itself excluded. `color` is set only on goal crumbs. */
-export interface Crumb { kind: 'goal' | 'project'; id: Id; name: string; color?: GoalColor }
+export interface Crumb { kind: 'goal' | 'project'; id: Id; key: ItemKey; name: string; color?: GoalColor }
 export type Breadcrumb = Crumb[];
 
 export interface Progress { done: number; total: number }
@@ -55,15 +58,15 @@ export interface ApiError { error: string }
 
 // ---------- entities (returned by create / update) ----------
 export interface Goal {
-  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor; labels: string[]; spaces: string[];
+  id: Id; key: ItemKey; name: string; description: string; status: GoalStatus; color: GoalColor; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Project {
-  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
+  id: Id; key: ItemKey; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
-  id: Id; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
+  id: Id; key: ItemKey; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
   deadline: DateStr | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
@@ -137,7 +140,7 @@ export interface BacklogMove {
 
 // ---------- shared summaries ----------
 export interface TaskSummary {
-  id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null; labels: string[];
+  id: Id; key: ItemKey; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null; labels: string[];
   spaces: string[]; effective_spaces: string[];
   progress: Progress;              // steps done+skip / all steps
   step_statuses: StepStatus[];     // in step order, for the segment bar
@@ -146,7 +149,7 @@ export interface TaskSummary {
   pinned_step_count: number;       // pinned steps with status todo|wip
   updated_at: Timestamp;
 }
-export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; spaces: string[]; effective_spaces: string[]; progress: Progress }
+export interface ProjectSummary { id: Id; key: ItemKey; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; spaces: string[]; effective_spaces: string[]; progress: Progress }
 export interface RoutineSummary {
   id: Id; name: string; status: RoutineStatus; pinned: boolean;
   schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
@@ -162,20 +165,20 @@ export type TreeNode =
 
 /** For pickers. */
 export interface ParentsResponse {
-  items: Array<{ kind: 'goal' | 'project'; id: Id; name: string; color: GoalColor | null; path: string }>;
+  items: Array<{ kind: 'goal' | 'project'; id: Id; key: ItemKey; name: string; color: GoalColor | null; path: string }>;
 }
-export interface ProjectOption { id: Id; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
-export interface TaskOption { id: Id; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
+export interface ProjectOption { id: Id; key: ItemKey; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
+export interface TaskOption { id: Id; key: ItemKey; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
 
 // ---------- GET /api/sidebar ----------
 export interface Sidebar {
   today: DateStr;
   counts: { focus: number; board: number; goals: number; routines: number; backlog: number };
   pinned: Array<{
-    goal: { id: Id; name: string; color: GoalColor; pinned: boolean; progress: Progress };
-    projects: Array<{ id: Id; name: string; progress: Progress }>;
+    goal: { id: Id; key: ItemKey; name: string; color: GoalColor; pinned: boolean; progress: Progress };
+    projects: Array<{ id: Id; key: ItemKey; name: string; progress: Progress }>;
   }>;
-  pinned_projects: Array<{ id: Id; name: string; progress: Progress }>;   // pinned projects with no goal above them, by pinned_at
+  pinned_projects: Array<{ id: Id; key: ItemKey; name: string; progress: Progress }>;   // pinned projects with no goal above them, by pinned_at
   environments: Array<Environment & { count: number }>;
 }
 
@@ -195,14 +198,14 @@ export interface Focus {
   pinned: FocusTaskGroup[];
   rail: {
     routines: Array<{ id: Id; name: string; scheduled_today: boolean; week: TickRecord[] }>;   // this week's records
-    coming_up: Array<Step & { task: { id: Id; name: string } }>;
+    coming_up: Array<Step & { task: { id: Id; key: ItemKey; name: string } }>;
   };
 }
 
 // ---------- GET /api/board ----------
 export type BoardColumnId = 'todo' | 'in_progress' | 'paused_blocked' | 'done_cancelled';
 export type BoardItem =
-  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus; labels: string[]; spaces: string[]; effective_spaces: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
+  | { kind: 'project'; project: { id: Id; key: ItemKey; name: string; status: ProjectStatus; labels: string[]; spaces: string[]; effective_spaces: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
   | { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb };
 export interface Board {
   today: DateStr;
@@ -210,7 +213,7 @@ export interface Board {
 }
 
 // ---------- GET /api/backlog ----------
-export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[]; spaces: string[]; effective_spaces: string[] }
+export interface BacklogItem { kind: 'project' | 'task'; id: Id; key: ItemKey; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[]; spaces: string[]; effective_spaces: string[] }
 export interface Backlog {
   general: BacklogItem[];
   lists: Array<BacklogList & { items: BacklogItem[] }>;
@@ -218,11 +221,11 @@ export interface Backlog {
 
 // ---------- goals ----------
 export interface GoalRow {
-  id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean; labels: string[];
+  id: Id; key: ItemKey; name: string; color: GoalColor; status: GoalStatus; pinned: boolean; labels: string[];
   spaces: string[]; effective_spaces: string[];
   progress: Progress;
   contents: { projects: number; routines: number; tasks: number };
-  pinned_projects: Array<{ id: Id; name: string }>;
+  pinned_projects: Array<{ id: Id; key: ItemKey; name: string }>;
   last_activity: Timestamp;
 }
 /** GET /api/labels and GET /api/spaces: names in use, best match first. */
@@ -281,7 +284,7 @@ export interface RoutineDetail extends Routine {
 | GET | `/api/environments` | `Environment[]` (by id) |
 | GET | `/api/:kind/:id/comments` | `Comment[]`, newest first. `:kind` is a `CommentableKind` |
 
-`/api/tasks/search`: open tasks (not done or cancelled) whose name contains `q` (case-insensitive `LIKE`). An empty `q` returns the most recently updated open tasks. The limit is 20, ordered by `updated_at` desc. Register it before `/api/tasks/:id`; Axum prefers the static segment anyway.
+`/api/tasks/search`: open tasks (not done or cancelled) whose name contains `q` (case-insensitive `LIKE`), or whose key `q` is (see Item keys), that task first. An empty `q` returns the most recently updated open tasks. The limit is 20, ordered by `updated_at` desc. Register it before `/api/tasks/:id`; Axum prefers the static segment anyway.
 
 `/api/labels`: labels attached to at least one item whose name contains `q` (case-insensitive). Name prefix matches come first, then higher usage `count`, then name. `limit` defaults to 20.
 
@@ -348,6 +351,14 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 
 - **Step environments**: `environment_ids` is a distinct, ascending list of environment IDs. On create, omission defaults to `[]`. On PATCH, omit the field to keep the current set or send an array to replace it. Send `[]` to clear the set. Task `environment_ids` is the distinct, ascending union across all of its steps.
 
+### Item keys
+
+- Goals, projects and tasks have a human-readable `key` such as `G-1`, `P-2` or `T-3`, next to their `id`, which stays the primary key that every route and tool argument uses. Routines, steps and comments have none.
+- One number sequence is shared by all three types, so the number alone is unique across goals, projects and tasks. Only the number is stored (the `number` column, migration `0008`); the prefix comes from the current type, `G` goal, `P` project, `T` task. The number stays with the item, so a future type conversion keeps it and changes only the prefix.
+- A new item takes the next number from the `item_numbers` counter (SQLite `AUTOINCREMENT`, through an insert trigger). A number is never reused, even after its item is deleted. Migration `0008` numbered the existing items in creation order (`created_at`, then goals, projects, tasks, then id).
+- Every response that carries a goal, project or task includes its `key`: entities and details, summaries and rows, breadcrumbs (`Crumb`), backlog items, board items, Focus task groups, sidebar entries, picker options and search hits.
+- **Lookup** goes by the number: a key is a `G`, `P` or `T` prefix in any case, `-`, then digits. The prefix is not checked against the type, so `p-3` finds the task `T-3`; responses always carry the current key. Lookups are MCP `get_item` (and the other tools that take `key`), the MCP `search` query, `/api/tasks/search` and `/api/parents`.
+
 ### Labels
 
 - Goals, projects and tasks carry `labels: string[]`, ordered by name case-insensitively. Steps and routines have none.
@@ -365,7 +376,7 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 
 ### Parent search
 
-- `q` defaults to an empty string. Match a case-insensitive substring in the item's name or path.
+- `q` defaults to an empty string. Match a case-insensitive substring in the item's name or path. A `q` that is a key (see Item keys) also matches the goal or project with that number, ranked first.
 - `kinds` defaults to `goal,project`. Pass `goal` or `project` to restrict the result. `exclude_project` removes the given project and all its descendants.
 - `path` joins ancestor names root first with ` › `, excluding the item itself. Goals have an empty path and projects have `color: null`.
 - Name prefix matches come first, then goals before projects, then case-insensitive name, with id breaking ties. For an empty query, all names qualify as prefix matches. Return the first `limit` items (default 20).
@@ -464,11 +475,11 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `list_routines` | | `RoutinesPage` |
 | `list_environments` | | `{id: Id, name: string}[]` |
 | `list_spaces` | | `{name, count, inherited_count}[]`, most used first: `count` is items that set the space themselves, `inherited_count` items that only inherit it |
-| `get_item` | `kind: ItemKind, id: Id` | The matching detail type |
+| `get_item` | `kind: ItemKind, id: Id` or `key: string` | The matching detail type. `key` (such as `T-3`) finds a goal, project or task, see Item keys. |
 | `search_tasks` | `q: string, space?: string` | Up to 20 open tasks (in `space` when given), most recently updated first. An empty query matches all open tasks. |
 | `search` | `query: string, kinds?: SearchKind[], limit?: number (1–50, default 10), min_score?: number (default 0.35), include_done?: boolean, space?: string` | `SearchHit[]`, best first. See "Semantic search" below. |
-| `get_outline` | `include_done?: boolean, steps?: boolean, root?: {kind: ItemKind, id: Id}, space?: string` | Text outline of the whole hierarchy or of `root`'s subtree. |
-| `get_hierarchy` | `kind: SearchKind, id: Id` | Text: the item's ancestor chain from the root down to the item. |
+| `get_outline` | `include_done?: boolean, steps?: boolean, root?: {kind: ItemKind, id: Id} \| {key: string}, space?: string` | Text outline of the whole hierarchy or of `root`'s subtree. |
+| `get_hierarchy` | `kind: SearchKind, id: Id` or `key: string` | Text: the item's ancestor chain from the root down to the item. |
 | `create_goal` | `CreateGoal` | `Goal` |
 | `create_project` | `CreateProject` | `Project` |
 | `create_task` | `CreateTask` | `Task` |
@@ -480,19 +491,19 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `update_task` | `{id: Id}` + `UpdateTask` | `Task` |
 | `update_step` | `{id: Id}` + `UpdateStep` | `Step` |
 | `update_routine` | `{id: Id}` + `UpdateRoutine` | `Routine` |
-| `list_comments` | `kind: ItemKind, id: Id` | `Comment[]`, newest first |
-| `add_comment` | `kind: ItemKind, id: Id, body: string` | `Comment` |
+| `list_comments` | `kind: ItemKind, id: Id` or `key: string` | `Comment[]`, newest first |
+| `add_comment` | `kind: ItemKind, id: Id` or `key: string`, `body: string` | `Comment` |
 | `edit_comment` | `id: Id, body: string` | `Comment` |
 | `delete_comment` | `id: Id` | `{kind: "comment", id, deleted: {comments: 1}}` |
 | `delete_item` | `kind: ItemKind \| "step", id: Id` | `{kind, id, deleted}`, with nonzero counts by table name |
-| `reorder_children` | `parent_kind: "goal" \| "project", parent_id: Id, items: ReorderChildren["items"]` | `{children: [{kind, id, name}]}` in the new order. Same validation as REST. |
+| `reorder_children` | `parent_kind: "goal" \| "project", parent_id: Id, items: ReorderChildren["items"]` | `{children: [{kind, id, key?, name}]}` in the new order (`key` on projects and tasks). Same validation as REST. |
 | `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
 `ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` for parents and `null` for a standalone project or task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` and `spaces` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them (`get_item` adds `effective_spaces` and `inherited_spaces`).
 
 MCP and CLI environment objects contain only `id` and `name`.
 
-Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups have `task: {id, name, status, deadline}` and `steps: [{id, text, status, due}]`. Routine groups have `parent: {kind, id, name, status, color?}` and `routines: [{id, name, status, today}]`, where `today` is an `EffectiveTick` value.
+Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups have `task: {id, key, name, status, deadline}` and `steps: [{id, text, status, due}]`. Routine groups have `parent: {kind, id, name, status, color?}` and `routines: [{id, name, status, today}]`, where `today` is an `EffectiveTick` value.
 
 **Routine days are runs in MCP.** Wherever REST returns `TickRecord[]` (`RoutineDetail.days`, `RoutineRow.week`, the full Focus `rail.routines[].week`), MCP returns runs of consecutive dates with the same value instead: `Array<{ from: DateStr; to: DateStr; value: 'success' | 'fail' }>`, oldest first, with `from == to` for a single day. Gaps between runs are skipped days. Runs never include future dates. There is no `ticked_at` and no separate today field: today is in a run if it has a record; otherwise it is pending when `scheduled_today` is true, else skipped.
 
@@ -502,7 +513,7 @@ Tick dates default to today. Use `success` or `fail` to store a result and `skip
 
 ### Outline and hierarchy text
 
-`get_outline` and `get_hierarchy` need no model; they read the main database. Each line is `<prefix><id> <name> [status]`, indented two spaces per level. The prefixes are `G` goal, `P` project, `T` task, `R` routine and `S` step. A routine line adds its schedule text before the status: `R4 Lessons with the tutor (Tue, Thu) [building]`.
+`get_outline` and `get_hierarchy` need no model; they read the main database. Each line is `<prefix><id> <name> [status]`, indented two spaces per level. `<id>` is the numeric id, not the key: `T12` is task id 12, which is not necessarily key `T-12`. The prefixes are `G` goal, `P` project, `T` task, `R` routine and `S` step. A routine line adds its schedule text before the status: `R4 Lessons with the tutor (Tue, Thu) [building]`.
 
 `get_outline` lists goals by ID, each followed by its children in their manual order (the order of `get_item` children), then a `No goal` line with the parentless projects (by ID, each with its subtree) and then the parentless tasks (by position) indented under it. The line is left out when both are empty. `steps: true` adds each task's steps in their order. Unless `include_done` is true, closed items are hidden together with their subtrees. Closed means done, cancelled or accomplished, and for steps done or skip. `root` always shows the root line itself. A missing root is a tool error such as `task 9 not found`.
 
@@ -521,18 +532,22 @@ G3 Homelab [in_progress] (outside space)
 `SearchKind` is `goal`, `project`, `task`, `routine`, `step` or `comment`.
 
 ```ts
-type PathItem = { kind: SearchKind; id: Id; name: string };
+type PathItem = { kind: SearchKind; id: Id; key?: ItemKey; name: string };   // key on goals, projects and tasks
 type SearchHit = {
   kind: SearchKind; id: Id;
+  key?: ItemKey;     // goals, projects and tasks
+  exact?: true;      // the query named this item's key
   name?: string;     // goals, projects, tasks, routines
   text?: string;     // steps and comments; at most 160 characters, whitespace collapsed
   status?: string;   // everything except comments
   parent?: PathItem; // comments only: the item the comment belongs to
   path: PathItem[];  // ancestors from the root (a goal, or a parentless project or task) down to the direct parent (for comments, the parent's ancestors)
   spaces: string[];  // effective spaces: the hit's own plus every ancestor's
-  score: number;     // cosine similarity, 3 decimals
+  score: number;     // cosine similarity, 3 decimals; 1 for exact key hits
 };
 ```
+
+**Keys in the query.** Every key in the query (such as `T-3` in `"what's left on T-3?"`, any case, see Item keys) that names an existing goal, project or task comes first, in query order, as a hit with `exact: true` and score 1. Exact hits ignore `kinds`, `space`, `include_done` and `min_score`, since the query names the item; semantic hits follow without repeating them. Keys resolve from the main database, so while semantic search is disabled or warming up a query with a known key returns only its exact hits instead of the error below.
 
 Ranking is pure semantic cosine similarity. There is no keyword fusion. The model is EmbeddingGemma 300M (fastembed `EmbeddingGemma300MQ4`, 4-bit ONNX, 768 dimensions, CPU). It is multilingual, so a German query finds English items. Documents use the prompt `title: none | text: …` and queries use `task: search result | query: …`. Inputs are truncated to 2048 tokens. Each goal, project, task, routine, step and comment is one document. Its text names the kind and includes the ancestor names, the labels, the effective spaces and the description, e.g. `Task: Register for the telc B1 exam. In: Get citizenship › Pass telc B1 test. Labels: paperwork. Spaces: paperwork. …`. A step's path ends with its task, and a comment's path ends with its owner.
 

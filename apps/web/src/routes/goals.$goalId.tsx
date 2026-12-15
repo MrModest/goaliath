@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { LabelPicker } from "@/components"
+import { ItemKey, LabelPicker } from "@/components"
 import {
   AddChild,
   Comments,
@@ -51,6 +51,7 @@ function GoalPage() {
       header={
         <div className="flex flex-wrap items-center gap-2.5">
           <KindIcon kind="goal" size={24} />
+          <ItemKey value={goal.key} copy />
           <Title
             key={id}
             name={goal.name}

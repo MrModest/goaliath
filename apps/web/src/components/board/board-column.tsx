@@ -5,6 +5,7 @@ import { GripVertical, MessageSquare, Pin } from "lucide-react"
 import {
   Breadcrumb,
   DueChip,
+  ItemKey,
   KindIcon,
   LabelChips,
   SpaceChips,
@@ -140,6 +141,7 @@ function ProjectCard({
             className="flex min-w-0 items-center gap-1.5 text-sm font-semibold wrap-anywhere hover:underline"
           >
             <KindIcon kind="project" />
+            <ItemKey value={item.project.key} />
             {item.project.name}
           </Link>
           <StatusBadge status={item.project.status} />
@@ -238,6 +240,7 @@ function TaskCard({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+        <ItemKey value={task.key} />
         {statuses.length > 1 && (
           <span className="max-md:hidden">
             <StatusSelect

@@ -24,7 +24,7 @@ use crate::{
     writes::{self, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
+const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Goals, projects and tasks have keys such as G-1, P-2 or T-3, which people read in the app: pass one as key to get_item (or get_hierarchy, list_comments, add_comment, get_outline's root), or put it in a search query to get that item first. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
 const ITEM_KINDS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
 const DELETABLE_KINDS: &[Kind] = &[
     Kind::Goal,
@@ -131,13 +131,27 @@ fn item_schema(kinds: &[Kind]) -> Value {
     )
 }
 
+/// Like `item_schema`, but a `key` such as T-3 can name the goal, project or task instead.
+fn item_ref_schema(kinds: &[Kind]) -> Value {
+    object_schema(
+        json!({
+            "kind": { "type": "string", "enum": kinds },
+            "id": { "type": "integer" },
+            "key": { "type": "string", "description": KEY },
+        }),
+        &[],
+    )
+}
+
+const KEY: &str = "A goal, project or task key such as T-3 (any case), in place of kind and id. The number alone identifies the item, so a key with another type's prefix still finds it.";
+
 const SPACE_FILTER: &str = "Only items whose effective spaces (their own plus every ancestor's) include this space, case-insensitively.";
 
 fn tools() -> Vec<Tool> {
     let empty = object_schema(json!({}), &[]);
     let space = json!({ "type": "string", "description": SPACE_FILTER });
     let step = entity_schema(Kind::Step, true);
-    let mut add_comment = item_schema(ITEM_KINDS);
+    let mut add_comment = item_ref_schema(ITEM_KINDS);
     add_comment["properties"]["body"] = json!({ "type": "string" });
     add_comment["required"]
         .as_array_mut()
@@ -184,8 +198,8 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_item",
-            "Get a goal, project, task or routine with its details, including spaces (its own) and effective_spaces (its own plus every ancestor's), and its details such as goal or project children (in their manual order), task steps or routine history. A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
-            item_schema(ITEM_KINDS),
+            "Get a goal, project, task or routine by kind and id, or a goal, project or task by key (such as T-3), with its details, including key, spaces (its own) and effective_spaces (its own plus every ancestor's), and its details such as goal or project children (in their manual order), task steps or routine history. A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
+            item_ref_schema(ITEM_KINDS),
         ),
         tool(
             "search_tasks",
@@ -194,7 +208,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "search",
-            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, id, name (text for steps and comments), status, path ({kind, id, name} from the root goal, or the root project when there is no goal, down to the direct parent), spaces (effective: the hit's own plus every ancestor's) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
+            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. A key such as T-3 in the query returns that goal, project or task first, with exact: true and score 1, whatever the other filters; this works even while semantic search is disabled or warming up. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, id, key (goals, projects and tasks), name (text for steps and comments), status, path ({kind, id, name} from the root goal, or the root project when there is no goal, down to the direct parent), spaces (effective: the hit's own plus every ancestor's) and score; comments also carry their parent item. Done, cancelled and accomplished items, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
             object_schema(
                 json!({
                     "query": { "type": "string" },
@@ -209,12 +223,12 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_outline",
-            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Each line is <prefix><id> <name> [status], indented two spaces per level; prefixes are G goal, P project, T task, R routine (followed by its schedule) and S step. Projects (with their subtrees) and then tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: an item that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
+            "Get the whole hierarchy, or the subtree under root, as compact indented text with children in their manual order. Each line is <prefix><id> <name> [status], indented two spaces per level, where <id> is the numeric id, not the key (T12 is task id 12, not key T-12); prefixes are G goal, P project, T task, R routine (followed by its schedule) and S step. Projects (with their subtrees) and then tasks without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished items and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: an item that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
             object_schema(
                 json!({
                     "include_done": { "type": "boolean", "default": false },
                     "steps": { "type": "boolean", "default": false },
-                    "root": item_schema(ITEM_KINDS),
+                    "root": item_ref_schema(ITEM_KINDS),
                     "space": space,
                 }),
                 &[],
@@ -223,7 +237,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "get_hierarchy",
             "Get the parent chain of an item found via search, get_focus or get_item, as text in get_outline's notation: one line per ancestor from the root down to the item itself. For a comment the chain ends with its item, then a line C<id> comment: <start of the body>.",
-            item_schema(search::KINDS),
+            item_ref_schema(search::KINDS),
         ),
         tool(
             "create_goal",
@@ -264,7 +278,7 @@ fn tools() -> Vec<Tool> {
         tool(
             "list_comments",
             "List Markdown comments on a goal, project, task or routine, newest first.",
-            item_schema(ITEM_KINDS),
+            item_ref_schema(ITEM_KINDS),
         ),
         tool(
             "add_comment",
@@ -331,6 +345,25 @@ fn space_arg(args: &Value) -> Result<Option<String>> {
         .filter(|space| !space.is_empty()))
 }
 
+/// The item `key` names, or else `kind` and `id`.
+async fn item_ref(
+    pool: &SqlitePool,
+    args: &Value,
+    tool: &str,
+    allowed: &[Kind],
+) -> Result<db::ParentRef> {
+    if let Some(key) = optional::<String>(args, "key", "a string")? {
+        return db::find_key(&mut *pool.acquire().await?, &key).await;
+    }
+    if args["kind"].is_null() {
+        return Err(Error::invalid("Pass key (such as T-3), or kind and id"));
+    }
+    Ok(db::ParentRef {
+        kind: kind(args, tool, allowed)?,
+        id: argument(args, "id", "an integer")?,
+    })
+}
+
 fn kind(args: &Value, tool: &str, allowed: &[Kind]) -> Result<Kind> {
     Kind::parse(
         &argument::<String>(args, "kind", "a string")?,
@@ -372,7 +405,10 @@ impl Mcp {
                     .collect::<Vec<_>>();
                 Ok(json!(environments))
             }
-            "get_item" => pages::detail(pool, kind(&args, name, ITEM_KINDS)?, id()?).await,
+            "get_item" => {
+                let item = item_ref(pool, &args, name, ITEM_KINDS).await?;
+                pages::detail(pool, item.kind, item.id).await
+            }
             "search_tasks" => {
                 let q = argument::<String>(&args, "q", "a string")?;
                 pages::search_tasks(pool, &q, space_arg(&args)?.as_deref()).await
@@ -409,14 +445,10 @@ impl Mcp {
                     .await
             }
             "get_outline" => {
-                let root = optional::<Value>(&args, "root", "an object")?
-                    .map(|root| -> Result<_> {
-                        Ok(db::ParentRef {
-                            kind: kind(&root, name, ITEM_KINDS)?,
-                            id: argument(&root, "id", "an integer")?,
-                        })
-                    })
-                    .transpose()?;
+                let root = match optional::<Value>(&args, "root", "an object")? {
+                    Some(root) => Some(item_ref(pool, &root, name, ITEM_KINDS).await?),
+                    None => None,
+                };
                 let include_done =
                     optional(&args, "include_done", "a boolean")?.unwrap_or_default();
                 let steps = optional(&args, "steps", "a boolean")?.unwrap_or_default();
@@ -430,9 +462,10 @@ impl Mcp {
                 .await
                 .map(Value::String)
             }
-            "get_hierarchy" => search::hierarchy(pool, kind(&args, name, search::KINDS)?, id()?)
-                .await
-                .map(Value::String),
+            "get_hierarchy" => {
+                let item = item_ref(pool, &args, name, search::KINDS).await?;
+                (search::hierarchy(pool, item.kind, item.id).await).map(Value::String)
+            }
             "create_goal" => writes::create(pool, Kind::Goal, args).await,
             "create_project" => writes::create(pool, Kind::Project, args).await,
             "create_task" => writes::create(pool, Kind::Task, args).await,
@@ -447,12 +480,14 @@ impl Mcp {
                 let steps = argument(&args, "steps", "an array of step objects")?;
                 Ok(json!(writes::add_steps(pool, task_id, steps).await?))
             }
-            "list_comments" => Ok(json!(
-                db::comments(pool, kind(&args, name, ITEM_KINDS)?, id()?).await?
-            )),
+            "list_comments" => {
+                let item = item_ref(pool, &args, name, ITEM_KINDS).await?;
+                Ok(json!(db::comments(pool, item.kind, item.id).await?))
+            }
             "add_comment" => {
-                let owner = kind(&args, name, ITEM_KINDS)?;
-                writes::add_comment(pool, owner, id()?, json!({ "body": args["body"] })).await
+                let item = item_ref(pool, &args, name, ITEM_KINDS).await?;
+                let body = json!({ "body": args["body"] });
+                writes::add_comment(pool, item.kind, item.id, body).await
             }
             "edit_comment" => {
                 writes::update(pool, Kind::Comment, id()?, json!({ "body": args["body"] })).await
@@ -481,7 +516,13 @@ impl Mcp {
                     .await
                     .map(|detail| {
                         json!({ "children": detail["children"].as_array().unwrap().iter()
-                        .map(|c| json!({ "kind": c["kind"], "id": c["id"], "name": c["name"] }))
+                        .map(|c| {
+                            let mut child = json!({ "kind": c["kind"], "id": c["id"], "name": c["name"] });
+                            if !c["key"].is_null() {
+                                child["key"] = c["key"].clone();
+                            }
+                            child
+                        })
                         .collect::<Vec<_>>() })
                     })
             }
@@ -1173,6 +1214,66 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.1, "project 1 has 1 task; move or delete them first");
+    }
+
+    #[tokio::test]
+    async fn keys_name_items_in_tools() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let mcp = Mcp(pool, Default::default());
+        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let goal = call("create_goal", json!({ "name": "G" })).await.unwrap();
+        assert_eq!(goal["key"], "G-1");
+        let parent = json!({ "kind": "goal", "id": goal["id"] });
+        call("create_routine", json!({ "name": "R", "parent": parent }))
+            .await
+            .unwrap();
+        let task = call("create_task", json!({ "name": "T", "parent": parent }))
+            .await
+            .unwrap();
+        assert_eq!(task["key"], "T-2", "routines take no number");
+
+        let item = call("get_item", json!({ "key": "t-2" })).await.unwrap();
+        assert_eq!((&item["id"], &item["key"]), (&task["id"], &json!("T-2")));
+        assert_eq!(item["breadcrumb"][0]["key"], "G-1");
+        let goal = call("get_item", json!({ "key": "G-1" })).await.unwrap();
+        assert_eq!(goal["children"][1]["key"], "T-2");
+        assert!(goal["children"][0].get("key").is_none());
+        call("add_comment", json!({ "key": "T-2", "body": "hi" }))
+            .await
+            .unwrap();
+        let comments = call("list_comments", json!({ "key": "T-2" }))
+            .await
+            .unwrap();
+        assert_eq!(comments[0]["body"], "hi");
+        let hierarchy = call("get_hierarchy", json!({ "key": "T-2" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            hierarchy,
+            json!(format!("G1 G [draft]\n  T{} T [todo]", task["id"]))
+        );
+
+        // search finds the key with semantic search disabled, as does the CLI through the same tool.
+        let hits = call("search", json!({ "query": "T-2" })).await.unwrap();
+        assert_eq!(hits[0]["key"], "T-2");
+        let tasks = call("search_tasks", json!({ "q": "t-2" })).await.unwrap();
+        assert_eq!(tasks[0]["key"], "T-2");
+        assert_eq!(
+            call("get_item", json!({ "key": "T-9" }))
+                .await
+                .unwrap_err()
+                .1,
+            "item T-9 not found"
+        );
+        assert_eq!(
+            call("get_item", json!({})).await.unwrap_err().1,
+            "Pass key (such as T-3), or kind and id"
+        );
     }
 
     #[test]

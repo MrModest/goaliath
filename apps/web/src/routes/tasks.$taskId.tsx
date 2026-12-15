@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
 import { Pin } from "lucide-react"
-import { DatePicker, LabelPicker, ParentPicker } from "@/components"
+import { DatePicker, ItemKey, LabelPicker, ParentPicker } from "@/components"
 import {
   Breadcrumb,
   Comments,
@@ -68,6 +68,7 @@ function TaskPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <KindIcon kind="task" size={24} />
+              <ItemKey value={task.key} copy />
               <Title
                 key={id}
                 name={task.name}

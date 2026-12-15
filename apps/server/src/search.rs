@@ -17,7 +17,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
-use crate::db::{Data, Error, Item, Kind, ParentRef, Result};
+use crate::db::{Data, Error, Item, Key, Kind, ParentRef, Result, key_number};
 
 pub const KINDS: &[Kind] = &[
     Kind::Goal,
@@ -87,6 +87,8 @@ async fn comments(conn: &mut SqliteConnection) -> Result<HashMap<i64, Comment>> 
 struct Node<'a> {
     kind: Kind,
     id: i64,
+    /// Goals, projects and tasks only.
+    key: Option<Key>,
     name: &'a str,
     status: &'a str,
     parent: Option<ParentRef>,
@@ -98,6 +100,7 @@ struct Node<'a> {
 
 fn item_node<'a>(
     kind: Kind,
+    key: Option<Key>,
     item: &'a Item,
     parent: Option<ParentRef>,
     labels: &'a [String],
@@ -106,6 +109,7 @@ fn item_node<'a>(
     Node {
         kind,
         id: item.id,
+        key,
         name: &item.name,
         status: &item.status,
         parent,
@@ -167,22 +171,23 @@ impl<'a> View<'a> {
             Kind::Goal => data
                 .goals
                 .get(&id)
-                .map(|g| item_node(kind, &g.item, None, &g.labels, &g.spaces)),
-            Kind::Project => data
-                .projects
-                .get(&id)
-                .map(|p| item_node(kind, &p.item, p.parent.get(), &p.labels, &p.spaces)),
-            Kind::Task => data
-                .tasks
-                .get(&id)
-                .map(|t| item_node(kind, &t.item, t.parent.get(), &t.labels, &t.spaces)),
+                .map(|g| item_node(kind, Some(g.key()), &g.item, None, &g.labels, &g.spaces)),
+            Kind::Project => data.projects.get(&id).map(|p| {
+                let parent = p.parent.get();
+                item_node(kind, Some(p.key()), &p.item, parent, &p.labels, &p.spaces)
+            }),
+            Kind::Task => data.tasks.get(&id).map(|t| {
+                let parent = t.parent.get();
+                item_node(kind, Some(t.key()), &t.item, parent, &t.labels, &t.spaces)
+            }),
             Kind::Routine => data
                 .routines
                 .get(&id)
-                .map(|r| item_node(kind, &r.item, r.parent.get(), &[], &[])),
+                .map(|r| item_node(kind, None, &r.item, r.parent.get(), &[], &[])),
             Kind::Step => self.steps.get(&id).map(|s| Node {
                 kind,
                 id,
+                key: None,
                 name: &s.text,
                 status: &s.status,
                 parent: Some(ParentRef {
@@ -196,6 +201,7 @@ impl<'a> View<'a> {
             Kind::Comment => self.comments.get(&id).map(|c| Node {
                 kind,
                 id,
+                key: None,
                 name: &c.body,
                 status: "",
                 parent: Some(c.owner),
@@ -367,9 +373,38 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    /// Turns ranked `(kind, id, score)` rows into hits, dropping deleted, filtered and closed items.
+    /// Goals, projects and tasks whose key (`T-3`, any case) appears in `query`, in query order.
+    fn keyed(&self, query: &str) -> Vec<ParentRef> {
+        let data = self.data;
+        let mut found = Vec::new();
+        for number in query
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .filter_map(key_number)
+        {
+            let reference = (data.goals.values().find(|g| g.number == number))
+                .map(|g| (Kind::Goal, g.item.id))
+                .or_else(|| {
+                    (data.projects.values().find(|p| p.number == number))
+                        .map(|p| (Kind::Project, p.item.id))
+                })
+                .or_else(|| {
+                    (data.tasks.values().find(|t| t.number == number))
+                        .map(|t| (Kind::Task, t.item.id))
+                })
+                .map(|(kind, id)| ParentRef { kind, id });
+            if let Some(reference) = reference.filter(|r| !found.contains(r)) {
+                found.push(reference);
+            }
+        }
+        found
+    }
+
+    /// Exact key matches first with score 1 and `exact: true`, whatever the filters, then the
+    /// ranked `(kind, id, score)` rows as hits, dropping deleted, filtered and closed items.
+    #[allow(clippy::too_many_arguments)]
     fn hits(
         &self,
+        exact: &[ParentRef],
         ranked: Vec<(String, i64, f64)>,
         kinds: &[Kind],
         include_done: bool,
@@ -378,46 +413,67 @@ impl<'a> View<'a> {
         space: Option<&str>,
     ) -> Vec<Value> {
         let min_score = min_score.unwrap_or(DEFAULT_MIN_SCORE).clamp(0.0, 1.0);
-        let reference = |n: &Node| json!({ "kind": n.kind, "id": n.id, "name": n.name });
-        ranked
+        let exact_hits = exact.iter().filter_map(|r| {
+            let mut hit = self.hit(self.node(r.kind, r.id)?, 1.0)?;
+            hit["exact"] = json!(true);
+            Some(hit)
+        });
+        let ranked = ranked
             .into_iter()
             .take_while(|&(_, _, score)| min_score == 0.0 || score >= min_score)
             .filter_map(|(kind, id, score)| {
                 let kind = Kind::parse(&kind, "", KINDS).ok()?;
-                if !kinds.is_empty() && !kinds.contains(&kind) {
+                if !kinds.is_empty() && !kinds.contains(&kind)
+                    || exact.contains(&ParentRef { kind, id })
+                {
                     return None;
                 }
                 let node = self.node(kind, id)?;
-                let mut path = self.path(node.parent);
+                let path = self.path(node.parent);
                 if !include_done && (closed(node.status) || path.iter().any(|n| closed(n.status))) {
                     return None;
                 }
-                let spaces = self.spaces(&node, &path);
-                if space.is_some_and(|space| !has_space(&spaces, space)) {
+                if space.is_some_and(|space| !has_space(&self.spaces(&node, &path), space)) {
                     return None;
                 }
-                let mut hit = json!({ "kind": kind, "id": id });
-                match kind {
-                    Kind::Comment => {
-                        hit["text"] = json!(snippet(node.name, 160));
-                        hit["parent"] = reference(&path.pop()?);
-                    }
-                    Kind::Step => {
-                        hit["text"] = json!(snippet(node.name, 160));
-                        hit["status"] = json!(node.status);
-                    }
-                    _ => {
-                        hit["name"] = json!(node.name);
-                        hit["status"] = json!(node.status);
-                    }
-                }
-                hit["path"] = path.iter().map(reference).collect();
-                hit["spaces"] = json!(spaces);
-                hit["score"] = json!((score * 1000.0).round() / 1000.0);
-                Some(hit)
-            })
-            .take(limit)
-            .collect()
+                self.hit(node, score)
+            });
+        exact_hits.chain(ranked).take(limit).collect()
+    }
+
+    fn hit(&self, node: Node, score: f64) -> Option<Value> {
+        let reference = |n: &Node| {
+            let mut item = json!({ "kind": n.kind, "id": n.id, "name": n.name });
+            if let Some(key) = n.key {
+                item["key"] = json!(key);
+            }
+            item
+        };
+        let (kind, id) = (node.kind, node.id);
+        let mut path = self.path(node.parent);
+        let spaces = self.spaces(&node, &path);
+        let mut hit = json!({ "kind": kind, "id": id });
+        if let Some(key) = node.key {
+            hit["key"] = json!(key);
+        }
+        match kind {
+            Kind::Comment => {
+                hit["text"] = json!(snippet(node.name, 160));
+                hit["parent"] = reference(&path.pop()?);
+            }
+            Kind::Step => {
+                hit["text"] = json!(snippet(node.name, 160));
+                hit["status"] = json!(node.status);
+            }
+            _ => {
+                hit["name"] = json!(node.name);
+                hit["status"] = json!(node.status);
+            }
+        }
+        hit["path"] = path.iter().map(reference).collect();
+        hit["spaces"] = json!(spaces);
+        hit["score"] = json!((score * 1000.0).round() / 1000.0);
+        Some(hit)
     }
 }
 
@@ -700,21 +756,27 @@ impl Index {
         min_score: Option<f64>,
         space: Option<&str>,
     ) -> Result<Value> {
-        if let Some(error) = self.unavailable() {
-            return Err(error);
-        }
-        let vector = self.embed(vec![format!("{QUERY_PROMPT}{query}")]).await?;
-        // ponytail: brute-force cosine over every vector; a vec0 KNN table if this grows past ~100k docs.
-        let ranked = sqlx::query_as(
-            "SELECT kind, id, 1 - vec_distance_cosine(vector, ?) AS score FROM docs ORDER BY score DESC",
-        )
-        .bind(blob(&vector[0]))
-        .fetch_all(self.cache.get().unwrap())
-        .await?;
         let mut conn = pool.acquire().await?;
         let data = Data::load(&mut conn).await?;
         let view = View::new(&data, comments(&mut conn).await?);
+        // Keys resolve from the main database, so they work while the model is off or warming up.
+        let exact = view.keyed(query);
+        let ranked = match self.unavailable() {
+            Some(_) if !exact.is_empty() => Vec::new(),
+            Some(error) => return Err(error),
+            None => {
+                let vector = self.embed(vec![format!("{QUERY_PROMPT}{query}")]).await?;
+                // ponytail: brute-force cosine over every vector; a vec0 KNN table if this grows past ~100k docs.
+                sqlx::query_as(
+                    "SELECT kind, id, 1 - vec_distance_cosine(vector, ?) AS score FROM docs ORDER BY score DESC",
+                )
+                .bind(blob(&vector[0]))
+                .fetch_all(self.cache.get().unwrap())
+                .await?
+            }
+        };
         Ok(json!(view.hits(
+            &exact,
             ranked,
             kinds,
             include_done,
@@ -859,6 +921,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn keys_find_items_while_semantic_search_is_off() {
+        let pool = pool().await;
+        let tree = tree(&pool).await;
+        writes::update(&pool, Kind::Task, tree.task, json!({ "status": "done" }))
+            .await
+            .unwrap();
+        let warming = Arc::new(Index::default());
+        warming.set(State::Indexing(0, 9));
+        for index in [Arc::<Index>::default(), warming] {
+            // Goal G-1, projects P-2 and P-3, task T-4. A wrong prefix still resolves by number.
+            let hits = index
+                .search(&pool, "what about t-4 and G-1?", &[], 10, false, None, None)
+                .await
+                .unwrap();
+            let hits = hits.as_array().unwrap();
+            assert_eq!(hits.len(), 2);
+            assert_eq!(hits[0]["id"], tree.task, "closed items still match by key");
+            assert_eq!(hits[0]["key"], "T-4");
+            assert_eq!(hits[0]["exact"], true);
+            assert_eq!(hits[0]["score"], 1.0);
+            assert_eq!(hits[0]["path"][2]["key"], "P-3");
+            assert_eq!(hits[1]["key"], "G-1");
+            let hits = (index.search(&pool, "P-4", &[], 10, false, None, None).await).unwrap();
+            assert_eq!(hits[0]["key"], "T-4");
+            let error = index
+                .search(&pool, "T-999", &[], 10, false, None, None)
+                .await
+                .unwrap_err();
+            assert!(error.1.starts_with("Semantic search "), "{}", error.1);
+        }
+    }
+
+    #[tokio::test]
     async fn documents_carry_context_and_diff_by_hash() {
         let pool = pool().await;
         let t = tree(&pool).await;
@@ -930,28 +1025,28 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(view.hits(ranked(), &[], false, 10, None, None)),
+            ids(view.hits(&[], ranked(), &[], false, 10, None, None)),
             [t.comment, t.steps[0]]
         );
         assert_eq!(
-            ids(view.hits(ranked(), &[], true, 10, None, None)),
+            ids(view.hits(&[], ranked(), &[], true, 10, None, None)),
             [t.steps[1], t.loose, t.comment, t.steps[0]]
         );
         assert_eq!(
-            ids(view.hits(ranked(), &[Kind::Step], true, 1, None, None)),
+            ids(view.hits(&[], ranked(), &[Kind::Step], true, 1, None, None)),
             [t.steps[1]]
         );
-        let comment = &view.hits(ranked(), &[Kind::Comment], false, 10, None, None)[0];
+        let comment = &view.hits(&[], ranked(), &[Kind::Comment], false, 10, None, None)[0];
         assert_eq!(
             comment,
             &json!({
                 "kind": "comment", "id": t.comment, "score": 0.712,
                 "text": "Lena replied: Tuesdays work best for her, Thursdays only after six in the evening.",
-                "parent": { "kind": "task", "id": t.task, "name": "Find a tutor" },
+                "parent": { "kind": "task", "id": t.task, "key": "T-4", "name": "Find a tutor" },
                 "path": [
-                    { "kind": "goal", "id": t.goal, "name": "Get citizenship" },
-                    { "kind": "project", "id": t.outer, "name": "Pass telc B1" },
-                    { "kind": "project", "id": t.inner, "name": "Develop German" },
+                    { "kind": "goal", "id": t.goal, "key": "G-1", "name": "Get citizenship" },
+                    { "kind": "project", "id": t.outer, "key": "P-2", "name": "Pass telc B1" },
+                    { "kind": "project", "id": t.inner, "key": "P-3", "name": "Develop German" },
                 ],
                 "spaces": [],
             })
@@ -968,7 +1063,10 @@ mod tests {
         .unwrap();
         let (data, comments) = view_data(&pool).await;
         let view = View::new(&data, comments);
-        assert!(view.hits(ranked(), &[], false, 10, None, None).is_empty());
+        assert!(
+            view.hits(&[], ranked(), &[], false, 10, None, None)
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -986,7 +1084,7 @@ mod tests {
             ]
         };
         let scores = |min_score| {
-            view.hits(ranked(), &[], true, 10, min_score, None)
+            view.hits(&[], ranked(), &[], true, 10, min_score, None)
                 .into_iter()
                 .map(|hit| hit["score"].as_f64().unwrap())
                 .collect::<Vec<_>>()
@@ -1001,7 +1099,7 @@ mod tests {
         assert_eq!(scores(Some(-1.0)), raw);
         assert_eq!(scores(Some(2.0)), [1.0]);
         assert!(
-            view.hits(ranked(), &[Kind::Step], true, 10, None, None)
+            view.hits(&[], ranked(), &[Kind::Step], true, 10, None, None)
                 .is_empty()
         );
     }
@@ -1058,7 +1156,7 @@ mod tests {
             ]
         };
         let hits = |space, limit| {
-            view.hits(ranked(), &[], false, limit, None, Some(space))
+            view.hits(&[], ranked(), &[], false, limit, None, Some(space))
                 .iter()
                 .map(|h| {
                     (
@@ -1091,7 +1189,7 @@ mod tests {
         );
         assert_eq!(hits("household", 10), [key("task", t.loose)]);
         assert!(hits("homelab", 10).is_empty());
-        let task = &view.hits(ranked(), &[Kind::Task], false, 1, None, None)[0];
+        let task = &view.hits(&[], ranked(), &[Kind::Task], false, 1, None, None)[0];
         assert_eq!(task["spaces"], json!(["German", "paperwork", "tutoring"]));
 
         let item = crate::pages::detail(&pool, Kind::Task, t.task)
@@ -1109,8 +1207,8 @@ mod tests {
         assert_eq!(
             item["inherited_spaces"],
             json!([
-                { "name": "German", "from": { "kind": "project", "id": t.inner, "name": "Develop German" } },
-                { "name": "paperwork", "from": { "kind": "goal", "id": t.goal, "name": "Get citizenship", "color": "violet" } },
+                { "name": "German", "from": { "kind": "project", "id": t.inner, "key": "P-3", "name": "Develop German" } },
+                { "name": "paperwork", "from": { "kind": "goal", "id": t.goal, "key": "G-1", "name": "Get citizenship", "color": "violet" } },
             ])
         );
         let loose = crate::pages::detail(&pool, Kind::Task, t.loose)
