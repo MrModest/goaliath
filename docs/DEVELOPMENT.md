@@ -1,0 +1,45 @@
+# Development
+
+- Read the [prototype spec and post-prototype direction](SPEC.md) for product decisions and the [API reference](API.md) for the REST and MCP contracts.
+- Follow the [frozen migration policy](SPEC.md#decisions-2026-12-08). If a new migration rebuilds `goals`, `projects`, or `tasks`, preserve the existing item numbers and recreate the table's number index and insert trigger. See [migration 0008](../apps/server/migrations/0008_item_keys.sql).
+
+## Run locally
+
+- Use the [README's development setup](../README.md#run) for Vite. Over a remote tunnel, prefer serving the built web app on port 3000 for faster UI checks. From the repo root, after installing the workspace dependencies, run:
+
+  ```sh
+  pnpm --filter web build &&
+  dev_db_dir=$(mktemp -d) &&
+  (
+    cd apps/server &&
+    GOALIATH_ADDR=localhost:3000 GOALIATH_DB="$dev_db_dir/goaliath.db" GOALIATH_STATIC_DIR=../web/dist cargo run -- --seed-demo
+  )
+  ```
+
+- A fresh `GOALIATH_DB` starts with default task environments. Include `--seed-demo` when the check needs sample items. For code changes, rebuild the web app after web edits and restart the server after server edits.
+- Use `pkill -x goaliath` to stop a detached server when it is the only `goaliath` process. Matching the full command line can also kill the calling shell.
+- For local semantic-search setup, see the [README's environment variables](../README.md#semantic-search). Docker supplies the ONNX Runtime library path. See the [API reference](API.md#semantic-search) for search behavior.
+
+## CLI and browser checks
+
+- The installed CLI may point at the owner's production instance. Pass `--url http://localhost:3000` on every local CLI check. In zsh, single-quote JSON arguments such as `--spaces '["x"]'`.
+- Run headless Playwright against the local server with a throwaway database. Keep browser checks off the owner's production instance. Install `playwright-core` in a temporary directory outside the repo and use an available Chromium executable. Mark a check **not verified** if the automation could not perform the action.
+
+## Screen recordings
+
+- The owner may leave `.mov` recordings in the repo root to show UI behavior. Keep the recordings and extracted frames out of commits. Recordings are [gitignored](../.gitignore).
+- Extract one frame per second to a temporary directory. Replace `recording.mov` with the recording's filename.
+
+  ```sh
+  frames_dir=$(mktemp -d)
+  ffmpeg -i "recording.mov" -vf fps=1,scale=1000:-1 "$frames_dir/f%02d.png"
+  ```
+
+## UI conventions
+
+- Use the Atlassian dark palette in the [shared theme](../packages/ui/src/styles/globals.css). The page is `#1f1f21`, sunken surfaces `#18191a`, cards `#242528`, and menus `#2b2c2f`. Keep the low-chroma lavender accent `oklch(0.74 0.09 295)` and avoid pure black surfaces and saturated violet.
+- Use compact 32px controls and [uppercase status lozenges](../apps/web/src/shared.css). Prefer separators to box borders. On [Focus](../apps/web/src/components/focus/focus.css), groups get a single top rule and the active environment filter gets a bottom underline.
+
+## Pull requests
+
+Open the PR from a branch for the owner to merge. Follow the [PR and title rules](../AGENTS.md#commit-and-pr-titles).
