@@ -7,8 +7,8 @@ use sqlx::{FromRow, SqlitePool};
 
 use crate::{
     db::{
-        BacklogList, Data, Error, Item, Kind, ParentRef, Project, Result, Routine, Step, Task,
-        backlog_members, environments_in, open,
+        BacklogList, Data, Error, Item, Key, Kind, ParentRef, Project, Result, Routine, Step, Task,
+        backlog_members, environments_in, key_number, open,
     },
     logic::{Progress, local_date, success},
 };
@@ -26,6 +26,7 @@ fn extend(base: impl Serialize, extra: Value) -> Value {
 struct Crumb<'a> {
     #[serde(flatten)]
     reference: ParentRef,
+    key: Key,
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<&'a str>,
@@ -33,16 +34,24 @@ struct Crumb<'a> {
 
 impl Data {
     fn crumb(&self, reference: ParentRef) -> Crumb<'_> {
-        let (name, color) = match reference.kind {
+        let (key, name, color) = match reference.kind {
             Kind::Goal => {
                 let goal = &self.goals[&reference.id];
-                (goal.item.name.as_str(), Some(goal.color.as_str()))
+                (
+                    goal.key(),
+                    goal.item.name.as_str(),
+                    Some(goal.color.as_str()),
+                )
             }
-            Kind::Project => (self.projects[&reference.id].item.name.as_str(), None),
+            Kind::Project => {
+                let project = &self.projects[&reference.id];
+                (project.key(), project.item.name.as_str(), None)
+            }
             _ => unreachable!("parent is a goal or project"),
         };
         Crumb {
             reference,
+            key,
             name,
             color,
         }
@@ -157,8 +166,8 @@ impl Data {
         extend(
             self.task_properties(task),
             json!({
-                "id": id, "name": task.item.name, "status": task.item.status, "pinned": task.item.pin.pinned,
-                "deadline": task.deadline, "step_statuses": step_statuses, "labels": task.labels,
+                "id": id, "key": task.key(), "name": task.item.name, "status": task.item.status,
+                "pinned": task.item.pin.pinned, "deadline": task.deadline, "step_statuses": step_statuses, "labels": task.labels,
                 "spaces": task.spaces, "effective_spaces": self.effective_spaces(&task.spaces, task.parent.get()),
                 "comment_count": self.comment_counts.get(&id).copied().unwrap_or_default(),
                 "updated_at": task.item.updated_at,
@@ -188,7 +197,7 @@ impl Data {
                 id: item.id,
             };
             children.push(((project.position, 0, item.id), json!({
-                "kind": "project", "id": item.id, "name": item.name, "status": item.status,
+                "kind": "project", "id": item.id, "key": project.key(), "name": item.name, "status": item.status,
                 "pinned": item.pin.pinned, "labels": project.labels, "progress": self.progress(reference),
                 "spaces": project.spaces, "effective_spaces": self.effective_spaces(&project.spaces, project.parent.get()),
                 "children": self.children(reference),
@@ -375,9 +384,9 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
                     }
                 }
                 let pinned_projects = data.pinned_projects(id).iter()
-                    .map(|p| json!({ "id": p.item.id, "name": p.item.name })).collect::<Vec<_>>();
+                    .map(|p| json!({ "id": p.item.id, "key": p.key(), "name": p.item.name })).collect::<Vec<_>>();
                 json!({
-                    "id": id, "name": goal.item.name, "color": goal.color, "status": status, "pinned": goal.item.pin.pinned,
+                    "id": id, "key": goal.key(), "name": goal.item.name, "color": goal.color, "status": status, "pinned": goal.item.pin.pinned,
                     "labels": goal.labels, "spaces": goal.spaces, "effective_spaces": goal.spaces,
                     "progress": data.progress(root), "contents": { "projects": projects, "routines": routines, "tasks": tasks },
                     "last_activity": last_activity, "pinned_projects": pinned_projects,
@@ -390,7 +399,7 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
         .map(|project| {
             let item = &project.item;
             json!({
-                "id": item.id, "name": item.name, "status": item.status, "pinned": item.pin.pinned,
+                "id": item.id, "key": project.key(), "name": item.name, "status": item.status, "pinned": item.pin.pinned,
                 "labels": project.labels, "progress": data.progress(ParentRef { kind: Kind::Project, id: item.id }),
                 "spaces": project.spaces, "effective_spaces": project.spaces,
             })
@@ -412,8 +421,8 @@ pub async fn routines(pool: &SqlitePool) -> Result<Value> {
     Ok(json!({ "today": data.today, "groups": groups }))
 }
 
-fn picker_option(item: &Item, breadcrumb: &[Crumb<'_>]) -> Value {
-    json!({ "id": item.id, "name": item.name, "status": item.status, "breadcrumb": breadcrumb })
+fn picker_option(item: &Item, key: Key, breadcrumb: &[Crumb<'_>]) -> Value {
+    json!({ "id": item.id, "key": key, "name": item.name, "status": item.status, "breadcrumb": breadcrumb })
 }
 
 pub async fn projects(pool: &SqlitePool) -> Result<Value> {
@@ -436,7 +445,7 @@ pub async fn projects(pool: &SqlitePool) -> Result<Value> {
     Ok(json!(
         projects
             .iter()
-            .map(|(p, path)| picker_option(&p.item, path))
+            .map(|(p, path)| picker_option(&p.item, p.key(), path))
             .collect::<Vec<_>>()
     ))
 }
@@ -452,6 +461,7 @@ pub struct ParentSearch {
 struct ParentOption {
     kind: String,
     id: i64,
+    key: String,
     name: String,
     color: Option<String>,
     path: String,
@@ -468,13 +478,13 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
     }
 
     let parents = sqlx::query_as::<_, ParentOption>(
-        "WITH RECURSIVE parents(kind, id, name, color, path) AS (
-            SELECT 'goal', id, name, color, '' FROM goals
+        "WITH RECURSIVE parents(kind, id, key, name, color, path) AS (
+            SELECT 'goal', id, 'G-' || number, name, color, '' FROM goals
             UNION ALL
-            SELECT 'project', id, name, NULL, '' FROM projects
+            SELECT 'project', id, 'P-' || number, name, NULL, '' FROM projects
             WHERE parent_goal_id IS NULL AND parent_project_id IS NULL AND id IS NOT ?1
             UNION ALL
-            SELECT 'project', p.id, p.name, NULL,
+            SELECT 'project', p.id, 'P-' || p.number, p.name, NULL,
                 CASE WHEN a.path = '' THEN a.name ELSE a.path || ' › ' || a.name END
             FROM parents a JOIN projects p ON
                 (a.kind = 'goal' AND p.parent_goal_id = a.id)
@@ -487,14 +497,22 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
     .await?;
 
     let q = search.q.to_lowercase();
+    let number = key_number(q.trim()).map(|n| format!("-{n}"));
     let mut matches = parents
         .into_iter()
         .filter(|parent| kinds.contains(&parent.kind.as_str()))
         .filter_map(|parent| {
+            let exact = number
+                .as_ref()
+                .is_some_and(|n| parent.key.ends_with(n.as_str()));
             let name = parent.name.to_lowercase();
             let prefix = name.starts_with(&q);
-            (prefix || name.contains(&q) || parent.path.to_lowercase().contains(&q))
-                .then(|| ((!prefix, parent.kind == "project", name, parent.id), parent))
+            (exact || prefix || name.contains(&q) || parent.path.to_lowercase().contains(&q)).then(
+                || {
+                    let rank = (!exact, !prefix, parent.kind == "project", name, parent.id);
+                    (rank, parent)
+                },
+            )
         })
         .collect::<Vec<_>>();
     matches.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
@@ -581,9 +599,11 @@ pub async fn search_tasks(pool: &SqlitePool, q: &str, space: Option<&str>) -> Re
     let escaped = like_escape(q);
     let ids = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM tasks WHERE status NOT IN ('done', 'cancelled')
-         AND name LIKE ? ESCAPE '!' ORDER BY updated_at DESC, id DESC",
+         AND (name LIKE ?1 ESCAPE '!' OR number = ?2)
+         ORDER BY number = ?2 DESC, updated_at DESC, id DESC",
     )
     .bind(format!("%{escaped}%"))
+    .bind(key_number(q.trim()))
     .fetch_all(&mut *tx)
     .await?;
     let data = Data::load(&mut tx).await?;
@@ -591,7 +611,7 @@ pub async fn search_tasks(pool: &SqlitePool, q: &str, space: Option<&str>) -> Re
         (ids.iter().map(|id| &data.tasks[id]))
             .filter(|task| data.in_space(&task.spaces, task.parent.get(), space))
             .take(20)
-            .map(|task| picker_option(&task.item, &data.breadcrumb(task.parent.get())))
+            .map(|task| picker_option(&task.item, task.key(), &data.breadcrumb(task.parent.get())))
             .collect::<Vec<_>>()
     ))
 }
@@ -602,11 +622,12 @@ pub async fn backlog(pool: &SqlitePool, space: Option<&str>) -> Result<Value> {
     let data = Data::load(&mut tx).await?;
     let mut sections = HashMap::<_, Vec<Value>>::new();
     for member in backlog_members(&mut tx).await? {
-        let (item, parent, labels, spaces) = match member.kind {
+        let (item, key, parent, labels, spaces) = match member.kind {
             Kind::Project => {
                 let project = &data.projects[&member.id];
                 (
                     &project.item,
+                    project.key(),
                     project.parent.get(),
                     &project.labels,
                     &project.spaces,
@@ -614,7 +635,8 @@ pub async fn backlog(pool: &SqlitePool, space: Option<&str>) -> Result<Value> {
             }
             Kind::Task => {
                 let task = &data.tasks[&member.id];
-                (&task.item, task.parent.get(), &task.labels, &task.spaces)
+                let parent = task.parent.get();
+                (&task.item, task.key(), parent, &task.labels, &task.spaces)
             }
             _ => unreachable!(),
         };
@@ -622,7 +644,7 @@ pub async fn backlog(pool: &SqlitePool, space: Option<&str>) -> Result<Value> {
             continue;
         }
         sections.entry(member.list_id).or_default().push(json!({
-            "kind": member.kind, "id": item.id, "name": item.name, "status": item.status,
+            "kind": member.kind, "id": item.id, "key": key, "name": item.name, "status": item.status,
             "pinned": item.pin.pinned, "breadcrumb": data.breadcrumb(parent), "labels": labels,
             "spaces": spaces, "effective_spaces": data.effective_spaces(spaces, parent),
         }));
@@ -663,11 +685,11 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
         let projects = data.pinned_projects(id);
         (goal.item.pin.pinned || !projects.is_empty()).then(|| json!({
             "goal": {
-                "id": id, "name": goal.item.name, "color": goal.color, "pinned": goal.item.pin.pinned,
+                "id": id, "key": goal.key(), "name": goal.item.name, "color": goal.color, "pinned": goal.item.pin.pinned,
                 "progress": data.progress(ParentRef { kind: Kind::Goal, id }),
             },
             "projects": projects.iter().map(|p| json!({
-                "id": p.item.id, "name": p.item.name,
+                "id": p.item.id, "key": p.key(), "name": p.item.name,
                 "progress": data.progress(ParentRef { kind: Kind::Project, id: p.item.id }),
             })).collect::<Vec<_>>(),
         }))
@@ -675,7 +697,7 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
     let pinned_projects = (data.pinned_goalless_projects().iter())
         .map(|p| {
             json!({
-                "id": p.item.id, "name": p.item.name,
+                "id": p.item.id, "key": p.key(), "name": p.item.name,
                 "progress": data.progress(ParentRef { kind: Kind::Project, id: p.item.id }),
             })
         })
@@ -791,7 +813,7 @@ pub async fn focus(
             extend(
                 step,
                 json!({
-                    "task": { "id": task.item.id, "name": task.item.name },
+                    "task": { "id": task.item.id, "key": task.key(), "name": task.item.name },
                 }),
             )
         })
@@ -832,7 +854,10 @@ fn focus_groups<K: Ord>(
     groups.into_iter().map(|(task, steps)| {
         if compact {
             return json!({
-                "task": { "id": task.item.id, "name": task.item.name, "status": task.item.status, "deadline": task.deadline },
+                "task": {
+                    "id": task.item.id, "key": task.key(), "name": task.item.name, "status": task.item.status,
+                    "deadline": task.deadline,
+                },
                 "steps": steps.into_iter().map(|step| json!({
                     "id": step.id, "text": step.text, "status": step.status, "due": step.due,
                 })).collect::<Vec<_>>(),
@@ -889,7 +914,7 @@ pub async fn board(
                     items.push(json!({
                         "kind": "project",
                         "project": {
-                            "id": parent.id, "name": project.item.name, "status": project.item.status, "labels": project.labels,
+                            "id": parent.id, "key": project.key(), "name": project.item.name, "status": project.item.status, "labels": project.labels,
                             "spaces": project.spaces, "effective_spaces": data.effective_spaces(&project.spaces, project.parent.get()),
                         },
                         "breadcrumb": data.breadcrumb(project.parent.get()), "tasks": [],

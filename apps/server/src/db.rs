@@ -58,7 +58,7 @@ impl IntoResponse for Error {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Goal,
@@ -115,7 +115,73 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A human-readable key such as `T-3`: the type's prefix and the number that goals, projects and
+/// tasks share (migration 0008). Only the number is stored.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key(pub Kind, pub i64);
+
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let prefix = match self.0 {
+            Kind::Goal => "G",
+            Kind::Project => "P",
+            Kind::Task => "T",
+            _ => unreachable!("only goals, projects and tasks have keys"),
+        };
+        write!(f, "{prefix}-{}", self.1)
+    }
+}
+
+impl Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+/// The number in a key: `G`, `P` or `T` in any case, `-`, then digits. The prefix is not
+/// checked against the item's type, because the number alone is unique.
+pub fn key_number(text: &str) -> Option<i64> {
+    let (prefix, digits) = text.split_once('-')?;
+    let valid = matches!(prefix, "G" | "P" | "T" | "g" | "p" | "t")
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit());
+    valid.then(|| digits.parse().ok()).flatten()
+}
+
+/// The goal, project or task a key such as `t-3` names, whatever its prefix says.
+pub async fn find_key(conn: &mut SqliteConnection, key: &str) -> Result<ParentRef> {
+    let key = key.trim();
+    let number = key_number(key).ok_or_else(|| {
+        Error::invalid(format!(
+            "Invalid key '{key}'; expected a prefix and a number such as G-1, P-2 or T-3"
+        ))
+    })?;
+    let (kind, id) = sqlx::query_as::<_, (String, i64)>(
+        "SELECT 'goal', id FROM goals WHERE number = ?1
+         UNION ALL SELECT 'project', id FROM projects WHERE number = ?1
+         UNION ALL SELECT 'task', id FROM tasks WHERE number = ?1",
+    )
+    .bind(number)
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| Error::missing(&format!("item {}", key.to_uppercase())))?;
+    let kind = Kind::parse(&kind, "", &[Kind::Goal, Kind::Project, Kind::Task])?;
+    Ok(ParentRef { kind, id })
+}
+
+fn goal_key<S: serde::Serializer>(n: &i64, s: S) -> std::result::Result<S::Ok, S::Error> {
+    Key(Kind::Goal, *n).serialize(s)
+}
+
+fn project_key<S: serde::Serializer>(n: &i64, s: S) -> std::result::Result<S::Ok, S::Error> {
+    Key(Kind::Project, *n).serialize(s)
+}
+
+fn task_key<S: serde::Serializer>(n: &i64, s: S) -> std::result::Result<S::Ok, S::Error> {
+    Key(Kind::Task, *n).serialize(s)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct ParentRef {
     pub kind: Kind,
     pub id: i64,
@@ -176,6 +242,8 @@ pub struct Goal {
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub item: Item,
+    #[serde(rename = "key", serialize_with = "goal_key")]
+    pub number: i64,
     pub color: String,
     #[sqlx(json)]
     pub labels: Vec<String>,
@@ -188,6 +256,8 @@ pub struct Project {
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub item: Item,
+    #[serde(rename = "key", serialize_with = "project_key")]
+    pub number: i64,
     #[sqlx(flatten)]
     pub parent: Parents,
     #[serde(skip)]
@@ -203,6 +273,8 @@ pub struct Task {
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub item: Item,
+    #[serde(rename = "key", serialize_with = "task_key")]
+    pub number: i64,
     #[sqlx(flatten)]
     pub parent: Parents,
     #[serde(skip)]
@@ -413,6 +485,24 @@ pub struct Data {
     pub comment_counts: HashMap<i64, usize>,
 }
 
+impl Goal {
+    pub fn key(&self) -> Key {
+        Key(Kind::Goal, self.number)
+    }
+}
+
+impl Project {
+    pub fn key(&self) -> Key {
+        Key(Kind::Project, self.number)
+    }
+}
+
+impl Task {
+    pub fn key(&self) -> Key {
+        Key(Kind::Task, self.number)
+    }
+}
+
 impl Data {
     pub async fn load(conn: &mut SqliteConnection) -> Result<Self> {
         macro_rules! items {
@@ -586,12 +676,95 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    #[tokio::test]
+    async fn item_keys_backfill_in_creation_order_and_never_reuse_numbers() {
+        let pool = pool_at(7).await;
+        for sql in [
+            "INSERT INTO goals (id, name, created_at) VALUES (1, 'Late goal', '2026-12-03T00:00:00Z'), (2, 'Tie goal', '2026-12-02T00:00:00Z')",
+            "INSERT INTO projects (id, name, created_at) VALUES (1, 'Tie project', '2026-12-02T00:00:00Z')",
+            "INSERT INTO tasks (id, name, created_at) VALUES (2, 'Tie task', '2026-12-02T00:00:00Z'), (1, 'Tie task, lower id', '2026-12-02T00:00:00Z'), (3, 'First task', '2026-12-01T00:00:00Z')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        migrate(&pool).await.unwrap();
+        let keys = async || {
+            let mut conn = pool.acquire().await.unwrap();
+            let data = Data::load(&mut conn).await.unwrap();
+            let mut keys = (data
+                .goals
+                .values()
+                .map(|g| (g.key().to_string(), &g.item.name)))
+            .chain(
+                data.projects
+                    .values()
+                    .map(|p| (p.key().to_string(), &p.item.name)),
+            )
+            .chain(
+                data.tasks
+                    .values()
+                    .map(|t| (t.key().to_string(), &t.item.name)),
+            )
+            .map(|(key, name)| format!("{key} {name}"))
+            .collect::<Vec<_>>();
+            keys.sort_by_key(|key| key[2..].split(' ').next().unwrap().parse::<i64>().unwrap());
+            keys
+        };
+        assert_eq!(
+            keys().await,
+            [
+                "T-1 First task",
+                "G-2 Tie goal",
+                "P-3 Tie project",
+                "T-4 Tie task, lower id",
+                "T-5 Tie task",
+                "G-6 Late goal",
+            ]
+        );
+
+        // New items continue the shared sequence, and a deleted item's number is never reused.
+        sqlx::query("INSERT INTO projects (name) VALUES ('New project')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM projects WHERE name = 'New project'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        crate::writes::create(&pool, Kind::Task, json!({ "name": "After delete" }))
+            .await
+            .unwrap();
+        let goal = crate::writes::create(&pool, Kind::Goal, json!({ "name": "Next goal" }))
+            .await
+            .unwrap();
+        assert_eq!(goal["key"], "G-9");
+        assert_eq!(keys().await[6..], ["T-8 After delete", "G-9 Next goal"]);
+
+        let mut conn = pool.acquire().await.unwrap();
+        let found = find_key(&mut conn, " g-8 ").await.unwrap();
+        assert_eq!(
+            (found.kind, found.id),
+            (Kind::Task, 4),
+            "any prefix, any case"
+        );
+        assert_eq!(
+            find_key(&mut conn, "T-7").await.unwrap_err().1,
+            "item T-7 not found"
+        );
+        assert_eq!(
+            find_key(&mut conn, "T7").await.unwrap_err().1,
+            "Invalid key 'T7'; expected a prefix and a number such as G-1, P-2 or T-3"
+        );
+    }
+
     /// Every row of every table, as JSON text in rowid order.
     async fn dump(pool: &SqlitePool) -> Vec<String> {
         let mut rows = Vec::new();
         for table in TABLES {
             let columns: String =
-                sqlx::query_scalar("SELECT group_concat(name, ', ') FROM pragma_table_info(?)")
+                // `number` is new in 0008, which this dump spans.
+                sqlx::query_scalar(
+                    "SELECT group_concat(name, ', ') FROM pragma_table_info(?) WHERE name != 'number'",
+                )
                     .bind(table)
                     .fetch_one(pool)
                     .await

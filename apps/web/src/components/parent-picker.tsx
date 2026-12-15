@@ -15,6 +15,7 @@ import {
 import { cn } from "@workspace/ui/lib/utils"
 import { useParents } from "@/lib/api"
 import type { Id, ParentOption, ParentRef } from "@/lib/api-types"
+import { ItemKey } from "./item-key"
 import { KindIcon } from "./kind-icon"
 
 /** What the trigger shows: a breadcrumb crumb or a picked option. */
@@ -70,7 +71,7 @@ export function ParentPicker({
   }, [parents.data, allowNone])
 
   const selected: Item | null = shown
-    ? { ...shown, color: null, path: "" }
+    ? { ...shown, key: "", color: null, path: "" }
     : allowNone
       ? none
       : null
@@ -117,7 +118,7 @@ export function ParentPicker({
         )}
       </ComboboxTrigger>
       <ComboboxContent className="w-[min(22rem,var(--available-width))]" aria-label={label}>
-        <ComboboxSearch placeholder="Search goals and projects…" aria-label="Search goals and projects" />
+        <ComboboxSearch placeholder="Search goals and projects, or a key like P-2…" aria-label="Search goals and projects" />
         <ComboboxEmpty>
           {parents.isFetching || search.trim() !== query
             ? "Searching…"
@@ -137,6 +138,7 @@ export function ParentPicker({
                     ) : (
                       <>
                         <KindIcon kind={item.kind} size={14} />
+                        <ItemKey value={item.key} />
                         <span className="max-w-[65%] min-w-0 truncate">{item.name}</span>
                         {item.path && (
                           <span className="ml-auto min-w-0 truncate pl-2 text-xs text-muted-foreground">

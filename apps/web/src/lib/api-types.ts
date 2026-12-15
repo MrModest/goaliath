@@ -21,8 +21,11 @@ export type CommentableKind = 'goals' | 'projects' | 'tasks' | 'routines';
 
 export interface ParentRef { kind: 'goal' | 'project'; id: Id }
 
+/** Human-readable key of a goal, project or task, such as "G-1", "P-2" or "T-3" (see Item keys). */
+export type ItemKey = string;
+
 /** Ancestors only, root goal first, the item itself excluded. `color` is set only on goal crumbs. */
-export interface Crumb { kind: 'goal' | 'project'; id: Id; name: string; color?: GoalColor }
+export interface Crumb { kind: 'goal' | 'project'; id: Id; key: ItemKey; name: string; color?: GoalColor }
 export type Breadcrumb = Crumb[];
 
 export interface Progress { done: number; total: number }
@@ -31,15 +34,15 @@ export interface ApiError { error: string }
 
 // ---------- entities (returned by create / update) ----------
 export interface Goal {
-  id: Id; name: string; description: string; status: GoalStatus; color: GoalColor; labels: string[]; spaces: string[];
+  id: Id; key: ItemKey; name: string; description: string; status: GoalStatus; color: GoalColor; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Project {
-  id: Id; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
+  id: Id; key: ItemKey; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
-  id: Id; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
+  id: Id; key: ItemKey; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
   deadline: DateStr | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
@@ -114,7 +117,7 @@ export interface BacklogMove {
 
 // ---------- shared summaries ----------
 export interface TaskSummary {
-  id: Id; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null; labels: string[];
+  id: Id; key: ItemKey; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null; labels: string[];
   spaces: string[]; effective_spaces: string[];
   progress: Progress;              // steps done+skip / all steps
   step_statuses: StepStatus[];     // in step order, for the segment bar
@@ -122,7 +125,7 @@ export interface TaskSummary {
   pinned_step_count: number;       // pinned steps with status todo|wip
   updated_at: Timestamp;
 }
-export interface ProjectSummary { id: Id; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; spaces: string[]; effective_spaces: string[]; progress: Progress }
+export interface ProjectSummary { id: Id; key: ItemKey; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; spaces: string[]; effective_spaces: string[]; progress: Progress }
 export interface RoutineSummary {
   id: Id; name: string; status: RoutineStatus; pinned: boolean;
   schedule_text: string;           // "every day", "Mon, Wed, Sat", "every other Sat"
@@ -137,11 +140,11 @@ export type TreeNode =
   | ({ kind: 'routine' } & RoutineSummary);
 
 /** For pickers. */
-export interface ProjectOption { id: Id; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
-export interface TaskOption { id: Id; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
+export interface ProjectOption { id: Id; key: ItemKey; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
+export interface TaskOption { id: Id; key: ItemKey; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
 
 // ---------- GET /api/parents?q=&kinds=goal,project&exclude_project=&limit= ----------
-export interface ParentOption { kind: 'goal' | 'project'; id: Id; name: string; color: GoalColor | null; path: string }
+export interface ParentOption { kind: 'goal' | 'project'; id: Id; key: ItemKey; name: string; color: GoalColor | null; path: string }
 export interface Parents { items: ParentOption[] }
 
 // ---------- GET /api/sidebar ----------
@@ -149,11 +152,11 @@ export interface Sidebar {
   today: DateStr;
   counts: { focus: number; board: number; goals: number; routines: number; backlog: number };
   pinned: Array<{
-    goal: { id: Id; name: string; color: GoalColor; pinned: boolean; progress: Progress };
-    projects: Array<{ id: Id; name: string; progress: Progress }>;
+    goal: { id: Id; key: ItemKey; name: string; color: GoalColor; pinned: boolean; progress: Progress };
+    projects: Array<{ id: Id; key: ItemKey; name: string; progress: Progress }>;
   }>;
   /** Pinned projects with no goal above them, shown after the goal groups. */
-  pinned_projects: Array<{ id: Id; name: string; progress: Progress }>;
+  pinned_projects: Array<{ id: Id; key: ItemKey; name: string; progress: Progress }>;
   environments: Array<Environment & { count: number }>;
 }
 
@@ -173,14 +176,14 @@ export interface Focus {
   pinned: FocusTaskGroup[];
   rail: {
     routines: Array<{ id: Id; name: string; scheduled_today: boolean; week: TickRecord[] }>;   // this week's records
-    coming_up: Array<Step & { task: { id: Id; name: string } }>;
+    coming_up: Array<Step & { task: { id: Id; key: ItemKey; name: string } }>;
   };
 }
 
 // ---------- GET /api/board ----------
 export type BoardColumnId = 'todo' | 'in_progress' | 'paused_blocked' | 'done_cancelled';
 export type BoardItem =
-  | { kind: 'project'; project: { id: Id; name: string; status: ProjectStatus; labels: string[]; spaces: string[]; effective_spaces: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
+  | { kind: 'project'; project: { id: Id; key: ItemKey; name: string; status: ProjectStatus; labels: string[]; spaces: string[]; effective_spaces: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
   | { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb };
 export interface Board {
   today: DateStr;
@@ -188,7 +191,7 @@ export interface Board {
 }
 
 // ---------- GET /api/backlog ----------
-export interface BacklogItem { kind: 'project' | 'task'; id: Id; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[]; spaces: string[]; effective_spaces: string[] }
+export interface BacklogItem { kind: 'project' | 'task'; id: Id; key: ItemKey; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[]; spaces: string[]; effective_spaces: string[] }
 export interface Backlog {
   general: BacklogItem[];
   lists: Array<BacklogList & { items: BacklogItem[] }>;
@@ -196,11 +199,11 @@ export interface Backlog {
 
 // ---------- goals ----------
 export interface GoalRow {
-  id: Id; name: string; color: GoalColor; status: GoalStatus; pinned: boolean; labels: string[];
+  id: Id; key: ItemKey; name: string; color: GoalColor; status: GoalStatus; pinned: boolean; labels: string[];
   spaces: string[]; effective_spaces: string[];
   progress: Progress;
   contents: { projects: number; routines: number; tasks: number };
-  pinned_projects: Array<{ id: Id; name: string }>;
+  pinned_projects: Array<{ id: Id; key: ItemKey; name: string }>;
   last_activity: Timestamp;
 }
 /** GET /api/labels and GET /api/spaces: names in use, best match first. */

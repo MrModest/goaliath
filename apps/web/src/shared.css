@@ -654,6 +654,24 @@ dialog {
 .detail-title:hover {
   background: var(--control-hover);
 }
+/* Jira-style item key ("T-3"): small, muted, never wraps. */
+.item-key {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.item-key-copy {
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 13px;
+  cursor: copy;
+}
+.item-key-copy:hover {
+  background: var(--control-hover);
+  color: var(--foreground);
+}
 .detail-title-input {
   min-width: min(28rem, 70vw);
   font-size: 20px;

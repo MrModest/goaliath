@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, GripVertical, Plus } from "lucide-react"
 import { closestCenter, type CollisionDetection, DndContext, DragOverlay, type DragMoveEvent, type KeyboardCoordinateGetter, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core"
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Button } from "@workspace/ui/components/button"
-import { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect } from "@/components"
+import { Breadcrumb, Comments, ItemKey, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect } from "@/components"
 import { OptionSelect } from "@/components/pickers"
 import { useCreateProject, useCreateRoutine, useCreateTask, useReorderChildren, useUpdateProject, useUpdateRoutine, useUpdateTask } from "@/lib/api"
 import { DropLine, finalIndex, sortableEdge, type Edge } from "@/components/drag"
@@ -187,6 +187,7 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
           ? <button type="button" className="tree-toggle" aria-label={open ? "Collapse project" : "Expand project"} onClick={() => setOpen(!open)}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
           : <span className="w-5 shrink-0" />}
         <KindIcon kind={node.kind} />
+        {node.kind !== "routine" && <ItemKey value={node.key} />}
         <span className="tree-name line-clamp-2 min-w-0 whitespace-normal [overflow-wrap:anywhere]">
           <span className={done ? "text-muted-foreground line-through" : undefined}>
             {node.kind === "project" ? <Link className="tree-link" to="/projects/$projectId" params={{ projectId: String(node.id) }}>{node.name}</Link> : node.kind === "task" ? <Link className="tree-link" to="/tasks/$taskId" params={{ taskId: String(node.id) }}>{node.name}</Link> : <Link className="tree-link" to="/routines/$routineId" params={{ routineId: String(node.id) }}>{node.name}</Link>}

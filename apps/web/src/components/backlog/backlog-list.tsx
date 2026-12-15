@@ -9,7 +9,7 @@ import { Link } from "@tanstack/react-router"
 import { GripVertical, Pencil } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@workspace/ui/components/button"
-import { Breadcrumb, KindIcon, LabelChips, PinButton, SpaceChips, StatusSelect } from "@/components"
+import { Breadcrumb, ItemKey, KindIcon, LabelChips, PinButton, SpaceChips, StatusSelect } from "@/components"
 import { OptionSelect } from "@/components/pickers"
 import {
   useCreateProject,
@@ -272,6 +272,7 @@ function BacklogRow({
       </button>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <KindIcon kind={item.kind} className="shrink-0" />
+        <ItemKey value={item.key} />
         {item.kind === "task" ? (
           <Link
             to="/tasks/$taskId"

@@ -203,8 +203,9 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
             Parent => object_schema(
                 json!({
                     "kind": { "enum": ["goal", "project"] }, "id": { "type": "integer" },
+                    "key": { "type": "string" },
                 }),
-                &["kind", "id"],
+                &[],
             ),
             EnvironmentIds => json!({ "type": "array", "items": { "type": "integer" } }),
             Tags => json!({ "type": "array", "items": { "type": "string" } }),
@@ -213,10 +214,10 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
             }
         };
         if let Some(description) = match field.name {
-            "parent" if field.nullable => {
-                Some("Use {kind, id} for a goal or project, or null to remove the parent.")
-            }
-            "parent" => Some("Use {kind, id} for a goal or project."),
+            "parent" if field.nullable => Some(
+                "Use {kind, id} or {key} (such as P-2) for a goal or project, or null to remove the parent.",
+            ),
+            "parent" => Some("Use {kind, id} or {key} (such as P-2) for a goal or project."),
             "due" | "deadline" | "anchor_date" => Some("Date in YYYY-MM-DD format."),
             "environment_ids" => {
                 Some("Replaces the whole set of environment IDs. Send [] to clear it.")
