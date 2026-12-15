@@ -16,9 +16,12 @@ import { createFileRoute } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
 import { toast } from "sonner"
 import { KindIcon, SpaceFilter } from "@/components"
-import { edgeOf, finalIndex } from "@/components/drag"
+import { edgeOf, finalIndex, sortableEdge } from "@/components/drag"
 import {
   BacklogList,
+  goalKey,
+  goalOf,
+  groupByGoal,
   itemKey,
   listKey,
   sortKey,
@@ -29,23 +32,33 @@ import { useBacklog, useCreateBacklogList, useMoveBacklogItem } from "@/lib/api"
 import type { BacklogItem } from "@/lib/api-types"
 
 export const Route = createFileRoute("/backlog")({
-  validateSearch: (search: Record<string, unknown>): { space?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { space?: string; group?: "goal" } => ({
     space: typeof search.space === "string" && search.space.trim() ? search.space.trim() : undefined,
+    group: search.group === "goal" ? "goal" : undefined,
   }),
   component: BacklogPage,
 })
 
 const same = (a: BacklogItem, b: BacklogItem) => a.kind === b.kind && a.id === b.id
 
-/** Maps a drop index among the shown rows of a list to its index in the whole list. */
-function fullIndex(full: BacklogItem[], shown: BacklogItem[], moved: BacklogItem, index: number) {
+/** Maps a drop index among the shown rows to its index in the whole list. */
+function fullIndex(
+  full: BacklogItem[],
+  shown: BacklogItem[],
+  moved: BacklogItem,
+  index: number,
+  withinGroup: boolean
+) {
   const rest = full.filter((item) => !same(item, moved))
-  const before = shown.filter((item) => !same(item, moved))[index]
-  return before ? rest.findIndex((item) => same(item, before)) : rest.length
+  const rows = shown.filter((item) => !same(item, moved))
+  const before = rows[index]
+  if (before) return rest.findIndex((item) => same(item, before))
+  const last = withinGroup ? rows.at(-1) : undefined
+  return last ? rest.findIndex((item) => same(item, last)) + 1 : rest.length
 }
 
 function BacklogPage() {
-  const { space } = Route.useSearch()
+  const { space, group } = Route.useSearch()
   const navigate = Route.useNavigate()
   const backlog = useBacklog()
   const create = useCreateBacklogList()
@@ -68,6 +81,9 @@ function BacklogPage() {
       }))
     : fullLists
   const whole = (list: List) => fullLists.find(({ id }) => id === list.id) ?? list
+  const groups = group && new Map(lists.map((list) => [
+    list.id, groupByGoal(whole(list).items, list.items),
+  ]))
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -77,12 +93,13 @@ function BacklogPage() {
     item: BacklogItem,
     from: List,
     to: List,
-    index: number
+    index: number,
+    groupRows?: BacklogItem[]
   ) {
     if (moveInFlight.current) return
     const { kind, id } = item
     const oldIndex = whole(from).items.findIndex((row) => same(row, item))
-    index = fullIndex(whole(to).items, to.items, item, index)
+    index = fullIndex(whole(to).items, groupRows ?? to.items, item, index, groupRows !== undefined)
     if (oldIndex < 0 || (from.id === to.id && oldIndex === index)) return
 
     moveInFlight.current = true
@@ -123,31 +140,47 @@ function BacklogPage() {
     }
   }
 
-  function resolveDrop({ active, over }: DragMoveEvent) {
+  function resolveDrop({ active, activatorEvent, over }: DragMoveEvent) {
     if (!over) return null
     const source = active.data.current?.sortable
     const target = over.data.current?.sortable
+    const headingListKey = over.data.current?.backlogListKey
     const from = lists.find(({ id }) => sortKey(id) === source?.containerId)
     const to = target
       ? lists.find(({ id }) => sortKey(id) === target.containerId)
-      : lists.find((list) => listKey(list.id) === over.id)
+      : lists.find((list) => listKey(list.id) === (headingListKey ?? over.id))
     if (!from || !to || !source) return null
-    const item = from.items[source.index]
-    if (!item || itemKey(item) !== active.id) return null
-    const edge = target ? edgeOf(active, over) : "bottom"
-    const slot = target ? target.index + Number(edge === "bottom") : to.items.length
-    const index = finalIndex(from.id === to.id ? source.index : -1, slot)
-    if (from.id === to.id && index === source.index) return null
-    const last = to.items.at(-1)
-    const anchor = target ? String(over.id) : last ? itemKey(last) : listKey(to.id)
-    return { item, from, to, index, at: `${anchor}|${edge}` }
+    const item = from.items.find((row) => itemKey(row) === active.id)
+    if (!item) return null
+
+    const goalId = groups ? goalOf(item)?.id : undefined
+    if (headingListKey && over.id !== goalKey(to.id, goalId)) return null
+    const groupRows = groups
+      ? groups.get(to.id)?.find(({ goal }) => goal?.id === goalId)?.items ?? []
+      : undefined
+    const rows = groupRows ?? to.items
+    const targetIndex = target ? rows.findIndex((row) => itemKey(row) === over.id) : -1
+    if (target && targetIndex < 0) return null
+
+    const sourceIndex = from.id === to.id ? rows.indexOf(item) : -1
+    const edge = target
+      ? groups && from.id === to.id
+        ? sortableEdge(active, over, activatorEvent, source.index, target.index)
+        : edgeOf(active, over)
+      : headingListKey ? "top" : "bottom"
+    const slot = target ? targetIndex + Number(edge === "bottom") : headingListKey ? 0 : rows.length
+    const index = finalIndex(sourceIndex, slot)
+    if (index === sourceIndex) return null
+    const anchor = target ? rows[targetIndex] : headingListKey ? rows[0] : rows.at(-1)
+    const at = `${anchor ? itemKey(anchor) : listKey(to.id)}|${edge}`
+    return { item, from, to, index, groupRows, at }
   }
 
   function onDragEnd(event: DragEndEvent) {
     setDragging(null)
     setDropAt(null)
     const drop = resolveDrop(event)
-    if (drop) void moveItem(drop.item, drop.from, drop.to, drop.index)
+    if (drop) void moveItem(drop.item, drop.from, drop.to, drop.index, drop.groupRows)
   }
 
   return (
@@ -159,12 +192,33 @@ function BacklogPage() {
             Open projects and tasks{space && ` · ${space}`}
           </p>
         </div>
-        <SpaceFilter
-          value={space}
-          onChange={(space) =>
-            void navigate({ resetScroll: false, viewTransition: false, search: { space } })
-          }
-        />
+        <div className="flex items-center gap-2">
+          <SpaceFilter
+            value={space}
+            onChange={(space) =>
+              void navigate({
+                resetScroll: false,
+                viewTransition: false,
+                search: (previous) => ({ ...previous, space }),
+              })
+            }
+          />
+          <Button
+            type="button"
+            variant="outline"
+            aria-pressed={group === "goal"}
+            className="aria-pressed:border-primary/40 aria-pressed:text-primary"
+            onClick={() =>
+              void navigate({
+                resetScroll: false,
+                viewTransition: false,
+                search: (previous) => ({ ...previous, group: group ? undefined : "goal" }),
+              })
+            }
+          >
+            Group by goal
+          </Button>
+        </div>
       </header>
       {backlog.isPending && <p role="status">Loading backlog…</p>}
       {backlog.error && <p role="alert">{backlog.error.message}</p>}
@@ -180,6 +234,7 @@ function BacklogPage() {
               )
             }
             onDragMove={(event) => setDropAt(resolveDrop(event)?.at ?? null)}
+            onDragOver={groups ? (event) => setDropAt(resolveDrop(event)?.at ?? null) : undefined}
             onDragCancel={() => {
               setDragging(null)
               setDropAt(null)
@@ -188,13 +243,14 @@ function BacklogPage() {
             collisionDetection={(args) => {
               if (!args.pointerCoordinates) return closestCorners(args)
               const hits = pointerWithin(args)
-              const row = hits.find(({ id }) =>
+              const rowOrHeading = hits.find(({ id }) =>
                 args.droppableContainers.some(
                   (container) =>
-                    container.id === id && container.data.current?.sortable
+                    container.id === id &&
+                    (container.data.current?.sortable || container.data.current?.backlogListKey)
                 )
               )
-              return row ? [row] : hits
+              return rowOrHeading ? [rowOrHeading] : hits
             }}
           >
             {lists.map((list) => (
@@ -202,6 +258,7 @@ function BacklogPage() {
                 key={listKey(list.id)}
                 list={list}
                 lists={lists}
+                groups={groups?.get(list.id)}
                 moving={move.isPending}
                 dropAt={dropAt}
                 onMove={moveItem}
