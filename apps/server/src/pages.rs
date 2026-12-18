@@ -616,6 +616,50 @@ pub async fn search_tasks(pool: &SqlitePool, q: &str, space: Option<&str>) -> Re
     ))
 }
 
+/// Tasks and projects in every status, newest update first.
+pub async fn all_items(pool: &SqlitePool) -> Result<Value> {
+    let data = snapshot(pool).await?;
+    let projects = data.projects.values().map(|p| {
+        (
+            Kind::Project,
+            &p.item,
+            p.key(),
+            p.parent.get(),
+            &p.labels,
+            &p.spaces,
+        )
+    });
+    let tasks = data.tasks.values().map(|t| {
+        (
+            Kind::Task,
+            &t.item,
+            t.key(),
+            t.parent.get(),
+            &t.labels,
+            &t.spaces,
+        )
+    });
+    let mut items = projects.chain(tasks).collect::<Vec<_>>();
+    items.sort_unstable_by_key(|(kind, item, ..)| {
+        (
+            std::cmp::Reverse(item.updated_at.as_str()),
+            kind.name(),
+            item.id,
+        )
+    });
+    let rows = items
+        .into_iter()
+        .map(|(kind, item, key, parent, labels, spaces)| {
+            json!({
+                "kind": kind, "id": item.id, "key": key, "name": item.name, "status": item.status,
+                "pinned": item.pin.pinned, "breadcrumb": data.breadcrumb(parent), "labels": labels,
+                "spaces": spaces, "effective_spaces": data.effective_spaces(spaces, parent),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!(rows))
+}
+
 /// Backlog rows, only those whose effective spaces include `space` when given.
 pub async fn backlog(pool: &SqlitePool, space: Option<&str>) -> Result<Value> {
     let mut tx = pool.begin().await?;

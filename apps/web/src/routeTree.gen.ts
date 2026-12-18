@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as BacklogRouteImport } from './routes/backlog'
 import { Route as BoardRouteImport } from './routes/board'
+import { Route as ItemsRouteImport } from './routes/items'
 import { Route as GoalsIndexRouteImport } from './routes/goals.index'
 import { Route as GoalsGoalIdRouteImport } from './routes/goals.$goalId'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects.$projectId'
@@ -32,6 +33,11 @@ const BacklogRoute = BacklogRouteImport.update({
 const BoardRoute = BoardRouteImport.update({
   id: '/board',
   path: '/board',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ItemsRoute = ItemsRouteImport.update({
+  id: '/items',
+  path: '/items',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GoalsIndexRoute = GoalsIndexRouteImport.update({
@@ -69,6 +75,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/backlog': typeof BacklogRoute
   '/board': typeof BoardRoute
+  '/items': typeof ItemsRoute
   '/goals/$goalId': typeof GoalsGoalIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/routines/$routineId': typeof RoutinesRoutineIdRoute
@@ -80,6 +87,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/backlog': typeof BacklogRoute
   '/board': typeof BoardRoute
+  '/items': typeof ItemsRoute
   '/goals/$goalId': typeof GoalsGoalIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/routines/$routineId': typeof RoutinesRoutineIdRoute
@@ -92,6 +100,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/backlog': typeof BacklogRoute
   '/board': typeof BoardRoute
+  '/items': typeof ItemsRoute
   '/goals/$goalId': typeof GoalsGoalIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/routines/$routineId': typeof RoutinesRoutineIdRoute
@@ -105,6 +114,7 @@ export interface FileRouteTypes {
     | '/'
     | '/backlog'
     | '/board'
+    | '/items'
     | '/goals/$goalId'
     | '/projects/$projectId'
     | '/routines/$routineId'
@@ -116,6 +126,7 @@ export interface FileRouteTypes {
     | '/'
     | '/backlog'
     | '/board'
+    | '/items'
     | '/goals/$goalId'
     | '/projects/$projectId'
     | '/routines/$routineId'
@@ -127,6 +138,7 @@ export interface FileRouteTypes {
     | '/'
     | '/backlog'
     | '/board'
+    | '/items'
     | '/goals/$goalId'
     | '/projects/$projectId'
     | '/routines/$routineId'
@@ -139,6 +151,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   BacklogRoute: typeof BacklogRoute
   BoardRoute: typeof BoardRoute
+  ItemsRoute: typeof ItemsRoute
   GoalsGoalIdRoute: typeof GoalsGoalIdRoute
   ProjectsProjectIdRoute: typeof ProjectsProjectIdRoute
   RoutinesRoutineIdRoute: typeof RoutinesRoutineIdRoute
@@ -168,6 +181,13 @@ declare module '@tanstack/react-router' {
       path: '/board'
       fullPath: '/board'
       preLoaderRoute: typeof BoardRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/items': {
+      id: '/items'
+      path: '/items'
+      fullPath: '/items'
+      preLoaderRoute: typeof ItemsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/goals/': {
@@ -219,6 +239,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   BacklogRoute: BacklogRoute,
   BoardRoute: BoardRoute,
+  ItemsRoute: ItemsRoute,
   GoalsGoalIdRoute: GoalsGoalIdRoute,
   ProjectsProjectIdRoute: ProjectsProjectIdRoute,
   RoutinesRoutineIdRoute: RoutinesRoutineIdRoute,

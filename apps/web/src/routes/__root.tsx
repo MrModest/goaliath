@@ -3,6 +3,7 @@ import { createRootRoute, Link, Outlet, useMatch } from "@tanstack/react-router"
 import {
   Columns3,
   List,
+  ListFilter,
   Moon,
   PanelLeft,
   Pin,
@@ -28,6 +29,7 @@ const nav = [
   { to: "/goals", key: "goals", label: "Goals", icon: Target },
   { to: "/routines", key: "routines", label: "Routines", icon: RefreshCw },
   { to: "/backlog", key: "backlog", label: "Backlog", icon: List },
+  { to: "/items", key: "items", label: "All items", icon: ListFilter },
 ] as const
 
 function Navigation({
@@ -54,7 +56,7 @@ function Navigation({
             {key === "goals" ? <KindIcon kind="goal" size={18} /> : key === "routines" ? <KindIcon kind="routine" size={18} /> : <Icon size={18} />}
           </span>
           <span>{label}</span>
-          {!mobile && counts && (
+          {!mobile && counts && key !== "items" && (
             <span className="sidebar-count">{counts[key]}</span>
           )}
         </Link>
@@ -353,6 +355,9 @@ function Shell() {
             </Button>
           </form>
         </div>
+        <Link className="sidebar-all-goals" to="/items" onClick={() => more.current?.close()}>
+          All items
+        </Link>
         <SidebarSections
           data={data}
           error={error}

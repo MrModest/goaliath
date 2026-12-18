@@ -287,6 +287,9 @@ export function useBoard(
 export function useBacklog() {
   return useRead<Api.Backlog>("/backlog")
 }
+export function useAllItems() {
+  return useRead<Api.BacklogItem[]>("/items")
+}
 export function useGoals(enabled = true) {
   return useRead<Api.GoalsPage>("/goals", enabled)
 }
