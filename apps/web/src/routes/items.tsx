@@ -141,7 +141,11 @@ function AllItemsPage() {
           </p>
         )}
       </header>
-      <div role="group" aria-label="Item filters" className="flex flex-wrap gap-2">
+      <div
+        role="group"
+        aria-label="Item filters"
+        className="grid grid-cols-2 gap-2 max-md:[&>button]:w-full md:flex md:flex-wrap"
+      >
         <FilterSelect
           label="Type" all="All types" value={filters.type}
           options={[{ value: "task", label: "Tasks" }, { value: "project", label: "Projects" }]}
