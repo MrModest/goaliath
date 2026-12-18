@@ -14,16 +14,24 @@ import {
 } from "@workspace/ui/components/combobox"
 import { cn } from "@workspace/ui/lib/utils"
 import { useParents } from "@/lib/api"
-import type { Id, ParentOption, ParentRef } from "@/lib/api-types"
+import type { Id, LinkableKind, ParentOption } from "@/lib/api-types"
 import { ItemKey } from "./item-key"
 import { KindIcon } from "./kind-icon"
 
 /** What the trigger shows: a breadcrumb crumb or a picked option. */
-export interface ParentChoice {
-  kind: "goal" | "project"
+export interface ParentChoice<K extends LinkableKind = "goal" | "project"> {
+  kind: K
   id: Id
   name: string
 }
+
+const plurals = { goal: "Goals", project: "Projects", task: "Tasks" }
+/** "goals, projects and tasks" */
+const kindList = (kinds: readonly LinkableKind[]) =>
+  kinds
+    .map((kind) => plurals[kind].toLowerCase())
+    .join(", ")
+    .replace(/, ([^,]*)$/, " and $1")
 
 type Item = ParentOption | typeof none
 const none = { kind: "none", id: 0, name: "No parent", path: "", color: null } as const
@@ -31,18 +39,20 @@ const none = { kind: "none", id: 0, name: "No parent", path: "", color: null } a
 const same = (a: { kind: string; id: Id } | null, b: { kind: string; id: Id } | null) =>
   a?.kind === b?.kind && a?.id === b?.id
 
-/** Searchable async picker over GET /api/parents, grouped Goals / Projects. */
-export function ParentPicker({
+/** Searchable async picker over GET /api/parents, grouped by kind (Goals / Projects by default). */
+export function ParentPicker<K extends LinkableKind = "goal" | "project">({
   value,
   onChange,
+  kinds = ["goal", "project"] as K[],
   allowNone = false,
   excludeProject,
   disabled,
   label = "Parent",
   className,
 }: {
-  value: ParentChoice | null
-  onChange: (parent: ParentRef | null, choice: ParentChoice | null) => void
+  value: ParentChoice<K> | null
+  onChange: (parent: { kind: K; id: Id } | null, choice: ParentChoice<K> | null) => void
+  kinds?: readonly K[]
   allowNone?: boolean
   excludeProject?: Id
   disabled?: boolean
@@ -59,16 +69,19 @@ export function ParentPicker({
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
   const [query] = useDebouncedValue(search.trim(), { wait: 150 })
-  const parents = useParents(query, { excludeProject, enabled: open })
+  const parents = useParents(query, { kinds: kinds.join(","), excludeProject, enabled: open })
+  const names = kindList(kinds)
 
   const groups = useMemo(() => {
     const items = parents.data?.items ?? []
     return [
       { value: "", items: allowNone ? [none] : [] },
-      { value: "Goals", items: items.filter(({ kind }) => kind === "goal") },
-      { value: "Projects", items: items.filter(({ kind }) => kind === "project") },
+      ...kinds.map((kind) => ({
+        value: plurals[kind],
+        items: items.filter((item) => item.kind === kind) as Item[],
+      })),
     ].filter((group) => group.items.length)
-  }, [parents.data, allowNone])
+  }, [parents.data, allowNone, kinds])
 
   const selected: Item | null = shown
     ? { ...shown, key: "", color: null, path: "" }
@@ -97,7 +110,7 @@ export function ParentPicker({
         const choice =
           item.kind === "none"
             ? null
-            : { kind: item.kind, id: item.id, name: item.name }
+            : { kind: item.kind as K, id: item.id, name: item.name }
         setShown(choice)
         onChange(choice && { kind: choice.kind, id: choice.id }, choice)
       }}
@@ -113,18 +126,18 @@ export function ParentPicker({
           </>
         ) : (
           <span data-placeholder className="truncate">
-            {allowNone ? "No parent" : "Choose a goal or project"}
+            {allowNone ? "No parent" : `Choose from ${names}`}
           </span>
         )}
       </ComboboxTrigger>
       <ComboboxContent className="w-[min(22rem,var(--available-width))]" aria-label={label}>
-        <ComboboxSearch placeholder="Search goals and projects, or a key like P-2…" aria-label="Search goals and projects" />
+        <ComboboxSearch placeholder={`Search ${names}, or a key like P-2…`} aria-label={`Search ${names}`} />
         <ComboboxEmpty>
           {parents.isFetching || search.trim() !== query
             ? "Searching…"
             : parents.error
               ? parents.error.message
-              : "No matching goals or projects"}
+              : `No matching ${names}`}
         </ComboboxEmpty>
         <ComboboxList>
           {(group: (typeof groups)[number]) => (

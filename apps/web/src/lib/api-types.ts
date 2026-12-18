@@ -20,6 +20,9 @@ export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 export type CommentableKind = 'goals' | 'projects' | 'tasks' | 'routines';
 
 export interface ParentRef { kind: 'goal' | 'project'; id: Id }
+/** What a link can join (the server's links::KINDS). */
+export type LinkableKind = 'goal' | 'project' | 'task';
+export interface ItemRef { kind: LinkableKind; id: Id }
 
 /** Human-readable key of a goal, project or task, such as "G-1", "P-2" or "T-3" (see Item keys). */
 export type ItemKey = string;
@@ -144,7 +147,7 @@ export interface ProjectOption { id: Id; key: ItemKey; name: string; status: Pro
 export interface TaskOption { id: Id; key: ItemKey; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
 
 // ---------- GET /api/parents?q=&kinds=goal,project&exclude_project=&limit= ----------
-export interface ParentOption { kind: 'goal' | 'project'; id: Id; key: ItemKey; name: string; color: GoalColor | null; path: string }
+export interface ParentOption { kind: LinkableKind; id: Id; key: ItemKey; name: string; color: GoalColor | null; path: string }
 export interface Parents { items: ParentOption[] }
 
 // ---------- GET /api/sidebar ----------
@@ -215,15 +218,23 @@ export interface SpacesDetail { effective_spaces: string[]; inherited_spaces: In
 
 /** `no_goal`: projects without a parent. */
 export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }>; no_goal: ProjectSummary[] }
-export interface GoalDetail extends Goal, SpacesDetail { progress: Progress; children: TreeNode[] }
+export interface GoalDetail extends Goal, SpacesDetail { progress: Progress; children: TreeNode[]; links: Link[] }
 
 // ---------- projects / tasks ----------
 export interface ProjectDetail extends Project, SpacesDetail {
-  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[];
+  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[]; links: Link[];
 }
 export interface TaskDetail extends Task, SpacesDetail {
-  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; steps: Step[];
+  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; steps: Step[]; links: Link[];
 }
+
+// ---------- links: GET via the detail pages, POST /api/links, DELETE /api/links/{id} ----------
+/** `type` and `label` read from the side whose detail page lists the link (see linkTypes in components/links). */
+export interface Link {
+  id: Id; type: string; label: string;
+  item: { kind: LinkableKind; id: Id; key: ItemKey; name: string; status: GoalStatus | ProjectStatus | TaskStatus };
+}
+export interface CreateLink { type: string; from: ItemRef; to: ItemRef }
 
 // ---------- routines ----------
 export interface RoutineRow extends RoutineSummary { breadcrumb: Breadcrumb; week: TickRecord[] }   // this week's records

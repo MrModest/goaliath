@@ -61,6 +61,7 @@ export function Title({ name, onSave }: { name: string; onSave: (name: string) =
 }
 
 export { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect }
+export { Links, linkTypes } from "./links"
 
 const nodeKey = (node: { kind: string; id: number }) => `${node.kind}:${node.id}`
 const parentKey = (parent: ParentRef) => `${parent.kind}:${parent.id}`

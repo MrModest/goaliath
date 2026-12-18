@@ -499,6 +499,20 @@ export function useClearTick(id: Api.Id) {
   )
 }
 
+export function useCreateLink() {
+  return useWrite<Api.CreateLink, Api.Link>("POST", "/links")
+}
+export function useDeleteLink() {
+  return useWrite<Api.Id, void>("DELETE", (id) => `/links/${id}`, {
+    body: () => undefined,
+    optimistic: (client, id) => {
+      for (const [key, data] of client.getQueriesData<{ links?: Api.Link[] }>({ queryKey: ["api"] }))
+        if (data?.links?.some((link) => link.id === id))
+          client.setQueryData(key, { ...data, links: data.links.filter((link) => link.id !== id) })
+    },
+  })
+}
+
 export function useCreateComment(kind: Api.CommentableKind, id: Api.Id) {
   return useWrite<Api.CreateComment, Api.Comment>(
     "POST",
@@ -543,7 +557,7 @@ export function useDeleteBacklogList(id: Api.Id) {
 }
 export function useParents(
   q: string,
-  options: { kinds?: "goal"; excludeProject?: Api.Id; enabled?: boolean } = {}
+  options: { kinds?: string; excludeProject?: Api.Id; enabled?: boolean } = {}
 ) {
   const path = withSearch("/parents", {
     q,

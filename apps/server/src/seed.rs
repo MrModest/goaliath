@@ -426,6 +426,27 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     ] {
         replace_labels(&mut tx, item.kind, item.id, "spaces", vec![space.into()]).await?;
     }
+    // Stored as links::create would: directed types from-to, relates_to smaller (kind, id) first.
+    for (link_type, from, to) in [
+        ("blocks", tasks[8], tasks[9]),
+        ("blocks", projects[1], tasks[0]),
+        ("blocks", tasks[4], goals[0]),
+        ("depends_on", tasks[0], projects[0]),
+        ("depends_on", tasks[3], tasks[1]),
+        ("relates_to", projects[7], tasks[5]),
+        ("relates_to", goals[1], projects[7]),
+    ] {
+        sqlx::query(
+            "INSERT INTO links (type, from_kind, from_id, to_kind, to_id) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(link_type)
+        .bind(from.kind.name())
+        .bind(from.id)
+        .bind(to.kind.name())
+        .bind(to.id)
+        .execute(&mut *tx)
+        .await?;
+    }
     // Preparation before the exam.
     for children in [
         [tasks[0], projects[1], projects[0]],

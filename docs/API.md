@@ -236,14 +236,14 @@ export interface InheritedSpace { name: string; from: Crumb }
 export interface SpacesDetail { effective_spaces: string[]; inherited_spaces: InheritedSpace[] }
 
 export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }>; no_goal: ProjectSummary[] }
-export interface GoalDetail extends Goal, SpacesDetail { progress: Progress; children: TreeNode[] }
+export interface GoalDetail extends Goal, SpacesDetail { progress: Progress; children: TreeNode[]; links: Link[] }
 
 // ---------- projects / tasks ----------
 export interface ProjectDetail extends Project, SpacesDetail {
-  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[];
+  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[]; links: Link[];
 }
 export interface TaskDetail extends Task, SpacesDetail {
-  breadcrumb: Breadcrumb; progress: Progress; environment_ids: Id[]; pinned_step_count: number; steps: Step[];
+  breadcrumb: Breadcrumb; progress: Progress; environment_ids: Id[]; pinned_step_count: number; steps: Step[]; links: Link[];
 }
 
 // ---------- routines ----------
@@ -273,7 +273,7 @@ export interface RoutineDetail extends Routine {
 | GET | `/api/items` | `BacklogItem[]` for every task and project, including closed items, ordered by most recently updated. The All items page filters this response locally. |
 | GET | `/api/goals` | `GoalsPage` |
 | GET | `/api/goals/:id` | `GoalDetail` |
-| GET | `/api/parents?q=<text>&kinds=goal,project&exclude_project=<id>&limit=20` | `ParentsResponse` (all params optional) |
+| GET | `/api/parents?q=<text>&kinds=goal,project,task&exclude_project=<id>&limit=20` | `ParentsResponse` (all params optional) |
 | GET | `/api/projects` | `ProjectOption[]` (all projects, ordered by breadcrumb then name) |
 | GET | `/api/projects/:id` | `ProjectDetail` |
 | GET | `/api/tasks/search?q=<text>` | `TaskOption[]` |
@@ -322,6 +322,8 @@ export interface RoutineDetail extends Routine {
 | PATCH | `/api/backlog/lists/:id` | `UpdateBacklogList` | `BacklogList` |
 | DELETE | `/api/backlog/lists/:id` | | 204 (see below) |
 | POST | `/api/backlog/move` | `BacklogMove` | 204 |
+| POST | `/api/links` | `CreateLink` | `Link` as `from` reads it (see Links) |
+| DELETE | `/api/links/:id` | | 204 |
 
 Create defaults: goal `backlog`/`violet`, project `backlog`, task `backlog` with no parent (`todo` if created pinned), step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
 
@@ -378,9 +380,24 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 ### Parent search
 
 - `q` defaults to an empty string. Match a case-insensitive substring in the item's name or path. A `q` that is a key (see Item keys) also matches the goal or project with that number, ranked first.
-- `kinds` defaults to `goal,project`. Pass `goal` or `project` to restrict the result. `exclude_project` removes the given project and all its descendants.
+- `kinds` defaults to `goal,project`. Pass a comma-separated subset of `goal`, `project` and `task`; the link picker asks for all three. Tasks get the same `path` as projects. `exclude_project` removes the given project and all its descendants.
 - `path` joins ancestor names root first with ` › `, excluding the item itself. Goals have an empty path and projects have `color: null`.
-- Name prefix matches come first, then goals before projects, then case-insensitive name, with id breaking ties. For an empty query, all names qualify as prefix matches. Return the first `limit` items (default 20).
+- Name prefix matches come first, then goals before projects before tasks, then case-insensitive name, with id breaking ties. For an empty query, all names qualify as prefix matches. Return the first `limit` items (default 20).
+
+### Links
+
+- A link joins two goals, projects or tasks in any combination. `type` is read from the `from` side: `blocks` (inverse `blocked_by`), `depends_on` (inverse `required_by`) or the symmetric `relates_to`. The registry is `links::TYPES` on the server and `linkTypes` in the web.
+- `CreateLink` is `{type, from: {kind, id}, to: {kind, id}}` and accepts all five names. An inverse name is stored as its counterpart with `from` and `to` swapped, and `relates_to` stores the smaller (kind, id) first. Creating a link that exists returns the existing one, so A–B and B–A can't both exist.
+- Errors (400): an unknown type, a kind other than goal, project or task, or a link from an item to itself. A missing item is 404.
+- `GoalDetail`, `ProjectDetail` and `TaskDetail` include `links: Link[]`, ordered by type (`blocks`, `blocked_by`, `depends_on`, `required_by`, `relates_to`) and then creation:
+
+  ```ts
+  interface Link {
+    id: Id; type: string; label: string;   // as this item reads it, e.g. "blocked_by", "is blocked by"
+    item: { kind: 'goal' | 'project' | 'task'; id: Id; key: ItemKey; name: string; status: string };
+  }
+  ```
+- Deleting a goal, project or task deletes its links in both directions (database triggers), and item deletes count them under `links`.
 
 ### Progress
 
@@ -498,11 +515,13 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `delete_comment` | `id: Id` | `{kind: "comment", id, deleted: {comments: 1}}` |
 | `delete_item` | `kind: ItemKind \| "step", id: Id` or `key: string` | `{kind, id, deleted}`, with nonzero counts by table name |
 | `reorder_children` | `parent_kind: "goal" \| "project", parent_id: Id` or `parent_key: string`, `items: Array<{kind, id} \| {key}>` | `{children: [{kind, id, key?, name}]}` in the new order (`key` on projects and tasks). Same validation as REST. |
+| `add_link` | `type: LinkType, from: {kind, id} \| {key}, to: {kind, id} \| {key}` | `Link` as `from` reads it. See Links. |
+| `delete_link` | `id: Id` | `{id, deleted: true}` |
 | `tick_routine` | `routine_id: Id, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
 `ItemKind` is one of `goal`, `project`, `task` or `routine`. On update, send fields directly alongside `id`. Each update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. Use `{kind, id}` or `{key}` for parents and `null` for a standalone project or task. Use YYYY-MM-DD for dates. Sending `environment_ids` or `labels` replaces the whole set. Send `[]` to clear it. `create_goal`, `create_project`, `create_task` and their update tools accept `labels` and `spaces` with the REST normalization, and `get_item`, `list_goals` and `get_backlog` return them (`get_item` adds `effective_spaces` and `inherited_spaces`).
 
-**Keys in tool arguments.** Every argument that names a goal, project or task also takes its key (see Item keys), and all tools resolve keys the same way before running: `key` replaces `kind` and `id` (or `id` alone on `update_goal`, `update_project` and `update_task`), `{key}` replaces `{kind, id}` in `parent`, `root` and `reorder_children` items, `task_key` replaces `task_id`, and `parent_key` replaces `parent_kind` and `parent_id`. The prefix is not checked, but the resolved item's type must fit, or the tool errors, e.g. `G-1 is a goal, but update_task needs a task` or `T-2 is a task, but parent needs a goal or project`. A call with neither form errors with `Pass key (such as T-3), or id` (or the matching field names). The CLI mirrors these as `--key`, `--task-key` and `--parent-key`.
+**Keys in tool arguments.** Every argument that names a goal, project or task also takes its key (see Item keys), and all tools resolve keys the same way before running: `key` replaces `kind` and `id` (or `id` alone on `update_goal`, `update_project` and `update_task`), `{key}` replaces `{kind, id}` in `parent`, `root`, `reorder_children` items and `add_link`'s `from` and `to`, `task_key` replaces `task_id`, and `parent_key` replaces `parent_kind` and `parent_id`. The prefix is not checked, but the resolved item's type must fit, or the tool errors, e.g. `G-1 is a goal, but update_task needs a task` or `T-2 is a task, but parent needs a goal or project`. A call with neither form errors with `Pass key (such as T-3), or id` (or the matching field names). The CLI mirrors these as `--key`, `--task-key` and `--parent-key`.
 
 MCP and CLI environment objects contain only `id` and `name`.
 
@@ -512,7 +531,7 @@ Compact Focus has exactly `due`, `routines` and `pinned`. Due and pinned groups 
 
 Tick dates default to today. Use `success` or `fail` to store a result and `skip` to delete it. `value` is the effective value for the requested date after the write, in the same transaction as the returned streak.
 
-`delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks`, `step_environments`, `item_labels` and `item_spaces` when present.
+`delete_item` follows the item deletion rules above. For a goal or project with children, it returns a tool error with the same message as REST. On success, the `deleted` counts include the requested item and rows removed by the cascade, including `routine_ticks`, `step_environments`, `item_labels`, `item_spaces` and `links` when present.
 
 ### Outline and hierarchy text
 

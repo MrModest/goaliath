@@ -1,5 +1,6 @@
 //! Goaliath's throwaway prototype backend.
 mod db;
+mod links;
 mod logic;
 mod mcp;
 mod pages;
@@ -311,6 +312,24 @@ fn api() -> Router<SqlitePool> {
                     writes::tick(&pool, id, Some(writes::date("date", &date)?), "skip")
                         .await
                         .map(|result| Json(result.tick))
+                },
+            ),
+        )
+        .route(
+            "/links",
+            post(
+                async |State(pool): State<SqlitePool>, data: Body| -> Result<_> {
+                    let link = links::create(&pool, body(data)?).await?;
+                    Ok((StatusCode::CREATED, Json(link)))
+                },
+            ),
+        )
+        .route(
+            "/links/{id}",
+            axum::routing::delete(
+                async |State(pool): State<SqlitePool>, id: RoutePath<i64>| -> Result<_> {
+                    links::delete(&pool, path(id)?).await?;
+                    Ok(StatusCode::NO_CONTENT)
                 },
             ),
         )
