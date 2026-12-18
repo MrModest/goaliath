@@ -943,7 +943,7 @@ pub async fn board(
         .collect::<Vec<_>>();
     tasks.sort_by_key(|task| (&task.item.pin.pinned_at, task.item.id));
     let columns = [
-        ("todo", &["todo"][..]), ("in_progress", &["in_progress"][..]),
+        ("todo", &["backlog", "todo"][..]), ("in_progress", &["in_progress"][..]),
         ("paused_blocked", &["paused", "blocked"][..]), ("done_cancelled", &["done", "cancelled"][..]),
     ].into_iter().map(|(id, statuses)| {
         let mut items: Vec<Value> = Vec::new();

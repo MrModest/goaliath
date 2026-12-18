@@ -15,6 +15,7 @@ use crate::{
 };
 
 const ACTIVE_STATUSES: &[&str] = &[
+    "backlog",
     "todo",
     "in_progress",
     "paused",
@@ -33,6 +34,7 @@ const GOAL_STATUSES: &[&str] = &[
 ];
 const PROJECT_STATUSES: &[&str] = &[
     "draft",
+    "backlog",
     "todo",
     "in_progress",
     "paused",
@@ -662,6 +664,22 @@ async fn append_backlog(conn: &mut SqliteConnection, list_id: Option<i64>) -> Re
     Ok(members.len())
 }
 
+fn pins_task(kind: Kind, columns: &Columns) -> bool {
+    kind == Kind::Task
+        && columns
+            .iter()
+            .any(|(name, value)| *name == "pinned" && *value == true)
+}
+
+/// Pinning a task puts it on the Board, so a backlog task becomes todo (REST and MCP alike).
+async fn start_pinned_task(conn: &mut SqliteConnection, id: i64) -> Result<()> {
+    sqlx::query("UPDATE tasks SET status = 'todo' WHERE id = ? AND status = 'backlog'")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 pub async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> Result<Value> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let item = insert(&mut tx, kind, data, None).await?;
@@ -677,6 +695,7 @@ pub async fn insert(
 ) -> Result<Value> {
     let timestamp = now();
     let (mut columns, relations) = columns(conn, kind, None, data, &timestamp).await?;
+    let pins = pins_task(kind, &columns);
     match kind {
         Kind::Step => {
             let task = owner.expect("a new step needs a task").id;
@@ -726,6 +745,9 @@ pub async fn insert(
     }
     query.push(")");
     let id = query.build().execute(&mut *conn).await?.last_insert_rowid();
+    if pins {
+        start_pinned_task(conn, id).await?;
+    }
     write_relations(conn, kind, id, relations).await?;
     entity(conn, kind, id).await
 }
@@ -735,6 +757,7 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Resu
     exists(&mut tx, kind, id).await?;
     let timestamp = now();
     let (mut columns, relations) = columns(&mut tx, kind, Some(id), data, &timestamp).await?;
+    let pins = pins_task(kind, &columns);
     if let Some(task_id) = columns
         .iter()
         .find(|(name, _)| *name == "task_id")
@@ -804,6 +827,9 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: i64, data: Value) -> Resu
     }
     query.push(" WHERE id = ").push_bind(id);
     query.build().execute(&mut *tx).await?;
+    if pins {
+        start_pinned_task(&mut tx, id).await?;
+    }
     write_relations(&mut tx, kind, id, relations).await?;
     let item = entity(&mut tx, kind, id).await?;
     tx.commit().await?;
@@ -1060,7 +1086,7 @@ pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
         .any(|item| item.kind == kind && item.id == id)
     {
         return Err(Error::invalid(
-            "Only open projects and tasks belong to the backlog",
+            "Only projects and tasks in backlog status belong to the backlog",
         ));
     }
     let mut target = members
@@ -1210,6 +1236,67 @@ mod tests {
             cleared,
             json!({ "id": id, "name": "Renamed", "icon": null, "color": null })
         );
+    }
+
+    #[tokio::test]
+    async fn pinning_a_backlog_task_makes_it_todo_and_only_backlog_items_are_listed() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let status = |item: &Value| item["status"].as_str().unwrap().to_owned();
+        let task = create(&pool, Kind::Task, json!({ "name": "Task" }))
+            .await
+            .unwrap();
+        assert_eq!(status(&task), "backlog");
+        let id = task["id"].as_i64().unwrap();
+        let backlog = async || {
+            let mut conn = pool.acquire().await.unwrap();
+            backlog_members(&mut conn).await.unwrap().len()
+        };
+        assert_eq!(backlog().await, 1);
+
+        let pinned = update(&pool, Kind::Task, id, json!({ "pinned": true }))
+            .await
+            .unwrap();
+        assert_eq!(status(&pinned), "todo");
+        assert_eq!(backlog().await, 0, "todo tasks leave the backlog");
+        // Unpinning keeps the status; pinning a task past backlog keeps its status too.
+        let unpinned = update(&pool, Kind::Task, id, json!({ "pinned": false }))
+            .await
+            .unwrap();
+        assert_eq!(status(&unpinned), "todo");
+        update(&pool, Kind::Task, id, json!({ "status": "in_progress" }))
+            .await
+            .unwrap();
+        let repinned = update(&pool, Kind::Task, id, json!({ "pinned": true }))
+            .await
+            .unwrap();
+        assert_eq!(status(&repinned), "in_progress");
+
+        let created_pinned = create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "On board", "pinned": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status(&created_pinned), "todo");
+        let project = create(
+            &pool,
+            Kind::Project,
+            json!({ "name": "Project", "pinned": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            status(&project),
+            "backlog",
+            "the Board pin rule is for tasks"
+        );
+        assert_eq!(backlog().await, 1);
     }
 
     #[tokio::test]

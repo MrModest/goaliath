@@ -101,7 +101,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     let spring = new_id(
         &mut tx,
         Kind::Project,
-        json!({ "name": "Spring cleaning", "parent": null, "status": "todo", "pinned": true }),
+        json!({ "name": "Spring cleaning", "parent": null, "status": "backlog", "pinned": true }),
         None,
     )
     .await?;
@@ -169,12 +169,12 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
             true,
             false,
         ),
-        ("See the surgeon", Some(projects[4]), "todo", false, true),
+        ("See the surgeon", Some(projects[4]), "backlog", false, true),
         ("Chores", None, "in_progress", true, true),
         (
             "Plan a zoo day over the holidays",
             Some(goals[4]),
-            "todo",
+            "backlog",
             false,
             true,
         ),

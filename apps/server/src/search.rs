@@ -1225,15 +1225,15 @@ mod tests {
             outline("german", None).await.unwrap(),
             format!(
                 "G-1 Get citizenship [in_progress] (id {g}) (outside space)
-  P-2 Pass telc B1 [todo] (id {o}) (outside space)
-    P-3 Develop German [todo] (id {i})
+  P-2 Pass telc B1 [backlog] (id {o}) (outside space)
+    P-3 Develop German [backlog] (id {i})
       T-4 Find a tutor [in_progress] (id {k})
 "
             )
         );
         assert_eq!(
             outline("Household", None).await.unwrap(),
-            format!("No goal\n  T-5 Loose task [todo] (id {l})\n")
+            format!("No goal\n  T-5 Loose task [backlog] (id {l})\n")
         );
         assert_eq!(outline("homelab", None).await.unwrap(), "");
         let all = outline("paperwork", None).await.unwrap();
@@ -1283,11 +1283,11 @@ mod tests {
             format!(
                 "G-1 Get citizenship [in_progress] (id {g})
   R{r} Lessons (Tue, Thu) [building]
-  P-2 Pass telc B1 [todo] (id {o})
-    P-3 Develop German [todo] (id {i})
+  P-2 Pass telc B1 [backlog] (id {o})
+    P-3 Develop German [backlog] (id {i})
       T-4 Find a tutor [in_progress] (id {k})
 No goal
-  T-5 Loose task [todo] (id {l})
+  T-5 Loose task [backlog] (id {l})
 "
             )
         );
@@ -1306,7 +1306,7 @@ No goal
             .await
             .unwrap(),
             format!(
-                "P-3 Develop German [todo] (id {i})
+                "P-3 Develop German [backlog] (id {i})
   T-4 Find a tutor [in_progress] (id {k})
     S{s0} Agree with Lena on a schedule [todo]
 "
@@ -1335,8 +1335,8 @@ No goal
         let (g, o, i, k, r) = (t.goal, t.outer, t.inner, t.task, t.routine);
         let chain = format!(
             "G-1 Get citizenship [in_progress] (id {g})
-  P-2 Pass telc B1 [todo] (id {o})
-    P-3 Develop German [todo] (id {i})
+  P-2 Pass telc B1 [backlog] (id {o})
+    P-3 Develop German [backlog] (id {i})
       T-4 Find a tutor [in_progress] (id {k})"
         );
         let get = async |kind, id| hierarchy(&pool, kind, id).await;
@@ -1349,7 +1349,7 @@ No goal
         );
         assert_eq!(
             get(Kind::Task, t.loose).await.unwrap(),
-            format!("T-5 Loose task [todo] (id {})", t.loose)
+            format!("T-5 Loose task [backlog] (id {})", t.loose)
         );
         assert_eq!(
             get(Kind::Routine, r).await.unwrap(),

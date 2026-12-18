@@ -24,7 +24,7 @@ use crate::{
     writes::{self, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board. Goals, projects and tasks have keys such as G-1, P-2 or T-3, which people read in the app. Any tool argument that names a goal, project or task also takes its key: key in place of kind and id (or id on update tools), {key} for a parent, root or reordered item, task_key for task_id and parent_key for reorder_children's parent. Put a key in a search query to get that item first. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
+const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board and moves it from backlog to todo. New projects and tasks start in backlog status, and the Backlog lists only those still in it. Goals, projects and tasks have keys such as G-1, P-2 or T-3, which people read in the app. Any tool argument that names a goal, project or task also takes its key: key in place of kind and id (or id on update tools), {key} for a parent, root or reordered item, task_key for task_id and parent_key for reorder_children's parent. Put a key in a search query to get that item first. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
 const ITEM_KINDS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
 const KEYED: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task];
 const PARENTS: &[Kind] = &[Kind::Goal, Kind::Project];
@@ -49,7 +49,7 @@ const UPDATES: &[(&str, Kind, &str)] = &[
     (
         "update_task",
         Kind::Task,
-        "Patch a task, including its Board pin, backlog list, parent ({kind, id}) or deadline (YYYY-MM-DD). Null clears optional fields or moves the task to the general backlog for backlog_list_id.",
+        "Patch a task, including its Board pin (pinning a backlog task makes it todo), backlog list, parent ({kind, id}) or deadline (YYYY-MM-DD). Null clears optional fields or moves the task to the general backlog for backlog_list_id.",
     ),
     (
         "update_routine",
@@ -175,7 +175,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_backlog",
-            "List open projects and tasks in the general backlog and each named list, in display order.",
+            "List projects and tasks in backlog status, in the general backlog and each named list, in display order.",
             object_schema(json!({ "space": space }), &[]),
         ),
         tool(
@@ -248,12 +248,12 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "create_project",
-            "Create a project under a goal or another project specified by parent {kind, id}, or with parent null or omitted for a project without a goal. An optional backlog_list_id drops it into a backlog list.",
+            "Create a project under a goal or another project specified by parent {kind, id}, or with parent null or omitted for a project without a goal. Status defaults to backlog. An optional backlog_list_id drops it into a backlog list.",
             entity_schema(Kind::Project, true),
         ),
         tool(
             "create_task",
-            "Create a task with an optional deadline (YYYY-MM-DD) and backlog list. Set parent to {kind, id} or null for a standalone task.",
+            "Create a task with an optional deadline (YYYY-MM-DD) and backlog list. Status defaults to backlog, or todo when pinned. Set parent to {kind, id} or null for a standalone task.",
             entity_schema(Kind::Task, true),
         ),
         tool(
@@ -1260,7 +1260,7 @@ mod tests {
         assert_eq!(
             outline,
             json!(format!(
-                "G-1 G [draft] (id {g})\nNo goal\n  P-2 Spring cleaning [todo] (id {p})\n    T-3 Wash the windows [todo] (id {t})\n  T-4 Loose [todo] (id {l})\n"
+                "G-1 G [draft] (id {g})\nNo goal\n  P-2 Spring cleaning [backlog] (id {p})\n    T-3 Wash the windows [backlog] (id {t})\n  T-4 Loose [backlog] (id {l})\n"
             ))
         );
         let hierarchy = call("get_hierarchy", json!({ "kind": "task", "id": t }))
@@ -1269,7 +1269,7 @@ mod tests {
         assert_eq!(
             hierarchy,
             json!(format!(
-                "P-2 Spring cleaning [todo] (id {p})\n  T-3 Wash the windows [todo] (id {t})"
+                "P-2 Spring cleaning [backlog] (id {p})\n  T-3 Wash the windows [backlog] (id {t})"
             ))
         );
 
@@ -1345,7 +1345,7 @@ mod tests {
         assert_eq!(
             hierarchy,
             json!(format!(
-                "G-1 G [draft] (id 1)\n  T-2 T [todo] (id {})",
+                "G-1 G [draft] (id 1)\n  T-2 T [backlog] (id {})",
                 task["id"]
             ))
         );

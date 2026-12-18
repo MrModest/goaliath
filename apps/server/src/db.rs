@@ -451,10 +451,10 @@ pub async fn backlog_members(conn: &mut SqliteConnection) -> Result<Vec<BacklogM
     let rows = sqlx::query_as::<_, (bool, i64, Option<i64>)>(
         "SELECT is_project, id, backlog_list_id FROM (
              SELECT 1 AS is_project, id, backlog_list_id, backlog_position, created_at
-               FROM projects WHERE status NOT IN ('done', 'cancelled')
+               FROM projects WHERE status = 'backlog'
              UNION ALL
              SELECT 0, id, backlog_list_id, backlog_position, created_at
-               FROM tasks WHERE status NOT IN ('done', 'cancelled')
+               FROM tasks WHERE status = 'backlog'
          ) ORDER BY backlog_position ASC NULLS LAST, created_at, is_project DESC, id",
     )
     .fetch_all(conn)
@@ -610,6 +610,12 @@ mod tests {
             )
             .await
             .unwrap();
+        migrate_to(&pool, version).await;
+        pool
+    }
+
+    /// Runs the migrations up to `version`, like `migrate`.
+    async fn migrate_to(pool: &SqlitePool, version: i64) {
         let mut migrator = sqlx::migrate!();
         migrator.migrations = migrator
             .migrations
@@ -627,8 +633,6 @@ mod tests {
             .execute(&mut *conn)
             .await
             .unwrap();
-        drop(conn);
-        pool
     }
 
     #[tokio::test]
@@ -803,7 +807,7 @@ mod tests {
         let before = dump(&pool).await;
         assert!(before.iter().all(|rows| rows != "[]"), "{before:?}");
 
-        migrate(&pool).await.unwrap();
+        migrate_to(&pool, 8).await;
         assert_eq!(dump(&pool).await, before);
         let foreign_keys: bool = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&pool)
@@ -835,6 +839,61 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(left, (2, 0, 1));
+    }
+
+    #[tokio::test]
+    async fn backlog_status_migration_maps_todo_and_keeps_keys() {
+        let pool = pool_at(8).await;
+        for sql in [
+            "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
+            "INSERT INTO projects (id, name, status, parent_goal_id) VALUES (1, 'Todo project', 'todo', 1), (2, 'Draft project', 'draft', 1), (3, 'Busy project', 'in_progress', NULL)",
+            "INSERT INTO tasks (id, name, status, parent_project_id) VALUES (1, 'Unpinned todo', 'todo', 1), (2, 'Done task', 'done', 1)",
+            "INSERT INTO tasks (id, name, status, pinned, pinned_at) VALUES (3, 'Pinned todo', 'todo', 1, '2026-12-01T00:00:00Z')",
+            "INSERT INTO comments (task_id, body) VALUES (1, 'kept')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let rows = async |table: &str| -> Vec<(i64, i64, String)> {
+            sqlx::query_as(&format!(
+                "SELECT id, number, status FROM {table} ORDER BY id"
+            ))
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let (projects, tasks) = (rows("projects").await, rows("tasks").await);
+
+        migrate(&pool).await.unwrap();
+        let status =
+            |rows: Vec<(i64, i64, String)>| rows.into_iter().map(|r| r.2).collect::<Vec<_>>();
+        let numbers =
+            |rows: &[(i64, i64, String)]| rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>();
+        let (projects_after, tasks_after) = (rows("projects").await, rows("tasks").await);
+        assert_eq!(numbers(&projects_after), numbers(&projects));
+        assert_eq!(numbers(&tasks_after), numbers(&tasks));
+        assert_eq!(status(projects_after), ["backlog", "draft", "in_progress"]);
+        assert_eq!(status(tasks_after), ["backlog", "done", "todo"]);
+        let violations: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(violations, 0);
+
+        // The number triggers survive the rebuild, and the new default is backlog.
+        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&task["key"], &task["status"]),
+            (&json!("T-8"), &json!("backlog"))
+        );
+        let project = crate::writes::create(&pool, Kind::Project, json!({ "name": "New" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&project["key"], &project["status"]),
+            (&json!("P-9"), &json!("backlog"))
+        );
     }
 
     #[tokio::test]

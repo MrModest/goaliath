@@ -105,6 +105,10 @@
   border-style: dashed;
   background: transparent;
 }
+.status-badge[data-status="backlog"] {
+  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--muted-foreground) 10%, transparent);
+}
 .status-badge[data-status="cancelled"] {
   color: var(--muted-foreground);
   text-decoration: line-through;

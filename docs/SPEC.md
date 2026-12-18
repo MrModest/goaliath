@@ -21,8 +21,8 @@ Goal > Project (nestable) > Task > Step. A Routine sits at the same level as a T
 | Type | Parent | Statuses (any change allowed) | Pin means | Icon |
 |---|---|---|---|---|
 | Goal | none | draft, formalized, in_progress, paused, blocked, done, cancelled | in the sidebar | dart / target (lucide `target`/`crosshair`) |
-| Project | a goal, a project or **none** | draft, todo, in_progress, paused, blocked, done, cancelled | in the sidebar | rocket tilted 45° to the right |
-| Task | a goal, a project or **none** | todo, in_progress, paused, blocked, done, cancelled | on the Board | clipboard |
+| Project | a goal, a project or **none** | draft, backlog, todo, in_progress, paused, blocked, done, cancelled | in the sidebar | rocket tilted 45° to the right |
+| Task | a goal, a project or **none** | backlog, todo, in_progress, paused, blocked, done, cancelled | on the Board | clipboard |
 | Step | a task (required) | todo, wip, done, skip | in Focus | circle: empty, half-filled (wip), check, skip |
 | Routine | a goal or a project | draft, paused, building, accomplished, failed | in Focus on scheduled days | repeat / refresh |
 
@@ -69,7 +69,7 @@ A table grouped by status (In progress, Formalized, Draft, Paused, Blocked, then
 A table grouped by status. Columns: name with the schedule text, belongs to, this week (a 7-cell mini grid), streak, a status dropdown, and the Focus pin.
 
 ### Backlog (`/backlog`)
-Open projects and tasks (not done or cancelled) from all goals, plus projects and tasks with no parent. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin (tasks only). Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ Add task" and "+ Add project" at the bottom of each list create them with no parent.
+Projects and tasks in `backlog` status, from all goals and with no parent. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin (tasks only). Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ Add task" and "+ Add project" at the bottom of each list create them with no parent, in `backlog` status. Changing a row's status away from backlog, or pinning a task, takes it off the page.
 
 ### All items (`/items`)
 
@@ -115,6 +115,9 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 
 ## Decisions (2026-12-15)
 - **Item keys:** goals, projects and tasks get Jira-style keys such as `G-1`, `P-2` and `T-3` alongside their ID, so a person can read a key in the app and hand it to an agent. The three types share one number sequence; only the number is stored, the prefix follows the type, and numbers are never reused, even after a delete. Lookups go by the number, so a key keeps working after a future type conversion even if the prefix in hand is stale. Detail pages show the key muted next to the title (click to copy), and list rows show it in small muted text. Every MCP tool argument that names a goal, project or task also takes its key (checked against the item's type), `get_outline` and `get_hierarchy` lead each goal, project and task line with its key, `search` returns keyed items first even with semantic search off, and the task and parent pickers match keys. Routines and steps get no keys. Details are in `docs/API.md` under Item keys.
+
+## Decisions (2026-12-18)
+- **Backlog status:** projects and tasks get a `backlog` status, the new default for every new project and task (web, MCP, CLI and the database). It is an open, not-started status like `todo`; the Backlog page and `get_backlog` list only items in it, so "backlog" now means "not yet planned" rather than "anything open". Pinning a backlog task to the Board makes it `todo` on the server, for REST and MCP alike; unpinning keeps the status, and the Board has no Backlog column (a pinned backlog task shows under To Do). An item that leaves backlog status keeps its list and position, so it returns to the same place if set back. Migration `0009` moved existing projects in `todo` and unpinned tasks in `todo` to `backlog`; pinned tasks stayed `todo`, and `draft` projects stayed drafts, so they no longer show on the Backlog page.
 
 ## Post-prototype direction (2026-12-13)
 - **Type conversion is deferred:** converting between goals, projects and tasks is not built into the prototype. They live in separate tables, so conversion would create a new row with a new ID, move comments, labels and spaces, re-point children between `parent_goal_id` and `parent_project_id`, map statuses and drop fields. That is too many moving parts for the prototype.
