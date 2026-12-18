@@ -285,6 +285,11 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
     let data = snapshot(pool).await?;
     let reference = ParentRef { kind, id };
     let missing = || kind.missing(id);
+    let links = if crate::links::KINDS.contains(&kind) {
+        crate::links::of(&mut *pool.acquire().await?, reference).await?
+    } else {
+        Vec::new()
+    };
     let spaces = |own: &[String], parent| {
         let inherited = (data.inherited_spaces(parent).into_iter())
             .map(|(name, from)| json!({ "name": name, "from": from }))
@@ -298,6 +303,7 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
                 extend(goal, spaces(&goal.spaces, None)),
                 json!({
                     "progress": data.progress(reference), "children": data.children(reference),
+                    "links": links,
                 }),
             )
         }
@@ -313,6 +319,7 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
                 json!({
                     "breadcrumb": data.breadcrumb(project.parent.get()), "progress": data.progress(reference),
                     "pinned_step_count": pinned_step_count, "children": data.children(reference),
+                    "links": links,
                 }),
             )
         }
@@ -325,6 +332,7 @@ pub async fn detail(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Value> {
                 ),
                 json!({
                     "breadcrumb": data.breadcrumb(task.parent.get()), "steps": data.steps(id),
+                    "links": links,
                 }),
             )
         }
@@ -472,9 +480,11 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
     let kinds = kinds.split(',').map(str::trim).collect::<Vec<_>>();
     if kinds
         .iter()
-        .any(|kind| !matches!(*kind, "goal" | "project"))
+        .any(|kind| !matches!(*kind, "goal" | "project" | "task"))
     {
-        return Err(Error::invalid("kinds must contain goal, project, or both"));
+        return Err(Error::invalid(
+            "kinds must be a comma-separated list of goal, project and task",
+        ));
     }
 
     let parents = sqlx::query_as::<_, ParentOption>(
@@ -490,7 +500,17 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
                 (a.kind = 'goal' AND p.parent_goal_id = a.id)
                 OR (a.kind = 'project' AND p.parent_project_id = a.id)
             WHERE p.id IS NOT ?1
-        ) SELECT * FROM parents",
+        )
+        SELECT * FROM parents
+        UNION ALL
+        SELECT 'task', t.id, 'T-' || t.number, t.name, NULL,
+            CASE WHEN a.path = '' THEN a.name ELSE a.path || ' › ' || a.name END
+        FROM tasks t JOIN parents a ON
+            (a.kind = 'goal' AND t.parent_goal_id = a.id)
+            OR (a.kind = 'project' AND t.parent_project_id = a.id)
+        UNION ALL
+        SELECT 'task', id, 'T-' || number, name, NULL, '' FROM tasks
+        WHERE parent_goal_id IS NULL AND parent_project_id IS NULL",
     )
     .bind(search.exclude_project)
     .fetch_all(pool)
@@ -509,7 +529,10 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
             let prefix = name.starts_with(&q);
             (exact || prefix || name.contains(&q) || parent.path.to_lowercase().contains(&q)).then(
                 || {
-                    let rank = (!exact, !prefix, parent.kind == "project", name, parent.id);
+                    let kind = ["goal", "project", "task"]
+                        .iter()
+                        .position(|k| *k == parent.kind);
+                    let rank = (!exact, !prefix, kind, name, parent.id);
                     (rank, parent)
                 },
             )

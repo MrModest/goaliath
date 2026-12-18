@@ -6,6 +6,7 @@ import {
   Contents,
   DetailLayout,
   KindIcon,
+  Links,
   MarkdownEditor,
   PinButton,
   ProgressBar,
@@ -104,6 +105,7 @@ function GoalPage() {
       </div>
       <Contents parent={{ kind: "goal", id }} nodes={goal.children} folded />
       <AddChild parent={{ kind: "goal", id }} allowRoutine />
+      <Links owner={{ kind: "goal", id }} links={goal.links} />
     </DetailLayout>
   )
 }

@@ -7,6 +7,7 @@ import {
   Comments,
   DetailLayout,
   KindIcon,
+  Links,
   MarkdownEditor,
   PropertiesPanel,
   PropRow,
@@ -152,6 +153,7 @@ function TaskPage() {
             "Loading steps…"}
         </p>
       )}
+      <Links owner={{ kind: "task", id }} links={task.links} />
     </DetailLayout>
   )
 }

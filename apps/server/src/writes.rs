@@ -889,6 +889,7 @@ async fn delete_counts(conn: &mut SqliteConnection) -> Result<Vec<(&'static str,
         "item_spaces",
         "environments",
         "backlog_lists",
+        "links",
     ] {
         let count = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
             .fetch_one(&mut *conn)

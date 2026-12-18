@@ -19,12 +19,12 @@ use sqlx::SqlitePool;
 
 use crate::{
     db::{self, Error, Kind, Result},
-    pages,
+    links, pages,
     search::{self, Index},
     writes::{self, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board and moves it from backlog to todo. New projects and tasks start in backlog status, and the Backlog lists only those still in it. Goals, projects and tasks have keys such as G-1, P-2 or T-3, which people read in the app. Any tool argument that names a goal, project or task also takes its key: key in place of kind and id (or id on update tools), {key} for a parent, root or reordered item, task_key for task_id and parent_key for reorder_children's parent. Put a key in a search query to get that item first. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
+const INSTRUCTIONS: &str = "The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board and moves it from backlog to todo. New projects and tasks start in backlog status, and the Backlog lists only those still in it. Goals, projects and tasks have keys such as G-1, P-2 or T-3, which people read in the app. Any tool argument that names a goal, project or task also takes its key: key in place of kind and id (or id on update tools), {key} for a parent, root, reordered item or link end, task_key for task_id and parent_key for reorder_children's parent. Put a key in a search query to get that item first. Use search or get_outline first to find where things belong before creating. Goals, projects and tasks can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
 const ITEM_KINDS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
 const KEYED: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task];
 const PARENTS: &[Kind] = &[Kind::Goal, Kind::Project];
@@ -87,9 +87,10 @@ fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
         | "get_outline" | "get_hierarchy" | "list_spaces" => (true, false, true),
         "create_goal" | "create_project" | "create_task" | "create_routine" | "add_step"
         | "add_steps" | "add_comment" => (false, false, false),
+        "add_link" => (false, false, true),
         "update_goal" | "update_project" | "update_task" | "update_routine" | "update_step"
         | "edit_comment" | "tick_routine" | "reorder_children" => (false, false, true),
-        "delete_item" | "delete_comment" => (false, true, true),
+        "delete_item" | "delete_comment" | "delete_link" => (false, true, true),
         _ => panic!("missing annotations for {name}"),
     };
     let title = name
@@ -200,7 +201,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_item",
-            "Get a goal, project, task or routine by kind and id, or a goal, project or task by key (such as T-3), with its details, including key, spaces (its own) and effective_spaces (its own plus every ancestor's), and its details such as goal or project children (in their manual order), task steps or routine history. A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
+            "Get a goal, project, task or routine by kind and id, or a goal, project or task by key (such as T-3), with its details, including key, spaces (its own) and effective_spaces (its own plus every ancestor's), and its details such as goal or project children (in their manual order), task steps or routine history. Goals, projects and tasks list their links as {id, type, label, item}, where type and label read from this item's side (blocked_by: \"is blocked by\" item). A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
             item_ref_schema(ITEM_KINDS),
         ),
         tool(
@@ -325,8 +326,39 @@ fn tools() -> Vec<Tool> {
             ),
         ),
         tool(
+            "add_link",
+            &format!(
+                "Link two goals, projects or tasks, in any combination, and return the link as from reads it: {{id, type, label, item}}. type reads from the from side: {}. An inverse type is stored as its counterpart the other way round, so either side shows the link. Linking the same pair again returns the existing link. get_item lists an item's links.",
+                links::TYPES
+                    .iter()
+                    .map(|t| if t.inverse == t.name {
+                        format!("{} (either way)", t.name)
+                    } else {
+                        format!(
+                            "{} (from {} to), {} (from {} to)",
+                            t.name, t.label, t.inverse, t.inverse_label
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            object_schema(
+                json!({
+                    "type": { "type": "string", "enum": links::names() },
+                    "from": item_ref_schema(links::KINDS),
+                    "to": item_ref_schema(links::KINDS),
+                }),
+                &["type", "from", "to"],
+            ),
+        ),
+        tool(
+            "delete_link",
+            "Delete a link by the id that get_item or add_link returns. Deleting a goal, project or task deletes its links.",
+            object_schema(json!({ "id": { "type": "integer" } }), &["id"]),
+        ),
+        tool(
             "delete_item",
-            "Permanently delete an item and return counts of deleted rows by table. Goals and projects can only be deleted once their child projects, tasks and routines have been moved or deleted. Their comments are deleted with them. Deleting a task also deletes its steps, their environment assignments, and its comments. Deleting a routine also deletes its ticks and comments. Deleting a step also deletes its environment assignments.",
+            "Permanently delete an item and return counts of deleted rows by table. Goals and projects can only be deleted once their child projects, tasks and routines have been moved or deleted. Their comments are deleted with them. Deleting a task also deletes its steps, their environment assignments, and its comments. Deleting a routine also deletes its ticks and comments. Deleting a step also deletes its environment assignments. Deleting a goal, project or task also deletes its links.",
             item_ref_schema(DELETABLE_KINDS),
         ),
     ];
@@ -408,7 +440,7 @@ impl Mcp {
     /// Rewrites every key argument into the id form the tool takes, so all tools resolve keys
     /// alike: `key` (into `id` for update tools, else `kind` and `id`), `task_key` into
     /// `task_id`, `parent_key` into `parent_kind` and `parent_id`, and `{key}` objects in
-    /// `parent`, `root` and `items` into `{kind, id}`.
+    /// `parent`, `root`, `items`, `from` and `to` into `{kind, id}`.
     async fn expand_keys(&self, tool: &str, args: &mut Value) -> Result<()> {
         let Some(args) = args.as_object_mut() else {
             return Ok(());
@@ -434,6 +466,8 @@ impl Mcp {
         for (field, allowed) in [
             ("parent", PARENTS),
             ("root", KEYED),
+            ("from", links::KINDS),
+            ("to", links::KINDS),
             ("items", &[Kind::Project, Kind::Task][..]),
         ] {
             let refs = match args.get_mut(field) {
@@ -585,6 +619,11 @@ impl Mcp {
                 };
                 let deleted = writes::delete(pool, kind, id).await?;
                 Ok(json!({ "kind": kind, "id": id, "deleted": deleted }))
+            }
+            "add_link" => links::create(pool, args).await,
+            "delete_link" => {
+                links::delete(pool, id()?).await?;
+                Ok(json!({ "id": id()?, "deleted": true }))
             }
             "reorder_children" => {
                 if args["parent_kind"].is_null() {
@@ -753,9 +792,10 @@ mod tests {
             "edit_comment",
             "tick_routine",
             "reorder_children",
+            "add_link",
         ];
-        let destructive = ["delete_item", "delete_comment"];
-        assert_eq!(tools.len(), 30);
+        let destructive = ["delete_item", "delete_comment", "delete_link"];
+        assert_eq!(tools.len(), 32);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             let annotations = &tool["annotations"];
@@ -784,6 +824,57 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn links_take_keys_and_show_on_get_item() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let mcp = Mcp(pool, Default::default());
+        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        call("create_goal", json!({ "name": "Goal" }))
+            .await
+            .unwrap(); // G-1
+        let task = call("create_task", json!({ "name": "Task" }))
+            .await
+            .unwrap(); // T-2
+
+        let link = call(
+            "add_link",
+            json!({ "type": "blocked_by", "from": { "key": "g-1" }, "to": { "kind": "task", "id": task["id"] } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (&link["label"], &link["item"]["key"]),
+            (&json!("is blocked by"), &json!("T-2"))
+        );
+        let item = call("get_item", json!({ "key": "T-2" })).await.unwrap();
+        assert_eq!(item["links"][0]["type"], "blocks");
+        assert_eq!(item["links"][0]["item"]["key"], "G-1");
+
+        let routine = call(
+            "add_link",
+            json!({ "type": "blocks", "from": { "key": "T-2" }, "to": { "kind": "routine", "id": 1 } }),
+        )
+        .await;
+        assert!(routine.unwrap_err().1.contains("Invalid kind 'routine'"));
+        let missing = call(
+            "add_link",
+            json!({ "type": "blocks", "from": { "key": "T-2" }, "to": { "key": "T-9" } }),
+        )
+        .await;
+        assert_eq!(missing.unwrap_err().1, "item T-9 not found");
+
+        call("delete_link", json!({ "id": link["id"] }))
+            .await
+            .unwrap();
+        let item = call("get_item", json!({ "key": "G-1" })).await.unwrap();
+        assert_eq!(item["links"], json!([]));
     }
 
     #[tokio::test]

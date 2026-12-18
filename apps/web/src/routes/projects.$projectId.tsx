@@ -7,6 +7,7 @@ import {
   Contents,
   DetailLayout,
   KindIcon,
+  Links,
   MarkdownEditor,
   PinButton,
   ProgressBar,
@@ -121,6 +122,7 @@ function ProjectPage() {
       </div>
       <Contents parent={{ kind: "project", id }} nodes={project.children} />
       <AddChild parent={{ kind: "project", id }} />
+      <Links owner={{ kind: "project", id }} links={project.links} />
     </DetailLayout>
   )
 }
