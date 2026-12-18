@@ -1260,7 +1260,7 @@ mod tests {
         assert_eq!(
             outline,
             json!(format!(
-                "G-1 G [draft] (id {g})\nNo goal\n  P-2 Spring cleaning [backlog] (id {p})\n    T-3 Wash the windows [backlog] (id {t})\n  T-4 Loose [backlog] (id {l})\n"
+                "G-1 G [backlog] (id {g})\nNo goal\n  P-2 Spring cleaning [backlog] (id {p})\n    T-3 Wash the windows [backlog] (id {t})\n  T-4 Loose [backlog] (id {l})\n"
             ))
         );
         let hierarchy = call("get_hierarchy", json!({ "kind": "task", "id": t }))
@@ -1345,7 +1345,7 @@ mod tests {
         assert_eq!(
             hierarchy,
             json!(format!(
-                "G-1 G [draft] (id 1)\n  T-2 T [backlog] (id {})",
+                "G-1 G [backlog] (id 1)\n  T-2 T [backlog] (id {})",
                 task["id"]
             ))
         );

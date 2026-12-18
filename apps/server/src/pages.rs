@@ -354,7 +354,7 @@ async fn snapshot(pool: &SqlitePool) -> Result<Data> {
 
 pub async fn goals(pool: &SqlitePool) -> Result<Value> {
     let data = snapshot(pool).await?;
-    let groups = ["in_progress", "formalized", "draft", "paused", "blocked", "done", "cancelled"]
+    let groups = ["in_progress", "formalized", "backlog", "paused", "blocked", "done", "cancelled"]
         .into_iter().filter_map(|status| {
             let goals = data.goals.values().filter(|goal| goal.item.status == status).map(|goal| {
                 let id = goal.item.id;

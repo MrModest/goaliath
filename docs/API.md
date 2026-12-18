@@ -27,8 +27,8 @@ export type Id = number;
 export type DateStr = string;      // "YYYY-MM-DD"
 export type Timestamp = string;    // RFC3339 UTC, "2026-12-07T09:12:00Z"
 
-export type GoalStatus = 'draft' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
-export type ProjectStatus = 'draft' | 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type GoalStatus = 'backlog' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type ProjectStatus = 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
 export type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
 export type StepStatus = 'todo' | 'wip' | 'done' | 'skip';
 export type RoutineStatus = 'draft' | 'paused' | 'building' | 'accomplished' | 'failed';
@@ -323,7 +323,7 @@ export interface RoutineDetail extends Routine {
 | DELETE | `/api/backlog/lists/:id` | | 204 (see below) |
 | POST | `/api/backlog/move` | `BacklogMove` | 204 |
 
-Create defaults: goal `draft`/`violet`, project `backlog`, task `backlog` with no parent (`todo` if created pinned), step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
+Create defaults: goal `backlog`/`violet`, project `backlog`, task `backlog` with no parent (`todo` if created pinned), step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
 
 **Task environment appearance.** REST returns `icon` and `color` for each environment, including environments in the sidebar. The optional `icon` field stores a Phosphor icon name and must match `^[A-Z][A-Za-z0-9]{1,40}$` or be `null`. The client checks whether the icon exists. The optional `color` field accepts `orange`, `blue`, `teal`, `violet`, `slate`, `amber`, `rose`, `green` or `null`. Both default to `null` on create. On PATCH, omit a field to retain it or send `null` to restore its default. The web app uses a MapPin icon and a muted tone for the respective defaults.
 
@@ -457,7 +457,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 ### Goals and routines pages
 
-- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, draft, paused, blocked, done, cancelled`, with goals by id inside each group. `GoalsPage.no_goal` lists projects without a parent by id, with their progress; their subtrees count toward no goal.
+- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, backlog, paused, blocked, done, cancelled`, with goals by id inside each group. `GoalsPage.no_goal` lists projects without a parent by id, with their progress; their subtrees count toward no goal.
 - `RoutinesPage.groups` has only non-empty groups, in the order `building, draft, paused, accomplished, failed`, with routines by id inside each group.
 - `TreeNode` children, as on the goal and project detail pages, are in their manual order. A goal's or project's direct child projects, tasks and routines share one `position` space per parent (ties: projects, tasks, routines, then id); each level is ordered independently. A new child, and an item moved to a new parent, goes to the end (`max + 1` across the three tables). Tasks without a parent ignore `position`. `position` is not part of any response. A project node includes its full subtree.
 

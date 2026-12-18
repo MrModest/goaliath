@@ -24,7 +24,7 @@ const ACTIVE_STATUSES: &[&str] = &[
     "cancelled",
 ];
 const GOAL_STATUSES: &[&str] = &[
-    "draft",
+    "backlog",
     "formalized",
     "in_progress",
     "paused",
@@ -33,7 +33,6 @@ const GOAL_STATUSES: &[&str] = &[
     "cancelled",
 ];
 const PROJECT_STATUSES: &[&str] = &[
-    "draft",
     "backlog",
     "todo",
     "in_progress",

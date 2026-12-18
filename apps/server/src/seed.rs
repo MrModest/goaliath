@@ -48,8 +48,8 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ("Family time", "in_progress", "orange", false),
         ("Learn to cook", "in_progress", "yellow", false),
         ("Trip to Japan with the family", "formalized", "pink", false),
-        ("Learn to swim properly", "draft", "blue", false),
-        ("Fix up the balcony", "draft", "green", false),
+        ("Learn to swim properly", "backlog", "blue", false),
+        ("Fix up the balcony", "backlog", "green", false),
         ("Piano basics", "paused", "pink", false),
     ] {
         let id = new_id(
@@ -71,7 +71,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ("Furnish the hall", goals[1], "in_progress", false),
         ("Public proxy", goals[2], "in_progress", true),
         ("Remove wisdom teeth", goals[3], "in_progress", false),
-        ("Plant boxes", goals[8], "draft", false),
+        ("Plant boxes", goals[8], "backlog", false),
     ] {
         let id = new_id(
             &mut tx,

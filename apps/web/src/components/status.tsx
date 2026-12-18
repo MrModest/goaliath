@@ -25,7 +25,7 @@ const taskStatuses = [
 /** Every status of each kind, in picker order. */
 export const statuses = {
   goal: [
-    "draft",
+    "backlog",
     "formalized",
     "in_progress",
     "paused",
@@ -33,7 +33,7 @@ export const statuses = {
     "done",
     "cancelled",
   ],
-  project: ["backlog", "draft", ...taskStatuses.slice(1)],
+  project: taskStatuses,
   task: taskStatuses,
   routine: ["draft", "building", "paused", "accomplished", "failed"],
   step: ["todo", "wip", "done", "skip"],

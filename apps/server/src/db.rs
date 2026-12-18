@@ -842,10 +842,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn backlog_status_migration_maps_todo_and_keeps_keys() {
+    async fn backlog_status_migration_maps_draft_and_todo_and_keeps_keys() {
         let pool = pool_at(8).await;
         for sql in [
-            "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
+            "INSERT INTO goals (id, name, status) VALUES (1, 'Draft goal', 'draft'), (2, 'Busy goal', 'in_progress')",
+            "INSERT INTO routines (id, name, status, parent_goal_id) VALUES (1, 'Draft routine', 'draft', 2)",
             "INSERT INTO projects (id, name, status, parent_goal_id) VALUES (1, 'Todo project', 'todo', 1), (2, 'Draft project', 'draft', 1), (3, 'Busy project', 'in_progress', NULL)",
             "INSERT INTO tasks (id, name, status, parent_project_id) VALUES (1, 'Unpinned todo', 'todo', 1), (2, 'Done task', 'done', 1)",
             "INSERT INTO tasks (id, name, status, pinned, pinned_at) VALUES (3, 'Pinned todo', 'todo', 1, '2026-12-01T00:00:00Z')",
@@ -861,17 +862,47 @@ mod tests {
             .await
             .unwrap()
         };
-        let (projects, tasks) = (rows("projects").await, rows("tasks").await);
+        let (goals, projects, tasks) = (
+            rows("goals").await,
+            rows("projects").await,
+            rows("tasks").await,
+        );
 
         migrate(&pool).await.unwrap();
         let status =
             |rows: Vec<(i64, i64, String)>| rows.into_iter().map(|r| r.2).collect::<Vec<_>>();
         let numbers =
             |rows: &[(i64, i64, String)]| rows.iter().map(|r| (r.0, r.1)).collect::<Vec<_>>();
-        let (projects_after, tasks_after) = (rows("projects").await, rows("tasks").await);
+        let (goals_after, projects_after, tasks_after) = (
+            rows("goals").await,
+            rows("projects").await,
+            rows("tasks").await,
+        );
+        assert_eq!(numbers(&goals_after), numbers(&goals));
         assert_eq!(numbers(&projects_after), numbers(&projects));
         assert_eq!(numbers(&tasks_after), numbers(&tasks));
-        assert_eq!(status(projects_after), ["backlog", "draft", "in_progress"]);
+        assert_eq!(status(goals_after), ["backlog", "in_progress"]);
+        assert_eq!(
+            status(projects_after),
+            ["backlog", "backlog", "in_progress"]
+        );
+        let routine: (String, i64) =
+            sqlx::query_as("SELECT status, parent_goal_id FROM routines WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            routine,
+            ("draft".to_owned(), 2),
+            "routines keep draft and their goal"
+        );
+        assert!(
+            sqlx::query("INSERT INTO projects (name, status) VALUES ('x', 'draft')")
+                .execute(&pool)
+                .await
+                .is_err(),
+            "projects no longer allow draft"
+        );
         assert_eq!(status(tasks_after), ["backlog", "done", "todo"]);
         let violations: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
             .fetch_one(&pool)
@@ -885,14 +916,21 @@ mod tests {
             .unwrap();
         assert_eq!(
             (&task["key"], &task["status"]),
-            (&json!("T-8"), &json!("backlog"))
+            (&json!("T-9"), &json!("backlog"))
         );
         let project = crate::writes::create(&pool, Kind::Project, json!({ "name": "New" }))
             .await
             .unwrap();
         assert_eq!(
             (&project["key"], &project["status"]),
-            (&json!("P-9"), &json!("backlog"))
+            (&json!("P-10"), &json!("backlog"))
+        );
+        let goal = crate::writes::create(&pool, Kind::Goal, json!({ "name": "New" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&goal["key"], &goal["status"]),
+            (&json!("G-11"), &json!("backlog"))
         );
     }
 
