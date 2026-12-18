@@ -48,8 +48,8 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ("Family time", "in_progress", "orange", false),
         ("Learn to cook", "in_progress", "yellow", false),
         ("Trip to Japan with the family", "formalized", "pink", false),
-        ("Learn to swim properly", "draft", "blue", false),
-        ("Fix up the balcony", "draft", "green", false),
+        ("Learn to swim properly", "backlog", "blue", false),
+        ("Fix up the balcony", "backlog", "green", false),
         ("Piano basics", "paused", "pink", false),
     ] {
         let id = new_id(
@@ -71,7 +71,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ("Furnish the hall", goals[1], "in_progress", false),
         ("Public proxy", goals[2], "in_progress", true),
         ("Remove wisdom teeth", goals[3], "in_progress", false),
-        ("Plant boxes", goals[8], "draft", false),
+        ("Plant boxes", goals[8], "backlog", false),
     ] {
         let id = new_id(
             &mut tx,
@@ -101,7 +101,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     let spring = new_id(
         &mut tx,
         Kind::Project,
-        json!({ "name": "Spring cleaning", "parent": null, "status": "todo", "pinned": true }),
+        json!({ "name": "Spring cleaning", "parent": null, "status": "backlog", "pinned": true }),
         None,
     )
     .await?;
@@ -169,12 +169,12 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
             true,
             false,
         ),
-        ("See the surgeon", Some(projects[4]), "todo", false, true),
+        ("See the surgeon", Some(projects[4]), "backlog", false, true),
         ("Chores", None, "in_progress", true, true),
         (
             "Plan a zoo day over the holidays",
             Some(goals[4]),
-            "todo",
+            "backlog",
             false,
             true,
         ),

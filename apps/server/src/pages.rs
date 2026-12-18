@@ -354,7 +354,7 @@ async fn snapshot(pool: &SqlitePool) -> Result<Data> {
 
 pub async fn goals(pool: &SqlitePool) -> Result<Value> {
     let data = snapshot(pool).await?;
-    let groups = ["in_progress", "formalized", "draft", "paused", "blocked", "done", "cancelled"]
+    let groups = ["in_progress", "formalized", "backlog", "paused", "blocked", "done", "cancelled"]
         .into_iter().filter_map(|status| {
             let goals = data.goals.values().filter(|goal| goal.item.status == status).map(|goal| {
                 let id = goal.item.id;
@@ -943,7 +943,7 @@ pub async fn board(
         .collect::<Vec<_>>();
     tasks.sort_by_key(|task| (&task.item.pin.pinned_at, task.item.id));
     let columns = [
-        ("todo", &["todo"][..]), ("in_progress", &["in_progress"][..]),
+        ("todo", &["backlog", "todo"][..]), ("in_progress", &["in_progress"][..]),
         ("paused_blocked", &["paused", "blocked"][..]), ("done_cancelled", &["done", "cancelled"][..]),
     ].into_iter().map(|(id, statuses)| {
         let mut items: Vec<Value> = Vec::new();

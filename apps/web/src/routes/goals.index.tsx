@@ -8,7 +8,7 @@ import type { GoalRow, GoalStatus, ProjectSummary } from "@/lib/api-types"
 
 export const Route = createFileRoute("/goals/")({ component: GoalsPage })
 
-const openGroups: GoalStatus[] = ["in_progress", "formalized", "draft", "paused", "blocked"]
+const openGroups: GoalStatus[] = ["in_progress", "formalized", "backlog", "paused", "blocked"]
 
 function GoalsPage() {
   const { data, error, dataUpdatedAt } = useGoals()

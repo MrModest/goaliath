@@ -20,9 +20,9 @@ Goal > Project (nestable) > Task > Step. A Routine sits at the same level as a T
 
 | Type | Parent | Statuses (any change allowed) | Pin means | Icon |
 |---|---|---|---|---|
-| Goal | none | draft, formalized, in_progress, paused, blocked, done, cancelled | in the sidebar | dart / target (lucide `target`/`crosshair`) |
-| Project | a goal, a project or **none** | draft, todo, in_progress, paused, blocked, done, cancelled | in the sidebar | rocket tilted 45° to the right |
-| Task | a goal, a project or **none** | todo, in_progress, paused, blocked, done, cancelled | on the Board | clipboard |
+| Goal | none | backlog, formalized, in_progress, paused, blocked, done, cancelled | in the sidebar | dart / target (lucide `target`/`crosshair`) |
+| Project | a goal, a project or **none** | backlog, todo, in_progress, paused, blocked, done, cancelled | in the sidebar | rocket tilted 45° to the right |
+| Task | a goal, a project or **none** | backlog, todo, in_progress, paused, blocked, done, cancelled | on the Board | clipboard |
 | Step | a task (required) | todo, wip, done, skip | in Focus | circle: empty, half-filled (wip), check, skip |
 | Routine | a goal or a project | draft, paused, building, accomplished, failed | in Focus on scheduled days | repeat / refresh |
 
@@ -63,19 +63,19 @@ Cards, not tables. A header with the date and counts. Environment filter chips (
 Only pinned tasks. Columns: **To do | In progress | Paused / Blocked | Done / Cancelled** (the last column shows only items updated in the last 7 days). Tasks whose direct parent is a project sit inside that project's wrapper card, which shows the project's name, status and goal (no goal line for a project without one). A project without pinned tasks doesn't appear. A task card shows its breadcrumb (if it isn't wrapped), name, a step-progress segment bar (colored by step status), a comment count, a deadline chip and a count of its pinned steps. Drag a card between columns to change its status. Dropping it on "Paused / Blocked" or "Done / Cancelled" defaults to the first status, and an inline status dropdown on the card allows changing it. A filter: "Any goal". On mobile, the columns become tabs.
 
 ### Goals (`/goals`)
-A table grouped by status (In progress, Formalized, Draft, Paused, Blocked, then a collapsed Done / Cancelled). Columns: name (with the goal's color and pinned children), progress (done / total descendant tasks, as a bar), contents ("4 projects · 2 routines · 2 tasks"), last activity, and pin. A "No goal" group below the open goals lists projects without a parent (name, progress, status, pin), only when there are any. A "+ Goal" button.
+A table grouped by status (In progress, Formalized, Backlog, Paused, Blocked, then a collapsed Done / Cancelled). Columns: name (with the goal's color and pinned children), progress (done / total descendant tasks, as a bar), contents ("4 projects · 2 routines · 2 tasks"), last activity, and pin. A "No goal" group below the open goals lists projects without a parent (name, progress, status, pin), only when there are any. A "+ Goal" button.
 
 ### Routines (`/routines`)
 A table grouped by status. Columns: name with the schedule text, belongs to, this week (a 7-cell mini grid), streak, a status dropdown, and the Focus pin.
 
 ### Backlog (`/backlog`)
-Open projects and tasks (not done or cancelled) from all goals, plus projects and tasks with no parent. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin (tasks only). Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ Add task" and "+ Add project" at the bottom of each list create them with no parent.
+Projects and tasks in `backlog` status, from all goals and with no parent. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin (tasks only). Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ Add task" and "+ Add project" at the bottom of each list create them with no parent, in `backlog` status. Changing a row's status away from backlog, or pinning a task, takes it off the page.
 
 ### All items (`/items`)
 
 All tasks and projects appear here, including done and cancelled items. The sidebar and the mobile More menu link to the page. Rows show the item key, name, breadcrumb, status, labels and effective spaces. Change the status inline or pin a task from its row.
 
-The filters are type (all, tasks or projects), one or more statuses, goal, immediate parent project, effective space, label and task pin state. Selecting pinned or unpinned shows only tasks. Filters are stored in the URL so the view can be shared. The page shows the number of matching items and orders them by most recently updated.
+The filters are type (all, tasks or projects), one or more statuses (backlog through cancelled; projects and tasks share one list), goal, immediate parent project, effective space, label and task pin state. Selecting pinned or unpinned shows only tasks. Filters are stored in the URL so the view can be shared. The page shows the number of matching items and orders them by most recently updated.
 
 ### Detail pages
 The shared layout: a breadcrumb, an icon and an editable title, a status dropdown, a pin button, a Markdown description (click to edit), the main content, a Comments tab, and a right panel with properties. Mobile stacks everything in a single column.
@@ -115,6 +115,9 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 
 ## Decisions (2026-12-15)
 - **Item keys:** goals, projects and tasks get Jira-style keys such as `G-1`, `P-2` and `T-3` alongside their ID, so a person can read a key in the app and hand it to an agent. The three types share one number sequence; only the number is stored, the prefix follows the type, and numbers are never reused, even after a delete. Lookups go by the number, so a key keeps working after a future type conversion even if the prefix in hand is stale. Detail pages show the key muted next to the title (click to copy), and list rows show it in small muted text. Every MCP tool argument that names a goal, project or task also takes its key (checked against the item's type), `get_outline` and `get_hierarchy` lead each goal, project and task line with its key, `search` returns keyed items first even with semantic search off, and the task and parent pickers match keys. Routines and steps get no keys. Details are in `docs/API.md` under Item keys.
+
+## Decisions (2026-12-18)
+- **Backlog status:** goals, projects and tasks get a `backlog` status, the default for every new goal, project and task (web, MCP, CLI and the database). It replaces `draft` for goals and projects; routines keep `draft`. For projects and tasks it is an open, not-started status like `todo`, and the Backlog page and `get_backlog` list only projects and tasks in it. Goals in `backlog` show in the Goals page's Backlog group, which sits where Draft did, and never on the Backlog page. Pinning a backlog task to the Board makes it `todo` on the server, for REST and MCP alike; unpinning keeps the status, and the Board has no Backlog column (a pinned backlog task shows under To Do). An item that leaves backlog status keeps its list and position, so it returns to the same place if set back. Migration `0009` moved goals in `draft`, projects in `draft` or `todo` and unpinned tasks in `todo` to `backlog`; pinned tasks stayed `todo`.
 
 ## Post-prototype direction (2026-12-13)
 - **Type conversion is deferred:** converting between goals, projects and tasks is not built into the prototype. They live in separate tables, so conversion would create a new row with a new ID, move comments, labels and spaces, re-point children between `parent_goal_id` and `parent_project_id`, map statuses and drop fields. That is too many moving parts for the prototype.

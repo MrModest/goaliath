@@ -145,6 +145,7 @@ function mergeFields(patch: Json): (entity: Json) => Json {
 }
 
 const boardColumn: Record<Api.TaskStatus, Api.BoardColumnId> = {
+  backlog: "todo",
   todo: "todo",
   in_progress: "in_progress",
   paused: "paused_blocked",
@@ -204,6 +205,15 @@ function moveOnBoard(board: Api.Board, taskId: Api.Id, status: Api.TaskStatus): 
   }
 }
 
+/** The Backlog lists only items in backlog status, so a status change takes a row off it. */
+function keepBacklog(backlog: Api.Backlog): Api.Backlog {
+  const keep = (items: Api.BacklogItem[]) => items.filter((item) => item.status === "backlog")
+  return {
+    general: keep(backlog.general),
+    lists: backlog.lists.map((list) => ({ ...list, items: keep(list.items) })),
+  }
+}
+
 type Snapshot = Array<[readonly unknown[], unknown]>
 
 function patchCache(
@@ -219,6 +229,7 @@ function patchCache(
     const isDetail = /^\/[a-z]+\/\d+$/.test(path)
     let next = patchEntity(data, isDetail ? root : undefined, target, update)
     if (extra) next = extra(path, next)
+    if (path === "/backlog" && next !== data) next = keepBacklog(next as Api.Backlog)
     if (next !== data) client.setQueryData(key, next)
   }
 }
@@ -339,10 +350,16 @@ export function useCreateTask() {
 }
 function optimisticTask(client: QueryClient, id: Api.Id, patch: Api.UpdateTask) {
   const { status } = patch
+  const merge = mergeFields(patch as Json)
   patchCache(
     client,
     { kind: "task", id },
-    mergeFields(patch as Json),
+    // The server makes a backlog task todo when it is pinned to the Board.
+    (task) => {
+      const next = merge(task)
+      if (patch.pinned === true && task.status === "backlog") next.status = "todo"
+      return next
+    },
     status &&
       ((path, data) =>
         path.startsWith("/board") ? moveOnBoard(data as Api.Board, id, status) : data)

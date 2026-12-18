@@ -3,9 +3,9 @@ export type Id = number;
 export type DateStr = string;      // "YYYY-MM-DD"
 export type Timestamp = string;    // RFC3339 UTC, "2026-12-07T09:12:00Z"
 
-export type GoalStatus = 'draft' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
-export type ProjectStatus = 'draft' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
-export type TaskStatus = 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type GoalStatus = 'backlog' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type ProjectStatus = 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
 export type StepStatus = 'todo' | 'wip' | 'done' | 'skip';
 export type RoutineStatus = 'draft' | 'paused' | 'building' | 'accomplished' | 'failed';
 export type GoalColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'pink';

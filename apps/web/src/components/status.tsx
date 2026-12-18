@@ -14,6 +14,7 @@ import type {
 } from "@/lib/api-types"
 
 const taskStatuses = [
+  "backlog",
   "todo",
   "in_progress",
   "paused",
@@ -21,9 +22,10 @@ const taskStatuses = [
   "done",
   "cancelled",
 ] as const
+/** Every status of each kind, in picker order. */
 export const statuses = {
   goal: [
-    "draft",
+    "backlog",
     "formalized",
     "in_progress",
     "paused",
@@ -31,7 +33,7 @@ export const statuses = {
     "done",
     "cancelled",
   ],
-  project: ["draft", ...taskStatuses],
+  project: taskStatuses,
   task: taskStatuses,
   routine: ["draft", "building", "paused", "accomplished", "failed"],
   step: ["todo", "wip", "done", "skip"],
@@ -49,6 +51,7 @@ type Status = ByKind[keyof ByKind]
 export const statusLabels: Record<Status, string> = {
   draft: "Draft",
   formalized: "Formalized",
+  backlog: "Backlog",
   todo: "To do",
   in_progress: "In progress",
   paused: "Paused",

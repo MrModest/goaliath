@@ -10,7 +10,7 @@ The source of truth for the server (`apps/server`) and the web app (`apps/web`).
 - **Today** is the server's local date (`chrono::Local::now().date_naive()`, driven by the `TZ` env var). Every page response that needs it includes `today`, and the frontend must use that value, not the browser's clock, for "overdue", "today", "Tue 8" and similar labels.
 - **Create** (`POST`) returns the created entity with `201`. **Update** (`PATCH`) returns the updated entity with `200`. A successful **Delete** returns `204`.
 - **PATCH semantics**: an absent key leaves the field unchanged, and `null` clears a nullable field. (In Rust, use `Option<Option<T>>` with `#[serde(default, with = "::serde_with::rust::double_option")]` or an equivalent.)
-- **Pinning**: send `pinned: true|false`. The server sets `pinned_at = now` when the value goes from false to true and sets it to `null` when it goes to false. Clients never send `pinned_at`.
+- **Pinning**: send `pinned: true|false`. The server sets `pinned_at = now` when the value goes from false to true and sets it to `null` when it goes to false. Clients never send `pinned_at`. Pinning a task whose status is `backlog` also sets its status to `todo`; unpinning leaves the status alone.
 - `updated_at` is bumped by the server on every PATCH of that row.
 - **Parent** is written and read as `ParentRef = {kind: "goal" | "project", id}`, or `null` for a project or task without a parent (routines always have one). The server validates that the parent exists and rejects a project becoming its own ancestor (`400`).
 - **Errors** use the HTTP status code (`400` for validation, `404` for unknown ids, `500` for server failures) and the body `{"error": "human readable message"}`. Missing or mistyped inputs report the field, for example `name is required` or `parent.id must be an integer`. Invalid enum values include the allowed values for that item kind. Unknown IDs report the singular kind and ID, for example `task 99999 not found`.
@@ -27,9 +27,9 @@ export type Id = number;
 export type DateStr = string;      // "YYYY-MM-DD"
 export type Timestamp = string;    // RFC3339 UTC, "2026-12-07T09:12:00Z"
 
-export type GoalStatus = 'draft' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
-export type ProjectStatus = 'draft' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
-export type TaskStatus = 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type GoalStatus = 'backlog' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type ProjectStatus = 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
+export type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
 export type StepStatus = 'todo' | 'wip' | 'done' | 'skip';
 export type RoutineStatus = 'draft' | 'paused' | 'building' | 'accomplished' | 'failed';
 export type GoalColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'pink';
@@ -323,7 +323,7 @@ export interface RoutineDetail extends Routine {
 | DELETE | `/api/backlog/lists/:id` | | 204 (see below) |
 | POST | `/api/backlog/move` | `BacklogMove` | 204 |
 
-Create defaults: goal `draft`/`violet`, project `todo`, task `todo` with no parent, step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
+Create defaults: goal `backlog`/`violet`, project `backlog`, task `backlog` with no parent (`todo` if created pinned), step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today.
 
 **Task environment appearance.** REST returns `icon` and `color` for each environment, including environments in the sidebar. The optional `icon` field stores a Phosphor icon name and must match `^[A-Z][A-Za-z0-9]{1,40}$` or be `null`. The client checks whether the icon exists. The optional `color` field accepts `orange`, `blue`, `teal`, `violet`, `slate`, `amber`, `rose`, `green` or `null`. Both default to `null` on create. On PATCH, omit a field to retain it or send `null` to restore its default. The web app uses a MapPin icon and a muted tone for the respective defaults.
 
@@ -442,7 +442,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 - `pinned=true` (the default) includes only pinned tasks. `pinned=false` includes all tasks subject to the column and goal rules.
 - `goals` is a comma-separated list of positive goal IDs. With a nonempty list, include tasks whose goal is in the list, including tasks nested under any number of projects. Omit `goals` or pass an empty value to include all goals and tasks without a goal.
-- Columns: `todo` ← todo, `in_progress` ← in_progress, `paused_blocked` ← paused + blocked, and `done_cancelled` ← done + cancelled with `local_date(updated_at) >= today − 6` (the last 7 days, today included).
+- Columns: `todo` ← backlog + todo (a pinned task is normally past backlog), `in_progress` ← in_progress, `paused_blocked` ← paused + blocked, and `done_cancelled` ← done + cancelled with `local_date(updated_at) >= today − 6` (the last 7 days, today included).
 - A task whose **direct** parent is a project goes into a `project` item for that project. A project shows up in every column where at least one of its tasks matches the filters. Its `breadcrumb` is the project's own breadcrumb. Every other task is a `task` item with the task's breadcrumb.
 - Ordering: tasks by `pinned_at` ascending (null first), then by ID. A project item sits where its first task would sit.
 - `task_count` counts tasks, not items.
@@ -450,14 +450,14 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 ### Backlog membership
 
-- Members are open projects and open tasks (any parent, or none). Only the item's own status matters.
+- Members are projects and tasks whose own status is `backlog` (any parent, or none). An item that leaves `backlog` keeps its `backlog_list_id` and `backlog_position`, so it returns to the same place if set back.
 - An item with `backlog_list_id = NULL` is in `general`. Otherwise it is in that list.
 - Order within a list: `backlog_position` ascending, with `NULL` last, then `created_at` ascending. Projects and tasks share one ordering.
 - Lists are ordered by `position`, then by id. A newly created project or task lands at the end of the general list (or of `backlog_list_id` for a project or task created from a list).
 
 ### Goals and routines pages
 
-- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, draft, paused, blocked, done, cancelled`, with goals by id inside each group. `GoalsPage.no_goal` lists projects without a parent by id, with their progress; their subtrees count toward no goal.
+- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, backlog, paused, blocked, done, cancelled`, with goals by id inside each group. `GoalsPage.no_goal` lists projects without a parent by id, with their progress; their subtrees count toward no goal.
 - `RoutinesPage.groups` has only non-empty groups, in the order `building, draft, paused, accomplished, failed`, with routines by id inside each group.
 - `TreeNode` children, as on the goal and project detail pages, are in their manual order. A goal's or project's direct child projects, tasks and routines share one `position` space per parent (ties: projects, tasks, routines, then id); each level is ordered independently. A new child, and an item moved to a new parent, goes to the end (`max + 1` across the three tables). Tasks without a parent ignore `position`. `position` is not part of any response. A project node includes its full subtree.
 
@@ -471,7 +471,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 |---|---|---|
 | `get_version` | | `{version: string}` |
 | `get_focus` | `env_id?: Id, show_done?: boolean, compact?: boolean` | Compact Focus by default. Pass `compact: false` for full `Focus`. |
-| `get_backlog` | `space?: string` | `Backlog`, only rows in `space` when given |
+| `get_backlog` | `space?: string` | `Backlog` (projects and tasks in `backlog` status), only rows in `space` when given |
 | `list_goals` | | `GoalsPage` |
 | `list_routines` | | `RoutinesPage` |
 | `list_environments` | | `{id: Id, name: string}[]` |
