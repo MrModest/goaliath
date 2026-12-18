@@ -28,7 +28,7 @@ Goal > Project (nestable) > Task > Step. A Routine sits at the same level as a T
 
 Common fields: `name`, `description` (Markdown), `status`, `pinned` + `pinned_at`, `created_at`, `updated_at`. Goals, projects, tasks and routines have **comments**: Markdown, no author, editable, deletable, newest first.
 
-- Goals, projects and tasks have **labels**, Jira-style free-form tags (steps and routines have none). There is no label management page: typing a new label creates it, and a label nobody uses disappears. Labels have no spaces (whitespace becomes `-`) and match case-insensitively, keeping their first casing. Detail pages edit them in the properties panel, and Board cards, Backlog rows and the Goals table show them as small chips. Filtering by label is not built yet.
+- Goals, projects and tasks have **labels**, Jira-style free-form tags (steps and routines have none). There is no label management page: typing a new label creates it, and a label nobody uses disappears. Labels have no spaces (whitespace becomes `-`) and match case-insensitively, keeping their first casing. Detail pages edit them in the properties panel, and Board cards, Backlog rows and the Goals table show them as small chips. All items can filter by label.
 - A Goal also has a `color`, picked from a small palette. Its color tints the goal's icon everywhere.
 - A Task also has an optional `deadline` (a date).
 - A Step has `text`, an optional `due` date, zero or more environments (`environment_ids`) and a `position` (manual order within its task).
@@ -70,6 +70,12 @@ A table grouped by status. Columns: name with the schedule text, belongs to, thi
 
 ### Backlog (`/backlog`)
 Open projects and tasks (not done or cancelled) from all goals, plus projects and tasks with no parent. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin (tasks only). Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ Add task" and "+ Add project" at the bottom of each list create them with no parent.
+
+### All items (`/items`)
+
+All tasks and projects appear here, including done and cancelled items. The sidebar and the mobile More menu link to the page. Rows show the item key, name, breadcrumb, status, labels and effective spaces. Change the status inline or pin a task from its row.
+
+The filters are type (all, tasks or projects), one or more statuses, goal, immediate parent project, effective space, label and task pin state. Selecting pinned or unpinned shows only tasks. Filters are stored in the URL so the view can be shared. The page shows the number of matching items and orders them by most recently updated.
 
 ### Detail pages
 The shared layout: a breadcrumb, an icon and an editable title, a status dropdown, a pin button, a Markdown description (click to edit), the main content, a Comments tab, and a right panel with properties. Mobile stacks everything in a single column.

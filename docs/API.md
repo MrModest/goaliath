@@ -270,6 +270,7 @@ export interface RoutineDetail extends Routine {
 | GET | `/api/focus?env=<id>&show_done=<bool>` | `Focus` (both params optional, `show_done` defaults to `false`) |
 | GET | `/api/board?pinned=<bool>&goals=<id>,<id>&space=<name>` | `Board` (all params optional; `space` keeps tasks whose effective spaces include it) |
 | GET | `/api/backlog?space=<name>` | `Backlog` (`space` optional, filters rows by effective space) |
+| GET | `/api/items` | `BacklogItem[]` for every task and project, including closed items, ordered by most recently updated. The All items page filters this response locally. |
 | GET | `/api/goals` | `GoalsPage` |
 | GET | `/api/goals/:id` | `GoalDetail` |
 | GET | `/api/parents?q=<text>&kinds=goal,project&exclude_project=<id>&limit=20` | `ParentsResponse` (all params optional) |
@@ -371,7 +372,7 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 
 - A space is a scope such as `homelab`, `household` or `android-launcher`, for narrowing searches and pages. Goals, projects and tasks carry their own `spaces: string[]`, stored in `spaces` and `item_spaces` (migration `0006`) with exactly the label rules above: same normalization (errors say `spaces …`), case-insensitive matching with the first casing kept, replace-the-whole-set writes, created on first use and deleted with their last link.
 - **Inheritance is a union.** An item's `effective_spaces` are its own spaces plus those of every ancestor (task → parent projects → goal), sorted case-insensitively. A task tagged `android` under a `homelab` goal is in `{android, homelab}`. A child can add spaces but cannot remove inherited ones. Steps, routines and comments have no spaces of their own and use their parent's effective set.
-- Detail pages (`GoalDetail`, `ProjectDetail`, `TaskDetail`) return `spaces`, `effective_spaces` and `inherited_spaces` (each inherited name with the nearest ancestor crumb that sets it). `RoutineDetail` returns `effective_spaces`. Board cards, Backlog rows, Goals rows and tree children return `spaces` and `effective_spaces`.
+- Detail pages (`GoalDetail`, `ProjectDetail`, `TaskDetail`) return `spaces`, `effective_spaces` and `inherited_spaces` (each inherited name with the nearest ancestor crumb that sets it). `RoutineDetail` returns `effective_spaces`. Board cards, Backlog rows, All items rows, Goals rows and tree children return `spaces` and `effective_spaces`.
 - Filters take one space name, match it case-insensitively against the effective set, and are optional everywhere: `/api/board` and `/api/backlog` take `space`, and so do the MCP tools `search`, `get_outline`, `search_tasks` and `get_backlog`.
 
 ### Parent search

@@ -21,7 +21,7 @@ const taskStatuses = [
   "done",
   "cancelled",
 ] as const
-const statuses = {
+export const statuses = {
   goal: [
     "draft",
     "formalized",

@@ -164,6 +164,10 @@ fn api() -> Router<SqlitePool> {
             }),
         )
         .route(
+            "/items",
+            get(async |State(pool): State<SqlitePool>| pages::all_items(&pool).await.map(Json)),
+        )
+        .route(
             "/goals",
             get(async |State(pool): State<SqlitePool>| pages::goals(&pool).await.map(Json)),
         )
