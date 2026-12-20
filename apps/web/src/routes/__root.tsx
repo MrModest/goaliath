@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react"
-import { createRootRoute, Link, Outlet, useMatch } from "@tanstack/react-router"
+import { createRootRoute, Link, Outlet, useMatch, useNavigate } from "@tanstack/react-router"
 import {
   Columns3,
   List,
@@ -213,7 +213,15 @@ function ThemeToggle() {
 function Shell() {
   const { theme } = useTheme()
   const { data, isPending, error } = useSidebar()
-  const [newStepOpen, setNewStepOpen] = useState(false)
+  // The Android widget's "+ Step" button opens /?new-step.
+  const [newStepOpen, setNewStepOpen] = useState(() =>
+    new URLSearchParams(window.location.search).has("new-step")
+  )
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("new-step"))
+      void navigate({ to: "/", replace: true })
+  }, [navigate])
   const more = useRef<HTMLDialogElement>(null)
   const environmentEditor = useRef<HTMLDialogElement>(null)
   const taskId = useMatch({
