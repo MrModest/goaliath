@@ -27,6 +27,8 @@ Install the debug APK with `adb install app/build/outputs/apk/debug/app-debug.ap
 1. Open Goaliath and enter the server address, such as `http://your-server:3000`. A missing scheme means `http://`. **Test and save** fetches Focus once and saves the address only when that works.
 2. Long-press the home screen, open Widgets, and add **Goaliath**. It suits a large size, about 4 × 5 cells.
 
+On Android 17, grant Nearby devices access when you tap **Test and save** to connect to a server on your local network.
+
 The app allows plain HTTP because the server usually runs on a home network without TLS.
 
 ## Widget

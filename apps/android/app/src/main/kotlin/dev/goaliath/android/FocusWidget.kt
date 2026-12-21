@@ -135,7 +135,7 @@ private fun Content(prefs: Preferences, appWidgetId: Int) {
                 else -> Feed(focus, base, environments)
             }
         }
-        Footer(base, updatedAt, offline, appWidgetId)
+        Footer(base, updatedAt, offline, prefs[WidgetKeys.localNetworkPermissionMissing] == true, appWidgetId)
     }
 }
 
@@ -354,18 +354,28 @@ private fun RoutineRow(routine: Routine, tick: Tick?) {
 }
 
 @Composable
-private fun Footer(base: String?, updatedAt: Long?, offline: Boolean, appWidgetId: Int) {
+private fun Footer(base: String?, updatedAt: Long?, offline: Boolean, permissionMissing: Boolean, appWidgetId: Int) {
     Row(GlanceModifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         val time = updatedAt?.let {
             Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
         }
         val status = when {
+            permissionMissing && base != null -> "Allow local network access in the app"
             offline && time != null -> "Offline · updated $time"
             offline -> "Offline"
             time != null -> "Updated $time"
             else -> ""
         }
-        Text(status, style = style(if (offline) Red else Muted, 11.sp), modifier = GlanceModifier.defaultWeight())
+        val statusModifier = GlanceModifier.defaultWeight()
+        Text(
+            status,
+            style = style(if (offline) Red else Muted, 11.sp),
+            modifier = if (permissionMissing && base != null) {
+                statusModifier.clickable(actionStartActivity(Intent().setClassName(PACKAGE, "$PACKAGE.SettingsActivity")))
+            } else {
+                statusModifier
+            },
+        )
         if (base != null) {
             Box(
                 GlanceModifier.height(32.dp).background(Lavender).cornerRadius(16.dp).padding(horizontal = 12.dp)

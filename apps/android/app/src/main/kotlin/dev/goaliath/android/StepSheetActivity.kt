@@ -152,13 +152,17 @@ class StepSheetActivity : ComponentActivity() {
                 task = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tasks/$taskId"))
                 environments = json.decodeFromString(request(url, "GET", "/api/environments"))
             } catch (e: Exception) {
-                message = false to "Could not load the step: ${e.message ?: e.javaClass.simpleName}"
+                message = false to if (isLocalNetworkPermissionMissing()) {
+                    LocalNetworkHint
+                } else {
+                    "Could not load the step: ${e.message ?: e.javaClass.simpleName}"
+                }
             }
         }
         LaunchedEffect(Unit) { load() }
 
         fun failed(e: Exception) {
-            message = false to (e.message ?: e.javaClass.simpleName)
+            message = false to (if (isLocalNetworkPermissionMissing()) LocalNetworkHint else e.message ?: e.javaClass.simpleName)
         }
 
         /** Sends a write; on failure restores [before] and shows the error. */
@@ -274,7 +278,14 @@ class StepSheetActivity : ComponentActivity() {
                     Modifier.weight(1f).verticalScroll(contentScroll).padding(16.dp, 10.dp, 16.dp, 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    message?.let { (ok, text) -> Text(text, color = if (ok) GreenColor else RedColor, fontSize = 13.sp) }
+                    message?.let { (ok, text) ->
+                        Text(text, color = if (ok) GreenColor else RedColor, fontSize = 13.sp)
+                        if (text == LocalNetworkHint) {
+                            TextButton(onClick = {
+                                startActivity(Intent(this@StepSheetActivity, SettingsActivity::class.java))
+                            }) { Text("Open Goaliath settings") }
+                        }
+                    }
                     val detail = task
                     if (detail == null || current == null) {
                         if (detail != null) Text("This step is no longer in ${detail.key}.", color = MutedColor)

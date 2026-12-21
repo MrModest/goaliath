@@ -1,9 +1,15 @@
 package dev.goaliath.android
 
+import android.Manifest
+import android.content.Intent
+import android.provider.Settings as SystemSettings
 import android.appwidget.AppWidgetManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +55,7 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 // Palette from docs/DEVELOPMENT.md.
@@ -89,10 +97,39 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun Settings() {
         val scope = rememberCoroutineScope()
-        var url by remember { mutableStateOf("") }
+        var url by rememberSaveable { mutableStateOf("") }
         var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
         var busy by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { url = loadBaseUrl(this@SettingsActivity).orEmpty() }
+        var showPermissionHint by remember { mutableStateOf(false) }
+        var pendingBase by rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) {
+            if (url.isEmpty()) url = loadBaseUrl(this@SettingsActivity).orEmpty()
+        }
+
+        fun testAndSave(base: String) {
+            busy = true
+            scope.launch {
+                result = try {
+                    val focus = parseFocus(request(base, "GET", "/api/focus"))
+                    saveBaseUrl(this@SettingsActivity, base)
+                    url = base
+                    scheduleRefresh(this@SettingsActivity, now = true)
+                    true to "Connected. Saved. Focus has ${openCount(focus.due) + openCount(focus.pinned)} open steps today."
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    showPermissionHint = isLocalNetworkPermissionMissing()
+                    false to "Could not reach Goaliath at $base: ${e.message ?: e.javaClass.simpleName}"
+                }
+                busy = false
+            }
+        }
+
+        val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            val base = pendingBase
+            pendingBase = null
+            if (base != null) testAndSave(base)
+        }
 
         Column(
             Modifier.fillMaxSize().background(PageColor).safeDrawingPadding().padding(20.dp).verticalScroll(rememberScrollState()),
@@ -105,7 +142,12 @@ class SettingsActivity : ComponentActivity() {
             )
             OutlinedTextField(
                 value = url,
-                onValueChange = { url = it; result = null },
+                onValueChange = {
+                    url = it
+                    result = null
+                    showPermissionHint = false
+                },
+                enabled = !busy && pendingBase == null,
                 label = { Text("Server URL") },
                 placeholder = { Text("http://your-server:3000") },
                 singleLine = true,
@@ -113,7 +155,7 @@ class SettingsActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(
-                enabled = !busy,
+                enabled = !busy && pendingBase == null,
                 onClick = {
                     val base = normalizeBaseUrl(url)
                     if (base == null) {
@@ -121,21 +163,22 @@ class SettingsActivity : ComponentActivity() {
                         return@Button
                     }
                     busy = true
-                    scope.launch {
-                        result = try {
-                            val focus = parseFocus(request(base, "GET", "/api/focus"))
-                            saveBaseUrl(this@SettingsActivity, base)
-                            url = base
-                            scheduleRefresh(this@SettingsActivity, now = true)
-                            true to "Connected. Saved. Focus has ${openCount(focus.due) + openCount(focus.pinned)} open steps today."
-                        } catch (e: Exception) {
-                            false to "Could not reach Goaliath at $base: ${e.message ?: e.javaClass.simpleName}"
-                        }
-                        busy = false
+                    showPermissionHint = false
+                    if (isLocalNetworkPermissionMissing()) {
+                        pendingBase = base
+                        permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                    } else {
+                        testAndSave(base)
                     }
                 },
             ) { Text(if (busy) "Testing…" else "Test and save") }
             result?.let { (ok, message) -> Text(message, color = if (ok) GreenColor else RedColor) }
+            if (showPermissionHint) {
+                Text(LocalNetworkHint, color = RedColor)
+                Button(onClick = {
+                    startActivity(Intent(SystemSettings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+                }) { Text("Open app settings") }
+            }
             Text(
                 "Then add the Goaliath Focus widget from your home screen's widget list.",
                 color = MutedColor,

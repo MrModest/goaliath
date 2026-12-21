@@ -1,6 +1,9 @@
 package dev.goaliath.android
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -16,6 +19,12 @@ import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+
+internal fun Context.isLocalNetworkPermissionMissing(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
+        checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
+
+internal const val LocalNetworkHint = "A server on your local network needs the Nearby devices permission for local network access."
 
 private val Context.settings by preferencesDataStore("settings")
 private val BaseUrlKey = stringPreferencesKey("base_url")
@@ -49,6 +58,7 @@ object WidgetKeys {
     val environments = stringPreferencesKey("environments")
     val updatedAt = longPreferencesKey("updated_at")
     val offline = booleanPreferencesKey("offline")
+    val localNetworkPermissionMissing = booleanPreferencesKey("local_network_permission_missing")
 }
 
 class ApiException(message: String) : Exception(message)
@@ -95,11 +105,13 @@ suspend fun refresh(context: Context, id: GlanceId) {
             it[WidgetKeys.environments] = environments
             it[WidgetKeys.updatedAt] = System.currentTimeMillis()
             it[WidgetKeys.offline] = false
+            it.remove(WidgetKeys.localNetworkPermissionMissing)
         }
     } catch (e: Exception) {
         updateAppWidgetState(context, id) {
             if (base != null) it[WidgetKeys.baseUrl] = base else it.remove(WidgetKeys.baseUrl)
             it[WidgetKeys.offline] = true
+            it[WidgetKeys.localNetworkPermissionMissing] = context.isLocalNetworkPermissionMissing()
         }
     }
     FocusWidget().update(context, id)

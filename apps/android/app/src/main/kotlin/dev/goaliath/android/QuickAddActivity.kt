@@ -1,5 +1,6 @@
 package dev.goaliath.android
 
+import android.content.Intent
 import android.appwidget.AppWidgetManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -111,7 +112,7 @@ class QuickAddActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: e.javaClass.simpleName
+                error = if (isLocalNetworkPermissionMissing()) LocalNetworkHint else e.message ?: e.javaClass.simpleName
             } finally {
                 loaded = true
             }
@@ -148,7 +149,7 @@ class QuickAddActivity : ComponentActivity() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    error = e.message ?: e.javaClass.simpleName
+                    error = if (isLocalNetworkPermissionMissing()) LocalNetworkHint else e.message ?: e.javaClass.simpleName
                 } finally {
                     sending = false
                 }
@@ -173,7 +174,14 @@ class QuickAddActivity : ComponentActivity() {
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
             )
-            error?.let { Text(it, color = RedColor, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp)) }
+            error?.let {
+                Text(it, color = RedColor, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+                if (it == LocalNetworkHint) {
+                    TextButton(onClick = { startActivity(Intent(this@QuickAddActivity, SettingsActivity::class.java)) }) {
+                        Text("Open Goaliath settings")
+                    }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     Modifier.weight(1f).horizontalScroll(rememberScrollState()),
