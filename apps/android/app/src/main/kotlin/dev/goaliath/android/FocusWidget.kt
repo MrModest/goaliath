@@ -253,9 +253,9 @@ private fun StepRow(step: Step, today: String, environments: List<Environment>, 
             .putExtra(StepSheetActivity.TODAY, today)
             .setData("goaliath://step/${step.id}".toUri()),
     )
-    Row(GlanceModifier.fillMaxWidth().height(30.dp).clickable(sheet), verticalAlignment = Alignment.CenterVertically) {
+    Row(GlanceModifier.fillMaxWidth().clickable(sheet), verticalAlignment = Alignment.Top) {
         Box(
-            GlanceModifier.size(28.dp).clickable(
+            GlanceModifier.width(28.dp).height(30.dp).clickable(
                 actionRunCallback<CycleStepAction>(actionParametersOf(StepKey to step.id, StatusKey to step.status)),
             ),
             contentAlignment = Alignment.CenterStart,
@@ -265,25 +265,27 @@ private fun StepRow(step: Step, today: String, environments: List<Environment>, 
         Text(
             step.text,
             style = style(if (isOpen(step)) Ink else Muted, 13.sp),
-            maxLines = 1,
-            modifier = GlanceModifier.defaultWeight(),
+            maxLines = 2,
+            modifier = GlanceModifier.defaultWeight().padding(vertical = 6.dp),
         )
-        step.environmentIds.take(2).forEach { envId ->
-            Spacer(GlanceModifier.width(6.dp))
-            val environment = environments.firstOrNull { it.id == envId }
-            Icon(envIcon(environment?.icon), environment.iconTint(Muted), 13.dp, environment?.name)
-        }
-        val due = if (pinAge) null else dueLabel(step.due, today)
-        val age = step.pinAgeDays
-        if (due != null) {
-            Spacer(GlanceModifier.width(6.dp))
-            val late = due != "today"
-            Box(GlanceModifier.background(if (late) RedBg else GreenBg).cornerRadius(6.dp).padding(horizontal = 6.dp, vertical = 1.dp)) {
-                Text(due, style = style(if (late) Red else Green, 10.sp, bold = true))
+        Row(GlanceModifier.height(30.dp), verticalAlignment = Alignment.CenterVertically) {
+            step.environmentIds.take(2).forEach { envId ->
+                Spacer(GlanceModifier.width(6.dp))
+                val environment = environments.firstOrNull { it.id == envId }
+                Icon(envIcon(environment?.icon), environment.iconTint(Muted), 13.dp, environment?.name)
             }
-        } else if (pinAge && age != null) {
-            Spacer(GlanceModifier.width(6.dp))
-            Text(pinAgeLabel(age), style = style(if (isOldPin(age)) Red else Muted, 10.sp))
+            val due = if (pinAge) null else dueLabel(step.due, today)
+            val age = step.pinAgeDays
+            if (due != null) {
+                Spacer(GlanceModifier.width(6.dp))
+                val late = due != "today"
+                Box(GlanceModifier.background(if (late) RedBg else GreenBg).cornerRadius(6.dp).padding(horizontal = 6.dp, vertical = 1.dp)) {
+                    Text(due, style = style(if (late) Red else Green, 10.sp, bold = true))
+                }
+            } else if (pinAge && age != null) {
+                Spacer(GlanceModifier.width(6.dp))
+                Text(pinAgeLabel(age), style = style(if (isOldPin(age)) Red else Muted, 10.sp))
+            }
         }
     }
 }
