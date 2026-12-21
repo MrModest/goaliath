@@ -35,6 +35,12 @@
   ffmpeg -i "recording.mov" -vf fps=1,scale=1000:-1 "$frames_dir/f%02d.png"
   ```
 
+## Android app
+
+- Build, lint and test the widget app from `apps/android` with `./gradlew lint test assembleDebug`. It needs JDK 21 and the Android SDK through `ANDROID_HOME` or a gitignored `local.properties` with `sdk.dir`. See the [Android README](../apps/android/README.md).
+- An emulator reaches a local server on the host at `10.0.2.2`. Use a throwaway database and a port other than 3000. Never install builds on the owner's phone.
+- On Android 17, grant the Nearby devices permission when testing a local server with **Test and save**.
+
 ## UI conventions
 
 - Use the Atlassian dark palette in the [shared theme](../packages/ui/src/styles/globals.css). The page is `#1f1f21`, sunken surfaces `#18191a`, cards `#242528`, and menus `#2b2c2f`. Keep the low-chroma lavender accent `oklch(0.74 0.09 295)` and avoid pure black surfaces and saturated violet.

@@ -10,6 +10,7 @@ Mock-ups are in `docs/mockups/` (`web-*.png`, `mobile-*.png`). They show the **v
 
 - `apps/server`: Rust, Axum. REST API under `/api`, MCP server (`rmcp`, streamable HTTP) under `/mcp`, SQLite through sqlx with migrations. In production it also serves the built SPA from `/` (static files, with a fallback to `index.html`).
 - `apps/web`: TypeScript, Vite, React SPA (no SSR), shadcn/ui (Base UI), TanStack Router (file-based, client only), TanStack Query, TanStack Form, TanStack Pacer (debounce), and Markdown rendering for descriptions and comments.
+- `apps/android`: Kotlin, Jetpack Glance and Compose. A companion app for a Focus home-screen widget (see Android widget below). It uses the REST API and isn't part of the release image.
 - `Dockerfile` (multi-stage: build web, build server, slim runtime) and `compose.yaml` (one service, a volume for the SQLite file).
 - Mobile is a **responsive PWA**, not a native app. Below the `md` breakpoint it uses the mobile layout from the mock-ups: a bottom nav with Focus, Board, Backlog, Goals and Routines; a floating "+" button; and the Board as status tabs.
 - The package manager is **pnpm**, never npm.
@@ -90,8 +91,14 @@ The shared layout: a breadcrumb, an icon and an editable title, a status dropdow
 ### New step dialog (`Q`)
 Text input with the same `@env` and date parsing, plus a task picker (it searches all open tasks and defaults to the last one used).
 
+## Android widget
+`apps/android` is a companion app for one large home-screen widget that shows Focus. Its launcher screen only stores the server URL, which the user enters and the app checks with a test request; no host is built in. Details are in `apps/android/README.md`.
+- **Widget**: a header with the server's date, the open step count, an environment chip (Anywhere or one environment, kept per widget instance) and a refresh button; a scrolling list with Due, Routines today and Pinned, built from `GET /api/focus` with the web's rules and chips ("3d late", "today", pin age turning red after 10 days); and a footer with the last update time and a "+ Step" button that opens a native quick-add sheet.
+- Step circles cycle like the web's. Routines show an empty circle when open, a filled check with the tick time and "undo" when done, and × to fail. Task headers open the task in the browser. Every tap updates the widget at once, sends the write and refreshes. The widget also refreshes every 30 minutes and, when the server is unreachable, keeps the last data with "Offline · updated HH:MM".
+- **Step sheet**: tapping a step row opens a translucent activity styled as a bottom sheet over the home screen: the task breadcrumb (opens the task) and a menu (skip, pin or unpin, delete, open in Goaliath), the status circle and inline-editable text, environment, due date and Focus pin rows, Today, Tomorrow, Skip and Move… chips, the task's steps (tap to switch, circles work in place, "+ Add step"), and a comment box for the task. Changes are optimistic and revert with an inline error if the server refuses them.
+
 ## Skipped for the prototype
-A History/activity tab, attachments, the Android widget, a native app, auth, notifications and search in the web UI.
+A History/activity tab, attachments, a full native app (the Android companion only has the Focus widget), auth, notifications and search in the web UI.
 
 ## UI controls
 The controls follow Jira's look: compact styled selects, a searchable async parent picker, and styled date and time pickers. Native `<select>` and date/time inputs are not used. Every toggle is optimistic.
@@ -121,6 +128,9 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 ## Decisions (2026-12-18)
 - **Backlog status:** goals, projects and tasks get a `backlog` status, the default for every new goal, project and task (web, MCP, CLI and the database). It replaces `draft` for goals and projects; routines keep `draft`. For projects and tasks it is an open, not-started status like `todo`, and the Backlog page and `get_backlog` list only projects and tasks in it. Goals in `backlog` show in the Goals page's Backlog group, which sits where Draft did, and never on the Backlog page. Pinning a backlog task to the Board makes it `todo` on the server, for REST and MCP alike; unpinning keeps the status, and the Board has no Backlog column (a pinned backlog task shows under To Do). An item that leaves backlog status keeps its list and position, so it returns to the same place if set back. Migration `0009` moved goals in `draft`, projects in `draft` or `todo` and unpinned tasks in `todo` to `backlog`; pinned tasks stayed `todo`.
 - **Links between goals, projects and tasks:** see Links under Hierarchy and the Links section under Detail pages. Migration `0010` adds the `links` table without a CHECK on `type` or the kinds: the valid types live in one registry on the server (`links::TYPES`) and one list in the web (`linkTypes`), so a new type needs no table rebuild. Ids are polymorphic, so instead of foreign keys, `AFTER DELETE` triggers on `goals`, `projects` and `tasks` delete an item's links; a migration that rebuilds one of these tables must recreate its trigger. REST has `POST /api/links` and `DELETE /api/links/:id`, the detail responses include `links`, and MCP has `add_link` and `delete_link`, which take keys. `get_outline` and `get_hierarchy` don't show links. Details are in `docs/API.md` under Links.
+
+## Decisions (2026-12-20)
+- **Android companion for a Focus widget:** a native app in `apps/android` (Kotlin, Jetpack Glance) puts Focus on the home screen, and a translucent activity stands in for a bottom sheet, because Glance widgets can't show sheets. It uses only the existing REST API, so the server needs no changes. The server URL is set on the device and never built in. "+ Step" opens a native sheet for adding one or more steps. CI builds, lints and tests the app in an `android` job; it has no release artifact yet.
 
 ## Post-prototype direction (2026-12-13)
 - **Type conversion is deferred:** converting between goals, projects and tasks is not built into the prototype. They live in separate tables, so conversion would create a new row with a new ID, move comments, labels and spaces, re-point children between `parent_goal_id` and `parent_project_id`, map statuses and drop fields. That is too many moving parts for the prototype.
