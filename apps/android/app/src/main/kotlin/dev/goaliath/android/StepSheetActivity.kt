@@ -396,29 +396,11 @@ class StepSheetActivity : ComponentActivity() {
                 },
                 confirmButton = { TextButton({ dialog = null }) { Text("Done") } },
             )
-            "due" -> {
-                val state = rememberDatePickerState(
-                    initialSelectedDateMillis = step!!.due?.let { LocalDate.parse(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() },
-                )
-                DatePickerDialog(
-                    onDismissRequest = { dialog = null },
-                    confirmButton = {
-                        TextButton({
-                            dialog = null
-                            state.selectedDateMillis?.let {
-                                setDue(step, Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString())
-                            }
-                        }) { Text("Set") }
-                    },
-                    dismissButton = {
-                        Row {
-                            TextButton({ dialog = null; setDue(step, null) }) { Text("Clear") }
-                            TextButton({ dialog = null }) { Text("Cancel") }
-                        }
-                    },
-                ) { DatePicker(state) }
+            "due" -> StepDateDialog(step!!.due, onDismiss = { dialog = null }) { due ->
+                dialog = null
+                setDue(step, due)
             }
-            "move" -> MoveDialog(taskId, onDismiss = { dialog = null }) { target ->
+            "move" -> TaskPickerDialog("Move to task", base, excludedTask = taskId, onDismiss = { dialog = null }) { target ->
                 dialog = null
                 send(task) { url ->
                     request(url, "PATCH", "/api/steps/${step!!.id}", buildJsonObject { put("task_id", target.id) }.toString())
@@ -664,41 +646,79 @@ class StepSheetActivity : ComponentActivity() {
         }
     }
 
-    @Composable
-    private fun MoveDialog(currentTask: Long, onDismiss: () -> Unit, onPick: (TaskOption) -> Unit) {
-        var query by remember { mutableStateOf("") }
-        var results by remember { mutableStateOf<List<TaskOption>>(emptyList()) }
-        LaunchedEffect(query) {
-            delay(250)
-            val url = loadBaseUrl(this@StepSheetActivity) ?: return@LaunchedEffect
-            results = runCatching {
-                json.decodeFromString<List<TaskOption>>(
-                    request(url, "GET", "/api/tasks/search?q=" + URLEncoder.encode(query, "UTF-8")),
-                ).filter { it.id != currentTask }
-            }.getOrDefault(results)
-        }
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("Move to task") },
-            text = {
-                Column {
-                    OutlinedTextField(query, { query = it }, placeholder = { Text("Search tasks or T-12") }, singleLine = true)
-                    Column(Modifier.padding(top = 8.dp).height(260.dp).verticalScroll(rememberScrollState())) {
-                        results.forEach { option ->
-                            Column(Modifier.fillMaxWidth().clickable { onPick(option) }.padding(vertical = 8.dp)) {
-                                Row {
-                                    Text(option.key, color = LavenderColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text(" ${option.name}", color = InkColor, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (option.breadcrumb.isNotEmpty()) {
-                                    Text(option.breadcrumb.joinToString(" › ") { it.name }, color = MutedColor, fontSize = 11.sp, maxLines = 1)
-                                }
+}
+
+@Composable
+internal fun TaskPickerDialog(
+    title: String,
+    base: String?,
+    focusTasks: List<TaskOption> = emptyList(),
+    excludedTask: Long? = null,
+    onDismiss: () -> Unit,
+    onPick: (TaskOption) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<TaskOption>>(emptyList()) }
+    LaunchedEffect(base, query) {
+        delay(250)
+        val url = base ?: return@LaunchedEffect
+        results = runCatching {
+            json.decodeFromString<List<TaskOption>>(
+                request(url, "GET", "/api/tasks/search?q=" + URLEncoder.encode(query, "UTF-8")),
+            ).filter { it.id != excludedTask }
+        }.getOrDefault(emptyList())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(query, { query = it }, placeholder = { Text("Search tasks or T-12") }, singleLine = true)
+                Column(Modifier.padding(top = 8.dp).height(260.dp).verticalScroll(rememberScrollState())) {
+                    val matchingFocus = focusTasks.filter {
+                    "${it.key} ${it.name}".contains(query.trim(), ignoreCase = true)
+                }
+                (matchingFocus + results).distinctBy { it.id }.forEach { option ->
+                        Column(Modifier.fillMaxWidth().clickable { onPick(option) }.padding(vertical = 8.dp)) {
+                            Row {
+                                Text(option.key, color = LavenderColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(" ${option.name}", color = InkColor, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (option.breadcrumb.isNotEmpty()) {
+                                Text(option.breadcrumb.joinToString(" › ") { it.name }, color = MutedColor, fontSize = 11.sp, maxLines = 1)
                             }
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onDismiss) { Text("Cancel") } },
-        )
-    }
+            }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun StepDateDialog(due: String?, onDismiss: () -> Unit, onSet: (String?) -> Unit) {
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = due?.let { LocalDate.parse(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() },
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    state.selectedDateMillis?.let {
+                        onSet(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString())
+                    }
+                },
+                enabled = state.selectedDateMillis != null,
+            ) { Text("Set") }
+        },
+        dismissButton = {
+            Row {
+                TextButton({ onSet(null) }) { Text("Clear") }
+                TextButton(onDismiss) { Text("Cancel") }
+            }
+        },
+    ) { DatePicker(state) }
 }

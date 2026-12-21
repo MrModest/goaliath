@@ -26,6 +26,21 @@ suspend fun saveBaseUrl(context: Context, url: String) {
     context.settings.edit { it[BaseUrlKey] = url }
 }
 
+private val QuickTaskId = longPreferencesKey("quick_task_id")
+private val QuickTaskServer = stringPreferencesKey("quick_task_server")
+
+suspend fun loadQuickTask(context: Context, base: String): Long? {
+    val prefs = context.settings.data.first()
+    return prefs[QuickTaskId].takeIf { prefs[QuickTaskServer] == base }
+}
+
+suspend fun saveQuickTask(context: Context, base: String, taskId: Long) {
+    context.settings.edit {
+        it[QuickTaskId] = taskId
+        it[QuickTaskServer] = base
+    }
+}
+
 /** Per widget instance, in Glance's own state store. */
 object WidgetKeys {
     val baseUrl = stringPreferencesKey("base_url")

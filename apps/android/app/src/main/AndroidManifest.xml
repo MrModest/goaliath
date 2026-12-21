@@ -27,6 +27,14 @@
             android:theme="@style/Theme.Goaliath.Sheet" />
 
         <activity
+            android:name=".QuickAddActivity"
+            android:windowSoftInputMode="adjustResize|stateAlwaysVisible"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Goaliath.Sheet" />
+
+        <activity
             android:name=".EnvironmentActivity"
             android:excludeFromRecents="true"
             android:exported="false"

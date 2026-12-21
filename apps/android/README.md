@@ -35,7 +35,7 @@ The app allows plain HTTP because the server usually runs on a home network with
 - The list scrolls between the fixed header and footer: **Due**, **Routines today** and **Pinned**, with the same rules as Focus in the web app.
 - Tap a step's circle to cycle todo → wip → done → skip, as in the web app. Tap the rest of the row to open the step sheet. Tap a task header to open the task in the browser.
 - Routines show an empty circle when open. Tap it to mark today done, or × to mark it failed. A ticked routine shows a filled check and "08:15 · undo"; undo clears the tick.
-- **+ Step** opens the web app's New step dialog (`/?new-step`) in the browser, or in the installed PWA if the browser hands the link to it.
+- **+ Step** opens a native quick-add sheet. Choose a task, set environments, a due date or a Focus pin, and send. The sheet stays open for the next step and remembers the last task used.
 - Changes show at once, then go to the server, then the widget refreshes. It also refreshes every 30 minutes. When the server can't be reached, the widget keeps the last data and the footer says "Offline · updated 09:41".
 
 ## Step sheet

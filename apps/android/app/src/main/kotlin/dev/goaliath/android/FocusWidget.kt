@@ -135,7 +135,7 @@ private fun Content(prefs: Preferences, appWidgetId: Int) {
                 else -> Feed(focus, base, environments)
             }
         }
-        Footer(base, updatedAt, offline)
+        Footer(base, updatedAt, offline, appWidgetId)
     }
 }
 
@@ -354,7 +354,7 @@ private fun RoutineRow(routine: Routine, tick: Tick?) {
 }
 
 @Composable
-private fun Footer(base: String?, updatedAt: Long?, offline: Boolean) {
+private fun Footer(base: String?, updatedAt: Long?, offline: Boolean, appWidgetId: Int) {
     Row(GlanceModifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         val time = updatedAt?.let {
             Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
@@ -369,7 +369,11 @@ private fun Footer(base: String?, updatedAt: Long?, offline: Boolean) {
         if (base != null) {
             Box(
                 GlanceModifier.height(32.dp).background(Lavender).cornerRadius(16.dp).padding(horizontal = 12.dp)
-                    .clickable(openUrl("$base/?new-step")),
+                    .clickable(actionStartActivity(
+                        Intent().setClassName(PACKAGE, "$PACKAGE.QuickAddActivity")
+                            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                            .setData("goaliath://quick-add/$appWidgetId".toUri()),
+                    )),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("+ Step", style = style(Page, 11.sp, bold = true))
