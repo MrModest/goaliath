@@ -40,6 +40,7 @@
 - Build, lint and test the widget app from `apps/android` with `./gradlew lint test assembleDebug`. It needs JDK 21 and the Android SDK through `ANDROID_HOME` or a gitignored `local.properties` with `sdk.dir`. See the [Android README](../apps/android/README.md).
 - An emulator reaches a local server on the host at `10.0.2.2`. Use a throwaway database and a port other than 3000. Never install builds on the owner's phone.
 - On Android 17, grant the Nearby devices permission when testing a local server with **Test and save**.
+- The release workflow builds, signs, and verifies `goaliath-android-<tag>.apk` and attaches it to the GitHub release alongside the CLI binaries and their shared `SHA256SUMS` file. Set the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` before merging a change that triggers a release. Keep a secure backup of the keystore and passwords so future APKs can update existing installations.
 
 ## UI conventions
 

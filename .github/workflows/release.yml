@@ -38,8 +38,63 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ needs.prepare.outputs.tag }}
+  android:
+    needs: prepare
+    if: needs.prepare.outputs.tag != ''
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Install Android Build Tools
+        run: sdkmanager "build-tools;37.0.0"
+      - name: Build and verify signed APK
+        working-directory: apps/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required Android signing secret: $name"
+              exit 1
+            fi
+          done
+
+          version=$(tr -d '[:space:]' < ../../version.txt)
+          test "$TAG" = "v$version"
+          export ANDROID_KEYSTORE_PATH
+          ANDROID_KEYSTORE_PATH=$(mktemp "$RUNNER_TEMP/goaliath-android.XXXXXX")
+          trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+
+          ./gradlew --no-daemon --no-configuration-cache assembleRelease "-PreleaseVersion=$version"
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
+          cp "$apk" "goaliath-android-$TAG.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goaliath-android-${{ needs.prepare.outputs.tag }}.apk
+          path: apps/android/goaliath-android-${{ needs.prepare.outputs.tag }}.apk
+          if-no-files-found: error
+          retention-days: 3
   publish:
-    needs: [prepare, build]
+    needs: [prepare, build, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -54,12 +109,16 @@ jobs:
           pattern: goaliath-cli-*
           path: assets
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: goaliath-android-${{ needs.prepare.outputs.tag }}.apk
+          path: assets
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           python3 .github/scripts/notes.py > notes.md
-          (cd assets && sha256sum goaliath-cli-* > SHA256SUMS)
+          (cd assets && sha256sum goaliath-cli-* "goaliath-android-$TAG.apk" > SHA256SUMS)
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
           fi

@@ -20,6 +20,12 @@ Then, from `apps/android`:
 
 The APK is at `app/build/outputs/apk/debug/app-debug.apk`. Gradle downloads the compile SDK platform (37.2) on first build when the SDK licenses are accepted. CI runs the same command in the `android` job.
 
+## Release APKs
+
+The release workflow builds, signs, and verifies `goaliath-android-<tag>.apk` and attaches it to the GitHub release alongside the CLI binaries and their shared `SHA256SUMS` file. Set the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` before merging a change that triggers a release. Keep a secure backup of the keystore and passwords so future APKs can update existing installations.
+
+Running `./gradlew assembleRelease` locally without signing credentials produces an unsigned APK.
+
 ## Install
 
 Install the debug APK with `adb install app/build/outputs/apk/debug/app-debug.apk`, or copy it to the phone and open it. Then:
