@@ -83,19 +83,6 @@ private val StatusKey = ActionParameters.Key<String>("status")
 private val RoutineKey = ActionParameters.Key<Long>("routine")
 private val TickKey = ActionParameters.Key<String>("tick")
 
-/** Phosphor icon names the server seeds (migration 0007); anything else gets MapPin, like the web. */
-internal fun envIcon(name: String?) = when (name) {
-    "House" -> R.drawable.ph_house
-    "Laptop" -> R.drawable.ph_laptop
-    "Phone" -> R.drawable.ph_phone
-    "City" -> R.drawable.ph_city
-    "Buildings" -> R.drawable.ph_buildings
-    "ShoppingCart" -> R.drawable.ph_shopping_cart
-    "Car" -> R.drawable.ph_car
-    "Tree" -> R.drawable.ph_tree
-    else -> R.drawable.ph_map_pin
-}
-
 internal fun stepIcon(status: String) = when (status) {
     "wip" -> R.drawable.step_wip
     "done" -> R.drawable.step_done
@@ -283,7 +270,8 @@ private fun StepRow(step: Step, today: String, environments: List<Environment>, 
         )
         step.environmentIds.take(2).forEach { envId ->
             Spacer(GlanceModifier.width(6.dp))
-            Icon(envIcon(environments.firstOrNull { it.id == envId }?.icon), Muted, 13.dp)
+            val environment = environments.firstOrNull { it.id == envId }
+            Icon(envIcon(environment?.icon), environment.iconTint(Muted), 13.dp, environment?.name)
         }
         val due = if (pinAge) null else dueLabel(step.due, today)
         val age = step.pinAgeDays

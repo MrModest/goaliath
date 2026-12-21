@@ -77,7 +77,7 @@ data class RailRoutine(val id: Long, val week: List<Tick> = emptyList())
 data class Tick(val date: String, val value: String, val tickedAt: String)
 
 @Serializable
-data class Environment(val id: Long, val name: String, val icon: String? = null)
+data class Environment(val id: Long, val name: String, val icon: String? = null, val color: String? = null)
 
 @OptIn(ExperimentalSerializationApi::class)
 val json = Json {

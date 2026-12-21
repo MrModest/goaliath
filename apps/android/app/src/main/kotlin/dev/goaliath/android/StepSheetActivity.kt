@@ -297,7 +297,11 @@ class StepSheetActivity : ComponentActivity() {
                         }
                     }
                     val stepEnvironments = environments.filter { it.id in current.environmentIds }
-                    Property(envIcon(stepEnvironments.firstOrNull()?.icon), "Environment", onClick = { dialog = "env" }) {
+                    val firstEnvironment = stepEnvironments.firstOrNull()
+                    Property(
+                        envIcon(firstEnvironment?.icon), "Environment", onClick = { dialog = "env" },
+                        iconTint = firstEnvironment.iconTint(MutedColor),
+                    ) {
                         Text(
                             (stepEnvironments.joinToString(", ") { it.name }.ifEmpty { "None" }) + " ›",
                             color = if (stepEnvironments.isEmpty()) MutedColor else InkColor,
@@ -396,10 +400,10 @@ class StepSheetActivity : ComponentActivity() {
                 onDismissRequest = { dialog = null },
                 title = { Text("Environments") },
                 text = {
-                    Column {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
                         environments.forEach { env ->
                             val on = env.id in step!!.environmentIds
-                            PickerRow(env.name, envIcon(env.icon), on) {
+                            PickerRow(env.name, envIcon(env.icon), on, env.iconTint(MutedColor), multiSelect = true) {
                                 setEnvironments(step, if (on) step.environmentIds - env.id else (step.environmentIds + env.id).sorted())
                             }
                         }
@@ -502,13 +506,16 @@ class StepSheetActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Property(icon: Int, label: String, onClick: () -> Unit, value: @Composable () -> Unit) {
+    private fun Property(
+        icon: Int, label: String, onClick: () -> Unit, iconTint: Color = InkColor,
+        value: @Composable () -> Unit,
+    ) {
         Row(
             Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(12.dp)).background(CardColor).clickable(onClick = onClick)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(painterResource(icon), null, tint = InkColor, modifier = Modifier.size(16.dp))
+            Icon(painterResource(icon), null, tint = iconTint, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(12.dp))
             Text(label, color = InkColor, fontSize = 14.sp, modifier = Modifier.weight(1f))
             value()
@@ -576,7 +583,7 @@ class StepSheetActivity : ComponentActivity() {
             )
             environments.firstOrNull { it.id in step.environmentIds }?.let {
                 Spacer(Modifier.width(6.dp))
-                Icon(painterResource(envIcon(it.icon)), it.name, tint = MutedColor, modifier = Modifier.size(13.dp))
+                Icon(painterResource(envIcon(it.icon)), it.name, tint = it.iconTint(MutedColor), modifier = Modifier.size(13.dp))
             }
             val due = step.due
             if (due != null && isOpen(step) && dueLabel(due, today) != null) {

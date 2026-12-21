@@ -28,7 +28,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -232,25 +235,38 @@ class EnvironmentActivity : ComponentActivity() {
             )
             PickerRow("Anywhere", null, selected == null) { choose(null) }
             environments.forEach { env ->
-                PickerRow(env.name, envIcon(env.icon), selected == env.id) { choose(env.id) }
+                PickerRow(env.name, envIcon(env.icon), selected == env.id, env.iconTint(MutedColor)) { choose(env.id) }
             }
         }
     }
 }
 
 @Composable
-fun PickerRow(label: String, icon: Int?, checked: Boolean, onClick: () -> Unit) {
+fun PickerRow(
+    label: String,
+    icon: Int?,
+    checked: Boolean,
+    iconTint: Color = MutedColor,
+    multiSelect: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val interaction = if (multiSelect) {
+        Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = { onClick() })
+    } else {
+        Modifier.clickable(onClick = onClick)
+    }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (checked) MenuColor else Color.Transparent)
-            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 12.dp),
+            .then(interaction).padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(painterResource(icon), null, tint = MutedColor, modifier = Modifier.size(16.dp))
+            Icon(painterResource(icon), null, tint = iconTint, modifier = Modifier.size(16.dp))
             Box(Modifier.size(10.dp))
         }
         Text(label, color = InkColor, modifier = Modifier.weight(1f))
-        if (checked) Text("✓", color = LavenderColor)
+        if (multiSelect) Checkbox(checked, onCheckedChange = null)
+        else if (checked) Text("✓", color = LavenderColor)
     }
 }
 

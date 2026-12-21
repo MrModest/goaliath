@@ -238,7 +238,7 @@ class QuickAddActivity : ComponentActivity() {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         environments.forEach { env ->
                             val checked = env.id in selectedEnvironments
-                            PickerRow(env.name, envIcon(env.icon), checked) {
+                            PickerRow(env.name, envIcon(env.icon), checked, env.iconTint(MutedColor), multiSelect = true) {
                                 selectedEnvironments = if (checked) selectedEnvironments - env.id else selectedEnvironments + env.id
                             }
                         }
