@@ -4,8 +4,10 @@ import android.content.Intent
 import androidx.core.net.toUri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,12 +18,15 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -49,11 +54,14 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +71,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -120,6 +133,8 @@ class StepSheetActivity : ComponentActivity() {
     @Composable
     private fun StepSheet(initialStep: Long, initialTask: Long, today: String) {
         val scope = rememberCoroutineScope()
+        val contentScroll = rememberScrollState()
+        val focusManager = LocalFocusManager.current
         var base by remember { mutableStateOf<String?>(null) }
         var taskId by remember { mutableLongStateOf(initialTask) }
         var selected by remember { mutableLongStateOf(initialStep) }
@@ -256,7 +271,7 @@ class StepSheetActivity : ComponentActivity() {
                 }
 
                 Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp, 10.dp, 16.dp, 8.dp),
+                    Modifier.weight(1f).verticalScroll(contentScroll).padding(16.dp, 10.dp, 16.dp, 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     message?.let { (ok, text) -> Text(text, color = if (ok) GreenColor else RedColor, fontSize = 13.sp) }
@@ -265,8 +280,10 @@ class StepSheetActivity : ComponentActivity() {
                         if (detail != null) Text("This step is no longer in ${detail.key}.", color = MutedColor)
                         return@Column
                     }
-                    Hero(current, onCycle = { setStatus(current, nextStatus(current.status)) }) { text ->
-                        patch(current, buildJsonObject { put("text", text) }) { it.copy(text = text) }
+                    key(current.id) {
+                        Hero(current, onCycle = { setStatus(current, nextStatus(current.status)) }) { text ->
+                            patch(current, buildJsonObject { put("text", text) }) { it.copy(text = text) }
+                        }
                     }
                     val stepEnvironments = environments.filter { it.id in current.environmentIds }
                     Property(envIcon(stepEnvironments.firstOrNull()?.icon), "Environment", onClick = { dialog = "env" }) {
@@ -306,12 +323,17 @@ class StepSheetActivity : ComponentActivity() {
                     )
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SunkenColor).padding(4.dp)) {
                         detail.steps.forEach { step ->
-                            SiblingRow(step, step.id == selected, today, environments, onSelect = { selected = step.id }) {
+                            SiblingRow(step, step.id == selected, today, environments, onSelect = {
+                                if (selected != step.id) {
+                                    focusManager.clearFocus()
+                                    selected = step.id
+                                }
+                            }) {
                                 setStatus(step, nextStatus(step.status))
                             }
                         }
                     }
-                    AddStep { text ->
+                    AddStep(contentScroll) { text ->
                         send(task) { url ->
                             val created = json.decodeFromString<Step>(
                                 request(url, "POST", "/api/tasks/$taskId/steps", buildJsonObject { put("text", text) }.toString()),
@@ -408,11 +430,22 @@ class StepSheetActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun Hero(step: Step, onCycle: () -> Unit, onRename: (String) -> Unit) {
         var editing by remember { mutableStateOf(false) }
         var draft by remember(step.id, step.text) { mutableStateOf(step.text) }
         val focus = remember { FocusRequester() }
+        val keyboard = LocalSoftwareKeyboardController.current
+        val currentImeVisible by rememberUpdatedState(WindowInsets.isImeVisible)
+        var hadFocus by remember { mutableStateOf(false) }
+        fun cancel() {
+            editing = false
+            draft = step.text
+            keyboard?.hide()
+        }
+        BackHandler(enabled = editing) { cancel() }
+
         fun save() {
             if (!editing) return
             editing = false
@@ -434,15 +467,43 @@ class StepSheetActivity : ComponentActivity() {
                 BasicTextField(
                     draft,
                     { draft = it },
-                    Modifier.weight(1f).focusRequester(focus).onFocusChanged { if (!it.isFocused) save() },
+                    Modifier.weight(1f).focusRequester(focus)
+                        .onPreviewKeyEvent {
+                            if (it.key == Key.Escape) {
+                                cancel()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .onFocusChanged {
+                            if (it.isFocused) hadFocus = true else if (hadFocus) save()
+                        },
                     textStyle = style,
                     cursorBrush = SolidColor(LavenderColor),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { save() }),
+                    keyboardActions = KeyboardActions(onDone = {
+                        save()
+                        keyboard?.hide()
+                    }),
                 )
-                LaunchedEffect(Unit) { focus.requestFocus() }
+                LaunchedEffect(Unit) {
+                    focus.requestFocus()
+                    keyboard?.show()
+                }
+                LaunchedEffect(Unit) {
+                    // The IME can consume Back before the activity receives it.
+                    var sawIme = false
+                    snapshotFlow { currentImeVisible }.collect { visible ->
+                        if (!visible && sawIme) cancel()
+                        sawIme = visible
+                    }
+                }
             } else {
-                Text(step.text, style = style, modifier = Modifier.weight(1f).clickable { editing = true })
+                Text(step.text, style = style, modifier = Modifier.weight(1f).clickable {
+                    hadFocus = false
+                    editing = true
+                })
             }
         }
     }
@@ -533,10 +594,11 @@ class StepSheetActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun AddStep(onAdd: (String) -> Unit) {
+    private fun AddStep(scroll: ScrollState, onAdd: (String) -> Unit) {
         var adding by remember { mutableStateOf(false) }
         var draft by remember { mutableStateOf("") }
         val focus = remember { FocusRequester() }
+        var focused by remember { mutableStateOf(false) }
         if (!adding) {
             Text(
                 "+ Add step",
@@ -550,7 +612,8 @@ class StepSheetActivity : ComponentActivity() {
         BasicTextField(
             draft,
             { draft = it },
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardColor).padding(12.dp).focusRequester(focus),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardColor).padding(12.dp)
+                .focusRequester(focus).onFocusChanged { focused = it.isFocused },
             textStyle = TextStyle(color = InkColor, fontSize = 14.sp),
             cursorBrush = SolidColor(LavenderColor),
             singleLine = true,
@@ -562,6 +625,12 @@ class StepSheetActivity : ComponentActivity() {
             }),
         )
         LaunchedEffect(Unit) { focus.requestFocus() }
+        LaunchedEffect(focused) {
+            if (focused) {
+                // Add step is the last item. Follow the bottom as the IME shrinks the viewport.
+                snapshotFlow { scroll.maxValue }.collect { scroll.scrollTo(it) }
+            }
+        }
     }
 
     @Composable
