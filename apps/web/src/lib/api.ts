@@ -64,7 +64,7 @@ function useRead<T, Wire = T>(
 type EntityKind = "goal" | "project" | "task" | "step" | "routine"
 type Json = Record<string, unknown>
 
-// Which entity an object under this key is. Objects with their own `kind` field override it.
+// Which entity an object under this key is. Objects with their own `kind` field (every ticket) override it.
 const keyKinds: Record<string, EntityKind> = {
   goal: "goal",
   goals: "goal",
@@ -76,12 +76,8 @@ const keyKinds: Record<string, EntityKind> = {
   steps: "step",
   coming_up: "step",
 }
-const rootKinds: Record<string, EntityKind> = {
-  goals: "goal",
-  projects: "project",
-  tasks: "task",
-  routines: "routine",
-}
+/** A ticket by key, or a step by UUID. */
+type Target = { kind: EntityKind; ref: string }
 
 function isComplete(status: unknown) {
   return status === "done" || status === "skip"
@@ -91,7 +87,7 @@ function isComplete(status: unknown) {
 function patchEntity(
   value: unknown,
   kind: EntityKind | undefined,
-  target: { kind: EntityKind; id: Api.Id },
+  target: Target,
   update: (entity: Json) => Json
 ): unknown {
   if (Array.isArray(value)) {
@@ -127,7 +123,7 @@ function patchEntity(
       }
     }
   }
-  return own === target.kind && object.id === target.id ? update(object) : object
+  return own === target.kind && (object.key ?? object.id) === target.ref ? update(object) : object
 }
 
 function mergeFields(patch: Json): (entity: Json) => Json {
@@ -155,7 +151,7 @@ const boardColumn: Record<Api.TaskStatus, Api.BoardColumnId> = {
 }
 
 /** Move a task card to the column of its new status, keeping its project wrapper. */
-function moveOnBoard(board: Api.Board, taskId: Api.Id, status: Api.TaskStatus): Api.Board {
+function moveOnBoard(board: Api.Board, taskKey: Api.ItemKey, status: Api.TaskStatus): Api.Board {
   let card: Api.TaskSummary | undefined
   let wrapper: Extract<Api.BoardItem, { kind: "project" }> | undefined
   let crumbs: Api.Breadcrumb = []
@@ -163,16 +159,16 @@ function moveOnBoard(board: Api.Board, taskId: Api.Id, status: Api.TaskStatus): 
   const columns = board.columns.map((column) => {
     const items = column.items.flatMap((item): Api.BoardItem[] => {
       if (item.kind === "task") {
-        if (item.task.id !== taskId) return [item]
+        if (item.task.key !== taskKey) return [item]
         card = item.task
         crumbs = item.breadcrumb
         return []
       }
-      const task = item.tasks.find(({ id }) => id === taskId)
+      const task = item.tasks.find(({ key }) => key === taskKey)
       if (!task) return [item]
       card = task
       wrapper = item
-      const tasks = item.tasks.filter(({ id }) => id !== taskId)
+      const tasks = item.tasks.filter(({ key }) => key !== taskKey)
       return tasks.length ? [{ ...item, tasks }] : []
     })
     return items.length === column.items.length
@@ -189,7 +185,7 @@ function moveOnBoard(board: Api.Board, taskId: Api.Id, status: Api.TaskStatus): 
       const existing =
         host &&
         column.items.find(
-          (item) => item.kind === "project" && item.project.id === host.project.id
+          (item) => item.kind === "project" && item.project.key === host.project.key
         )
       const items: Api.BoardItem[] = !host
         ? [...column.items, { kind: "task", task: moved, breadcrumb: crumbs }]
@@ -218,16 +214,14 @@ type Snapshot = Array<[readonly unknown[], unknown]>
 
 function patchCache(
   client: QueryClient,
-  target: { kind: EntityKind; id: Api.Id },
+  target: Target,
   update: (entity: Json) => Json,
   extra?: (path: string, data: unknown) => unknown
 ) {
   for (const [key, data] of client.getQueriesData({ queryKey: ["api"] })) {
     if (data === undefined) continue
     const path = String(key[1])
-    const root = rootKinds[path.split("/")[1]]
-    const isDetail = /^\/[a-z]+\/\d+$/.test(path)
-    let next = patchEntity(data, isDetail ? root : undefined, target, update)
+    let next = patchEntity(data, undefined, target, update)
     if (extra) next = extra(path, next)
     if (path === "/backlog" && next !== data) next = keepBacklog(next as Api.Backlog)
     if (next !== data) client.setQueryData(key, next)
@@ -282,16 +276,18 @@ function useWrite<TBody, TResult>(
   })
 }
 
-function optimisticUpdate<T extends object>(kind: EntityKind, id: Api.Id) {
+function optimisticUpdate<T extends object>(kind: EntityKind, ref: string) {
   return (client: QueryClient, patch: T) =>
-    patchCache(client, { kind, id }, mergeFields(patch as Json))
+    patchCache(client, { kind, ref }, mergeFields(patch as Json))
 }
+
+const ticketPath = (key: Api.ItemKey) => `/tickets/${key}`
 
 export function useSidebar() {
   return useRead<Api.Sidebar>("/sidebar")
 }
 export function useBoard(
-  filters: { pinned?: boolean; goals?: string | number; space?: string } = {}
+  filters: { pinned?: boolean; goals?: string; space?: string } = {}
 ) {
   return useRead<Api.Board>(withSearch("/board", filters))
 }
@@ -304,14 +300,14 @@ export function useAllItems() {
 export function useGoals(enabled = true) {
   return useRead<Api.GoalsPage>("/goals", enabled)
 }
-export function useGoal(id: Api.Id) {
-  return useRead<Api.GoalDetail>(`/goals/${id}`)
+export function useGoal(key: Api.ItemKey) {
+  return useRead<Api.GoalDetail>(ticketPath(key))
 }
 export function useProjects() {
   return useRead<Api.ProjectOption[]>("/projects")
 }
-export function useProject(id: Api.Id) {
-  return useRead<Api.ProjectDetail>(`/projects/${id}`)
+export function useProject(key: Api.ItemKey) {
+  return useRead<Api.ProjectDetail>(ticketPath(key))
 }
 export function useTaskSearch(q = "", enabled = true) {
   return useRead<Api.TaskOption[]>(withSearch("/tasks/search", { q }), enabled)
@@ -319,41 +315,38 @@ export function useTaskSearch(q = "", enabled = true) {
 export function useEnvironments() {
   return useRead<Api.Environment[]>("/environments")
 }
-export function useComments(kind: Api.CommentableKind, id: Api.Id) {
-  return useRead<Api.Comment[]>(`/${kind}/${id}/comments`)
+export function useComments(key: Api.ItemKey) {
+  return useRead<Api.Comment[]>(`${ticketPath(key)}/comments`)
 }
 
+function useCreateTicket<TBody, TResult>(kind: Api.TicketKind) {
+  return useWrite<TBody, TResult>("POST", "/tickets", { body: (input) => ({ kind, ...input }) })
+}
 export function useCreateGoal() {
-  return useWrite<Api.CreateGoal, Api.Goal>("POST", "/goals")
+  return useCreateTicket<Api.CreateGoal, Api.Goal>("goal")
 }
-export function useUpdateGoal(id: Api.Id) {
-  return useWrite<Api.UpdateGoal, Api.Goal>("PATCH", `/goals/${id}`, {
-    optimistic: optimisticUpdate("goal", id),
+export function useUpdateGoal(key: Api.ItemKey) {
+  return useWrite<Api.UpdateGoal, Api.Goal>("PATCH", ticketPath(key), {
+    optimistic: optimisticUpdate("goal", key),
   })
-}
-export function useDeleteGoal(id: Api.Id) {
-  return useDeleteDetail("goals", id)
 }
 export function useCreateProject() {
-  return useWrite<Api.CreateProject, Api.Project>("POST", "/projects")
+  return useCreateTicket<Api.CreateProject, Api.Project>("project")
 }
-export function useUpdateProject(id: Api.Id) {
-  return useWrite<Api.UpdateProject, Api.Project>("PATCH", `/projects/${id}`, {
-    optimistic: optimisticUpdate("project", id),
+export function useUpdateProject(key: Api.ItemKey) {
+  return useWrite<Api.UpdateProject, Api.Project>("PATCH", ticketPath(key), {
+    optimistic: optimisticUpdate("project", key),
   })
 }
-export function useDeleteProject(id: Api.Id) {
-  return useDeleteDetail("projects", id)
-}
 export function useCreateTask() {
-  return useWrite<Api.CreateTask, Api.Task>("POST", "/tasks")
+  return useCreateTicket<Api.CreateTask, Api.Task>("task")
 }
-function optimisticTask(client: QueryClient, id: Api.Id, patch: Api.UpdateTask) {
+function optimisticTask(client: QueryClient, key: Api.ItemKey, patch: Api.UpdateTask) {
   const { status } = patch
   const merge = mergeFields(patch as Json)
   patchCache(
     client,
-    { kind: "task", id },
+    { kind: "task", ref: key },
     // The server makes a backlog task todo when it is pinned to the Board.
     (task) => {
       const next = merge(task)
@@ -362,87 +355,81 @@ function optimisticTask(client: QueryClient, id: Api.Id, patch: Api.UpdateTask) 
     },
     status &&
       ((path, data) =>
-        path.startsWith("/board") ? moveOnBoard(data as Api.Board, id, status) : data)
+        path.startsWith("/board") ? moveOnBoard(data as Api.Board, key, status) : data)
   )
 }
-export function useUpdateTask(id: Api.Id) {
-  return useWrite<Api.UpdateTask, Api.Task>("PATCH", `/tasks/${id}`, {
-    optimistic: (client, patch) => optimisticTask(client, id, patch),
+export function useUpdateTask(key: Api.ItemKey) {
+  return useWrite<Api.UpdateTask, Api.Task>("PATCH", ticketPath(key), {
+    optimistic: (client, patch) => optimisticTask(client, key, patch),
   })
 }
 export function useUpdateTaskStatus() {
-  return useWrite<{ id: Api.Id; status: Api.TaskStatus }, Api.Task>(
+  return useWrite<{ key: Api.ItemKey; status: Api.TaskStatus }, Api.Task>(
     "PATCH",
-    ({ id }) => `/tasks/${id}`,
+    ({ key }) => ticketPath(key),
     {
       body: ({ status }) => ({ status }),
-      optimistic: (client, { id, status }) => optimisticTask(client, id, { status }),
+      optimistic: (client, { key, status }) => optimisticTask(client, key, { status }),
     }
   )
 }
-export function useDeleteTask(id: Api.Id) {
-  return useDeleteDetail("tasks", id)
+export function useCreateStep(taskKey: Api.ItemKey) {
+  return useWrite<Api.CreateStep, Api.Step>("POST", `${ticketPath(taskKey)}/steps`)
 }
-export function useCreateStep(taskId: Api.Id) {
-  return useWrite<Api.CreateStep, Api.Step>("POST", `/tasks/${taskId}/steps`)
-}
-export function useReorderSteps(taskId: Api.Id) {
-  return useWrite<Api.ReorderSteps, void>("PUT", `/tasks/${taskId}/steps/order`, {
+export function useReorderSteps(taskKey: Api.ItemKey) {
+  return useWrite<Api.ReorderSteps, void>("PUT", `${ticketPath(taskKey)}/steps/order`, {
     optimistic: (client, { step_ids }) =>
-      client.setQueryData<Api.TaskDetail>(["api", `/tasks/${taskId}`], (task) =>
+      client.setQueryData<Api.TaskDetail>(["api", ticketPath(taskKey)], (task) =>
         task && { ...task, steps: step_ids.flatMap((id) => task.steps.filter((step) => step.id === id)) }
       ),
   })
 }
 export function useReorderChildren() {
-  const route = (parent: Api.ParentRef) => `/${parent.kind}s/${parent.id}`
-  return useWrite<{ parent: Api.ParentRef } & Api.ReorderChildren, void>(
+  return useWrite<{ parent: Api.ItemKey } & Api.ReorderChildren, void>(
     "PUT",
-    ({ parent }) => `${route(parent)}/children/order`,
+    ({ parent }) => `${ticketPath(parent)}/children/order`,
     {
-      body: ({ items }) => ({ items }),
-      optimistic: (client, { parent, items }) => {
+      body: ({ keys }) => ({ keys }),
+      optimistic: (client, { parent, keys }) => {
         const order = (nodes: Api.TreeNode[]) =>
-          items.flatMap((item) => nodes.filter((node) => node.kind === item.kind && node.id === item.id))
+          keys.flatMap((key) => nodes.filter((node) => node.key === key))
         // The parent's children can sit at the root of its own page or nested in an ancestor's tree.
         const walk = (nodes: Api.TreeNode[]): Api.TreeNode[] =>
           nodes.map((node) =>
             node.kind !== "project"
               ? node
-              : { ...node, children: parent.kind === "project" && node.id === parent.id ? order(node.children) : walk(node.children) }
+              : { ...node, children: node.key === parent ? order(node.children) : walk(node.children) }
           )
         for (const [key, data] of client.getQueriesData<{ children?: Api.TreeNode[] }>({ queryKey: ["api"] })) {
           const path = String(key[1])
-          if (!data?.children || !/^\/(goals|projects)\/\d+$/.test(path)) continue
-          client.setQueryData(key, { ...data, children: path === route(parent) ? order(data.children) : walk(data.children) })
+          if (!data?.children || !/^\/tickets\/[^/?]+$/.test(path)) continue
+          client.setQueryData(key, { ...data, children: path === ticketPath(parent) ? order(data.children) : walk(data.children) })
         }
       },
     }
   )
 }
-export function useUpdateStep(id: Api.Id) {
+export function useUpdateStep(id: Api.Uuid) {
   return useWrite<Api.UpdateStep, Api.Step>("PATCH", `/steps/${id}`, {
     scope: { id: `step:${id}` },
     optimistic: optimisticUpdate("step", id),
   })
 }
-export function useDeleteStep(id: Api.Id) {
+export function useDeleteStep(id: Api.Uuid) {
   return useWrite<void, void>("DELETE", `/steps/${id}`)
 }
 export function useCreateRoutine() {
-  return useWrite<Api.CreateRoutine, Api.Routine>("POST", "/routines")
+  return useCreateTicket<Api.CreateRoutine, Api.Routine>("routine")
 }
-export function useUpdateRoutine(id: Api.Id) {
-  return useWrite<Api.UpdateRoutine, Api.Routine>("PATCH", `/routines/${id}`, {
-    optimistic: optimisticUpdate("routine", id),
+export function useUpdateRoutine(key: Api.ItemKey) {
+  return useWrite<Api.UpdateRoutine, Api.Routine>("PATCH", ticketPath(key), {
+    optimistic: optimisticUpdate("routine", key),
   })
 }
-export function useDeleteRoutine(id: Api.Id) {
-  return useDeleteDetail("routines", id)
-}
 
-function useDeleteDetail(kind: Api.CommentableKind, id: Api.Id) {
-  const own = `/${kind}/${id}`
+/** Deletes any ticket by key. */
+export function useDeleteTicket(key: Api.ItemKey) {
+  const own = ticketPath(key)
   return useWrite<void, void>("DELETE", own, {
     skipRefetch: (path) => path === own || path.startsWith(`${own}/`) || path.startsWith(`${own}?`),
   })
@@ -463,10 +450,10 @@ export type FocusView = Omit<Api.Focus, "routines" | "rail"> & {
 }
 
 // Pending ticks are projected by the read hooks below; this keeps the answer until the refetch lands.
-function applyTick(client: QueryClient, id: Api.Id, day: Api.DayTick) {
+function applyTick(client: QueryClient, key: Api.ItemKey, day: Api.DayTick) {
   const swap = (tick: unknown) =>
     (tick as Api.DayTick | undefined)?.date === day.date ? day : tick
-  patchCache(client, { kind: "routine", id }, (routine) => ({
+  patchCache(client, { kind: "routine", ref: key }, (routine) => ({
     ...routine,
     ...("today" in routine && { today: swap(routine.today) }),
     ...(Array.isArray(routine.days) && { days: routine.days.map(swap) }),
@@ -474,27 +461,27 @@ function applyTick(client: QueryClient, id: Api.Id, day: Api.DayTick) {
   }))
 }
 
-export function useSetTick(id: Api.Id) {
+export function useSetTick(key: Api.ItemKey) {
   return useWrite<Api.SetTick & { date: Api.DateStr }, Api.DayTick>(
     "PUT",
-    ({ date }) => `/routines/${id}/ticks/${date}`,
+    ({ date }) => `${ticketPath(key)}/ticks/${date}`,
     {
-      mutationKey: ["tick", String(id)],
-      scope: { id: `tick:${id}` },
+      mutationKey: ["tick", key],
+      scope: { id: `tick:${key}` },
       body: ({ value }) => ({ value }),
-      applyResult: (client, day) => applyTick(client, id, day),
+      applyResult: (client, day) => applyTick(client, key, day),
     }
   )
 }
-export function useClearTick(id: Api.Id) {
+export function useClearTick(key: Api.ItemKey) {
   return useWrite<{ date: Api.DateStr }, Api.DayTick>(
     "DELETE",
-    ({ date }) => `/routines/${id}/ticks/${date}`,
+    ({ date }) => `${ticketPath(key)}/ticks/${date}`,
     {
-      mutationKey: ["tick", String(id)],
-      scope: { id: `tick:${id}` },
+      mutationKey: ["tick", key],
+      scope: { id: `tick:${key}` },
       body: () => undefined,
-      applyResult: (client, day) => applyTick(client, id, day),
+      applyResult: (client, day) => applyTick(client, key, day),
     }
   )
 }
@@ -503,7 +490,7 @@ export function useCreateLink() {
   return useWrite<Api.CreateLink, Api.Link>("POST", "/links")
 }
 export function useDeleteLink() {
-  return useWrite<Api.Id, void>("DELETE", (id) => `/links/${id}`, {
+  return useWrite<Api.Uuid, void>("DELETE", (id) => `/links/${id}`, {
     body: () => undefined,
     optimistic: (client, id) => {
       for (const [key, data] of client.getQueriesData<{ links?: Api.Link[] }>({ queryKey: ["api"] }))
@@ -513,16 +500,13 @@ export function useDeleteLink() {
   })
 }
 
-export function useCreateComment(kind: Api.CommentableKind, id: Api.Id) {
-  return useWrite<Api.CreateComment, Api.Comment>(
-    "POST",
-    `/${kind}/${id}/comments`
-  )
+export function useCreateComment(key: Api.ItemKey) {
+  return useWrite<Api.CreateComment, Api.Comment>("POST", `${ticketPath(key)}/comments`)
 }
-export function useUpdateComment(id: Api.Id) {
+export function useUpdateComment(id: Api.Uuid) {
   return useWrite<Api.UpdateComment, Api.Comment>("PATCH", `/comments/${id}`)
 }
-export function useDeleteComment(id: Api.Id) {
+export function useDeleteComment(id: Api.Uuid) {
   return useWrite<void, void>("DELETE", `/comments/${id}`)
 }
 export function useCreateEnvironment() {
@@ -531,13 +515,13 @@ export function useCreateEnvironment() {
     "/environments"
   )
 }
-export function useUpdateEnvironment(id: Api.Id) {
+export function useUpdateEnvironment(id: Api.Uuid) {
   return useWrite<Api.UpdateEnvironment, Api.Environment>(
     "PATCH",
     `/environments/${id}`
   )
 }
-export function useDeleteEnvironment(id: Api.Id) {
+export function useDeleteEnvironment(id: Api.Uuid) {
   return useWrite<void, void>("DELETE", `/environments/${id}`)
 }
 export function useCreateBacklogList() {
@@ -546,23 +530,23 @@ export function useCreateBacklogList() {
     "/backlog/lists"
   )
 }
-export function useUpdateBacklogList(id: Api.Id) {
+export function useUpdateBacklogList(id: Api.Uuid) {
   return useWrite<Api.UpdateBacklogList, Api.BacklogList>(
     "PATCH",
     `/backlog/lists/${id}`
   )
 }
-export function useDeleteBacklogList(id: Api.Id) {
+export function useDeleteBacklogList(id: Api.Uuid) {
   return useWrite<void, void>("DELETE", `/backlog/lists/${id}`)
 }
 export function useParents(
   q: string,
-  options: { kinds?: string; excludeProject?: Api.Id; enabled?: boolean } = {}
+  options: { kinds?: string; exclude?: Api.ItemKey; enabled?: boolean } = {}
 ) {
   const path = withSearch("/parents", {
     q,
     kinds: options.kinds ?? "goal,project",
-    exclude_project: options.excludeProject,
+    exclude: options.exclude,
     limit: 20,
   })
   return useQuery({
@@ -584,13 +568,13 @@ export function useLabels(q: string, enabled: boolean, source = "/labels") {
 }
 export function useMoveBacklogItem() {
   return useWrite<Api.BacklogMove, void>("POST", "/backlog/move", {
-    optimistic: (client, { kind, id, list_id, index }) =>
+    optimistic: (client, { key, list_id, index }) =>
       client.setQueryData<Api.Backlog>(["api", "/backlog"], (data) => {
         if (!data) return data
         let moved: Api.BacklogItem | undefined
         const take = (items: Api.BacklogItem[]) =>
           items.filter((item) => {
-            if (item.kind !== kind || item.id !== id) return true
+            if (item.key !== key) return true
             moved = item
             return false
           })
@@ -603,15 +587,15 @@ export function useMoveBacklogItem() {
   })
 }
 
-export function useTask(id: Api.Id, enabled = true) {
-  return useRead<Api.TaskDetail>(`/tasks/${id}`, enabled)
+export function useTask(key: Api.ItemKey, enabled = true) {
+  return useRead<Api.TaskDetail>(ticketPath(key), enabled)
 }
 
 function usePendingTicks() {
   return useMutationState({
     filters: { mutationKey: ["tick"], status: "pending" },
     select: (mutation) => ({
-      id: Number(mutation.options.mutationKey?.[1]),
+      key: String(mutation.options.mutationKey?.[1]),
       input: mutation.state.variables as {
         date: Api.DateStr
         value?: Api.TickValue
@@ -623,13 +607,13 @@ function usePendingTicks() {
 
 function withTick(
   ticks: ReturnType<typeof usePendingTicks>,
-  id: Api.Id,
+  key: Api.ItemKey,
   day: Api.DayTick,
   today: Api.DateStr,
   scheduledToday: boolean
 ): Api.DayTick {
   const tick = ticks.findLast(
-    ({ id: routineId, input }) => routineId === id && input.date === day.date
+    ({ key: routine, input }) => routine === key && input.date === day.date
   )
   if (!tick) return day
   const value = tick.input.value
@@ -677,23 +661,23 @@ const normalizeFocus = (focus: Api.Focus): FocusView => {
     return { ...row, week: days, today }
   })
   // Focus routines are the rail's routines scheduled today.
-  const todays = new Map(rail.map((row) => [row.id, row.today]))
+  const todays = new Map(rail.map((row) => [row.key, row.today]))
   return {
     ...focus,
     routines: focus.routines.map((group) => ({
       ...group,
-      routines: group.routines.map((row) => ({ ...row, today: todays.get(row.id)! })),
+      routines: group.routines.map((row) => ({ ...row, today: todays.get(row.key)! })),
     })),
     rail: { ...focus.rail, routines: rail },
   }
 }
 
-export function useFocus(filters: { env?: Api.Id; show_done?: boolean } = {}) {
+export function useFocus(filters: { env?: Api.Uuid; show_done?: boolean } = {}) {
   const ticks = usePendingTicks()
   const select = (focus: FocusView) => {
     if (!ticks.length) return focus
     const scheduled = new Set(
-      focus.routines.flatMap((group) => group.routines.map(({ id }) => id))
+      focus.routines.flatMap((group) => group.routines.map(({ key }) => key))
     )
     return {
       ...focus,
@@ -701,7 +685,7 @@ export function useFocus(filters: { env?: Api.Id; show_done?: boolean } = {}) {
         ...group,
         routines: group.routines.map((row) => ({
           ...row,
-          today: withTick(ticks, row.id, row.today, focus.today, true),
+          today: withTick(ticks, row.key, row.today, focus.today, true),
         })),
       })),
       rail: {
@@ -709,7 +693,7 @@ export function useFocus(filters: { env?: Api.Id; show_done?: boolean } = {}) {
         routines: focus.rail.routines.map((row) => ({
           ...row,
           week: row.week.map((day) =>
-            withTick(ticks, row.id, day, focus.today, scheduled.has(row.id))
+            withTick(ticks, row.key, day, focus.today, scheduled.has(row.key))
           ),
         })),
       },
@@ -733,9 +717,9 @@ export function useRoutines() {
         ...group,
         routines: group.routines.map((row) => ({
           ...row,
-          today: withTick(ticks, row.id, row.today, page.today, row.scheduled_today),
+          today: withTick(ticks, row.key, row.today, page.today, row.scheduled_today),
           week: row.week.map((day) =>
-            withTick(ticks, row.id, day, page.today, row.scheduled_today)
+            withTick(ticks, row.key, day, page.today, row.scheduled_today)
           ),
         })),
       })),
@@ -764,7 +748,7 @@ export function scheduledToday(routine: RoutineView) {
   )
 }
 
-export function useRoutine(id: Api.Id) {
+export function useRoutine(key: Api.ItemKey) {
   const ticks = usePendingTicks()
   // The detail carries no date, so the calendar window ends at the server's today from the sidebar.
   const serverToday = useSidebar().data?.today
@@ -774,7 +758,7 @@ export function useRoutine(id: Api.Id) {
     const update = (day: Api.DayTick) =>
       withTick(
         ticks,
-        id,
+        key,
         day,
         routine.today.date,
         scheduled
@@ -786,7 +770,7 @@ export function useRoutine(id: Api.Id) {
     }
   }
   return useRead<RoutineView, Api.RoutineDetail>(
-    `/routines/${id}`,
+    ticketPath(key),
     Boolean(serverToday),
     select,
     (routine) => {

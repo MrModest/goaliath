@@ -16,31 +16,31 @@ import {
   useDeleteBacklogList,
   useUpdateBacklogList,
 } from "@/lib/api"
-import type { BacklogItem, Crumb, Id } from "@/lib/api-types"
+import type { BacklogItem, Crumb, ItemKey, Uuid } from "@/lib/api-types"
 import { DropLine, type Edge } from "@/components/drag"
 import { ItemRowContent } from "@/components/item-row"
 import { InlineName } from "./inline-name"
 import { useListMotion } from "@/lib/motion"
 
-export type List = { id: Id | null; name: string; items: BacklogItem[] }
+export type List = { id: Uuid | null; name: string; items: BacklogItem[] }
 export type GoalGroup = { goal: Crumb | undefined; items: BacklogItem[] }
 export const listKey = (id: List["id"]) => `list-${id ?? "general"}`
 export const sortKey = (id: List["id"]) => `sort-${listKey(id)}`
-export const itemKey = ({ kind, id }: BacklogItem) => `${kind}-${id}`
-export const goalKey = (id: List["id"], goalId: Id | undefined) =>
-  `goal-${listKey(id)}-${goalId ?? "none"}`
+export const itemKey = ({ key }: BacklogItem) => key
+export const goalKey = (id: List["id"], goal: ItemKey | undefined) =>
+  `goal-${listKey(id)}-${goal ?? "none"}`
 export const goalOf = (item: BacklogItem) =>
   item.breadcrumb.find(({ kind }) => kind === "goal")
 
 export function groupByGoal(full: BacklogItem[], shown: BacklogItem[]) {
-  const groups = new Map<Id | undefined, GoalGroup>()
+  const groups = new Map<ItemKey | undefined, GoalGroup>()
   const visible = new Set(shown)
   // Filtered rows still determine each goal's first position in the manual order.
   for (const item of full) {
     const goal = goalOf(item)
-    const group = groups.get(goal?.id) ?? { goal, items: [] }
+    const group = groups.get(goal?.key) ?? { goal, items: [] }
     if (visible.has(item)) group.items.push(item)
-    groups.set(goal?.id, group)
+    groups.set(goal?.key, group)
   }
   return [...groups.values()]
     .filter(({ items }) => items.length > 0)
@@ -102,7 +102,7 @@ export function BacklogList({
         <ul ref={rows}>
           {groups
             ? groups.map((group) => (
-                <Fragment key={goalKey(list.id, group.goal?.id)}>
+                <Fragment key={goalKey(list.id, group.goal?.key)}>
                   <GoalHeading listId={list.id} group={group} />
                   {group.items.map(renderRow)}
                 </Fragment>
@@ -150,14 +150,14 @@ export function BacklogList({
 
 function GoalHeading({ listId, group: { goal, items } }: { listId: List["id"]; group: GoalGroup }) {
   const { setNodeRef } = useDroppable({
-    id: goalKey(listId, goal?.id),
+    id: goalKey(listId, goal?.key),
     data: { backlogListKey: listKey(listId) },
   })
   return (
     <li ref={setNodeRef} className="flex items-center gap-2 border-t border-border bg-muted/30 px-3 py-1.5">
       <h3 className="min-w-0 text-sm font-medium wrap-anywhere">
         {goal ? (
-          <Link to="/goals/$goalId" params={{ goalId: String(goal.id) }} className="hover:underline">
+          <Link to="/goals/$goalId" params={{ goalId: goal.key }} className="hover:underline">
             {goal.name}
           </Link>
         ) : "No goal"}
@@ -169,7 +169,7 @@ function GoalHeading({ listId, group: { goal, items } }: { listId: List["id"]; g
   )
 }
 
-function ListTitle({ id, name }: { id: Id; name: string }) {
+function ListTitle({ id, name }: { id: Uuid; name: string }) {
   const [renaming, setRenaming] = useState(false)
   const update = useUpdateBacklogList(id)
   const remove = useDeleteBacklogList(id)

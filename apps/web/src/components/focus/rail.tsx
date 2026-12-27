@@ -45,11 +45,11 @@ export function FocusRail({
               ))}
             </div>
             <ul className="focus-week">
-              {rail.routines.map(({ id, name, week }) => (
-                <li key={id} className="focus-week-row">
+              {rail.routines.map(({ key, name, week }) => (
+                <li key={key} className="focus-week-row">
                   <Link
                     to="/routines/$routineId"
-                    params={{ routineId: String(id) }}
+                    params={{ routineId: key }}
                     title={name}
                   >
                     {name}
@@ -96,7 +96,7 @@ export function FocusRail({
               <li key={step.id}>
                 <Link
                   to="/tasks/$taskId"
-                  params={{ taskId: String(step.task.id) }}
+                  params={{ taskId: step.task.key }}
                 >
                   {step.text}
                 </Link>

@@ -2,7 +2,7 @@ import { useRef } from "react"
 import { useNavigate } from "@tanstack/react-router"
 import { Button } from "@workspace/ui/components/button"
 import { toast } from "sonner"
-import type { useDeleteGoal } from "@/lib/api"
+import type { useDeleteTicket } from "@/lib/api"
 import type { ParentRef } from "@/lib/api-types"
 import type { ItemKind } from "@/components/kind-icon"
 
@@ -10,7 +10,7 @@ export type DetailDeletion = {
   kind: ItemKind
   name: string
   parent?: ParentRef | null
-  mutation: ReturnType<typeof useDeleteGoal>
+  mutation: ReturnType<typeof useDeleteTicket>
 }
 
 const contents = {
@@ -39,13 +39,13 @@ export function DeleteMenu({ kind, name, parent, mutation }: DetailDeletion) {
         if (parent?.kind === "goal")
           return navigate({
             to: "/goals/$goalId",
-            params: { goalId: String(parent.id) },
+            params: { goalId: parent.key },
             replace: true,
           })
         if (parent?.kind === "project")
           return navigate({
             to: "/projects/$projectId",
-            params: { projectId: String(parent.id) },
+            params: { projectId: parent.key },
             replace: true,
           })
         return navigate({ to: "/goals", replace: true })

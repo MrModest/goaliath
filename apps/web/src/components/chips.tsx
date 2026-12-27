@@ -88,7 +88,7 @@ export function StepPreview({
   today,
   environments,
 }: {
-  step: { due: DateStr | null; environment_ids: number[] }
+  step: { due: DateStr | null; environment_ids: string[] }
   today: DateStr
   environments: readonly Environment[]
 }) {

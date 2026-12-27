@@ -15,7 +15,7 @@ import {
   SelectLabel,
   SelectTrigger,
 } from "@workspace/ui/components/select"
-import type { DateStr, Environment, Id } from "@/lib/api-types"
+import type { DateStr, Environment, Uuid } from "@/lib/api-types"
 import { DueChip } from "./chips"
 import { EnvironmentIcon } from "./environment-icon"
 
@@ -250,8 +250,8 @@ export function EnvMultiSelect({
   environments,
   variant = "field",
 }: {
-  value: Id[]
-  onChange: (value: Id[]) => void
+  value: Uuid[]
+  onChange: (value: Uuid[]) => void
   environments: readonly Environment[]
   variant?: "field" | "chip"
 }) {
@@ -261,7 +261,10 @@ export function EnvMultiSelect({
     <Select
       multiple
       value={value}
-      onValueChange={(next) => onChange((next as Id[]).toSorted((a, b) => a - b))}
+      onValueChange={(next) =>
+        // Keep the environment list's order.
+        onChange(environments.map(({ id }) => id).filter((id) => (next as Uuid[]).includes(id)))
+      }
     >
       <SelectTrigger
         variant={variant === "chip" ? "bare" : "default"}

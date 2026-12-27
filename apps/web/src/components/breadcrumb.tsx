@@ -1,14 +1,15 @@
-import { Link } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import type { Breadcrumb as Crumbs } from "@/lib/api-types"
 import { KindIcon } from "./kind-icon"
+import { TicketLink } from "./ticket-link"
 
 export function Breadcrumb({ items }: { items: Crumbs }) {
   if (!items.length) return null
   return (
     <nav className="breadcrumb" aria-label="Breadcrumb">
       <ol>
-        {items.map(({ kind, id, name }, index) => {
+        {items.map((crumb, index) => {
+          const { kind, key, name } = crumb
           const label = (
             <>
               <KindIcon kind={kind} size={13} />
@@ -16,20 +17,9 @@ export function Breadcrumb({ items }: { items: Crumbs }) {
             </>
           )
           return (
-            <li key={`${kind}:${id}`}>
+            <li key={key}>
               {index > 0 && <ChevronRight size={12} aria-hidden="true" />}
-              {kind === "goal" ? (
-                <Link to="/goals/$goalId" params={{ goalId: String(id) }}>
-                  {label}
-                </Link>
-              ) : (
-                <Link
-                  to="/projects/$projectId"
-                  params={{ projectId: String(id) }}
-                >
-                  {label}
-                </Link>
-              )}
+              <TicketLink ticket={crumb}>{label}</TicketLink>
             </li>
           )
         })}

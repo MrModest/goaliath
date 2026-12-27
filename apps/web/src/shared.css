@@ -100,11 +100,6 @@
   color: var(--tone, light-dark(oklch(0.4 0 0), oklch(0.82 0 0)));
   background: color-mix(in oklch, var(--tone, var(--muted-foreground)) 20%, transparent);
 }
-.status-badge[data-status="draft"] {
-  border-color: color-mix(in oklch, var(--muted-foreground) 60%, transparent);
-  border-style: dashed;
-  background: transparent;
-}
 .status-badge[data-status="backlog"] {
   color: var(--muted-foreground);
   background: color-mix(in oklch, var(--muted-foreground) 10%, transparent);

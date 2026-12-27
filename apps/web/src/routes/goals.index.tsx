@@ -47,7 +47,7 @@ function GoalsPage() {
               <span>{group(status).length}</span>
             </h2>
             {group(status).map((goal) => (
-              <Goal key={goal.id} goal={goal} dataUpdatedAt={dataUpdatedAt} />
+              <Goal key={goal.key} goal={goal} dataUpdatedAt={dataUpdatedAt} />
             ))}
           </section>
         ))}
@@ -58,7 +58,7 @@ function GoalsPage() {
             <span>{data.no_goal.length}</span>
           </h2>
           {data.no_goal.map((project) => (
-            <GoallessProject key={project.id} project={project} />
+            <GoallessProject key={project.key} project={project} />
           ))}
         </section>
       )}
@@ -71,7 +71,7 @@ function GoalsPage() {
             <span>{closed.length}</span>
           </summary>
           {closed.map((goal) => (
-            <Goal key={goal.id} goal={goal} dataUpdatedAt={dataUpdatedAt} />
+            <Goal key={goal.key} goal={goal} dataUpdatedAt={dataUpdatedAt} />
           ))}
         </details>
       )}
@@ -99,7 +99,7 @@ function NewGoal({ close }: { close: () => void }) {
           try {
             const goal = await create.mutateAsync({ name: name.trim(), labels })
             close()
-            void navigate({ to: "/goals/$goalId", params: { goalId: String(goal.id) } })
+            void navigate({ to: "/goals/$goalId", params: { goalId: goal.key } })
           } catch {
             // The mutation error is shown below.
           }
@@ -135,7 +135,7 @@ function NewGoal({ close }: { close: () => void }) {
 }
 
 function Goal({ goal, dataUpdatedAt }: { goal: GoalRow; dataUpdatedAt: number }) {
-  const update = useUpdateGoal(goal.id)
+  const update = useUpdateGoal(goal.key)
   const days = Math.max(
     0,
     Math.floor((dataUpdatedAt - Date.parse(goal.last_activity)) / 86_400_000)
@@ -147,7 +147,7 @@ function Goal({ goal, dataUpdatedAt }: { goal: GoalRow; dataUpdatedAt: number })
           <Link
             className="flex min-w-0 items-center gap-2 font-medium hover:underline"
             to="/goals/$goalId"
-            params={{ goalId: String(goal.id) }}
+            params={{ goalId: goal.key }}
           >
             <KindIcon kind="goal" />
             <ItemKey value={goal.key} />
@@ -178,14 +178,14 @@ function Goal({ goal, dataUpdatedAt }: { goal: GoalRow; dataUpdatedAt: number })
 }
 
 function GoallessProject({ project }: { project: ProjectSummary }) {
-  const update = useUpdateProject(project.id)
+  const update = useUpdateProject(project.key)
   return (
     <div className="list-row grid grid-cols-[minmax(0,1fr)_110px_32px] items-center gap-3 md:grid-cols-[minmax(0,2fr)_150px_minmax(0,1fr)_100px_40px]">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Link
           className="flex min-w-0 items-center gap-2 font-medium hover:underline"
           to="/projects/$projectId"
-          params={{ projectId: String(project.id) }}
+          params={{ projectId: project.key }}
         >
           <KindIcon kind="project" />
           <ItemKey value={project.key} />

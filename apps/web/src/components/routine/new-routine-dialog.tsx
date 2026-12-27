@@ -52,7 +52,7 @@ export function NewRoutineDialog() {
             create.mutate(
               {
                 name: name.trim(),
-                parent: { kind: parent.kind, id: parent.id },
+                parent: parent.key,
                 weekdays,
                 every_n_weeks: interval,
               },

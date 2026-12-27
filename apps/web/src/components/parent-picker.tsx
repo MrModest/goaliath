@@ -14,47 +14,48 @@ import {
 } from "@workspace/ui/components/combobox"
 import { cn } from "@workspace/ui/lib/utils"
 import { useParents } from "@/lib/api"
-import type { Id, LinkableKind, ParentOption } from "@/lib/api-types"
+import type { ItemKey as Key, ParentOption, TicketKind } from "@/lib/api-types"
 import { ItemKey } from "./item-key"
 import { KindIcon } from "./kind-icon"
 
 /** What the trigger shows: a breadcrumb crumb or a picked option. */
-export interface ParentChoice<K extends LinkableKind = "goal" | "project"> {
+export interface ParentChoice<K extends TicketKind = "goal" | "project"> {
   kind: K
-  id: Id
+  key: Key
   name: string
 }
 
-const plurals = { goal: "Goals", project: "Projects", task: "Tasks" }
+const plurals = { goal: "Goals", project: "Projects", task: "Tasks", routine: "Routines" }
 /** "goals, projects and tasks" */
-const kindList = (kinds: readonly LinkableKind[]) =>
+const kindList = (kinds: readonly TicketKind[]) =>
   kinds
     .map((kind) => plurals[kind].toLowerCase())
     .join(", ")
     .replace(/, ([^,]*)$/, " and $1")
 
 type Item = ParentOption | typeof none
-const none = { kind: "none", id: 0, name: "No parent", path: "", color: null } as const
+const none = { kind: "none", key: "", name: "No parent", path: "" } as const
 
-const same = (a: { kind: string; id: Id } | null, b: { kind: string; id: Id } | null) =>
-  a?.kind === b?.kind && a?.id === b?.id
+const same = (a: { key: Key } | null, b: { key: Key } | null) => a?.key === b?.key
 
 /** Searchable async picker over GET /api/parents, grouped by kind (Goals / Projects by default). */
-export function ParentPicker<K extends LinkableKind = "goal" | "project">({
+export function ParentPicker<K extends TicketKind = "goal" | "project">({
   value,
   onChange,
   kinds = ["goal", "project"] as K[],
   allowNone = false,
-  excludeProject,
+  exclude,
   disabled,
   label = "Parent",
   className,
 }: {
   value: ParentChoice<K> | null
-  onChange: (parent: { kind: K; id: Id } | null, choice: ParentChoice<K> | null) => void
+  /** `key` is the picked ticket's key, null for "No parent". */
+  onChange: (key: Key | null, choice: ParentChoice<K> | null) => void
   kinds?: readonly K[]
   allowNone?: boolean
-  excludeProject?: Id
+  /** Leave out this ticket and everything under it. */
+  exclude?: Key
   disabled?: boolean
   label?: string
   className?: string
@@ -69,7 +70,7 @@ export function ParentPicker<K extends LinkableKind = "goal" | "project">({
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
   const [query] = useDebouncedValue(search.trim(), { wait: 150 })
-  const parents = useParents(query, { kinds: kinds.join(","), excludeProject, enabled: open })
+  const parents = useParents(query, { kinds: kinds.join(","), exclude, enabled: open })
   const names = kindList(kinds)
 
   const groups = useMemo(() => {
@@ -84,7 +85,7 @@ export function ParentPicker<K extends LinkableKind = "goal" | "project">({
   }, [parents.data, allowNone, kinds])
 
   const selected: Item | null = shown
-    ? { ...shown, key: "", color: null, path: "" }
+    ? { ...shown, path: "" }
     : allowNone
       ? none
       : null
@@ -110,9 +111,9 @@ export function ParentPicker<K extends LinkableKind = "goal" | "project">({
         const choice =
           item.kind === "none"
             ? null
-            : { kind: item.kind as K, id: item.id, name: item.name }
+            : { kind: item.kind as K, key: item.key, name: item.name }
         setShown(choice)
-        onChange(choice && { kind: choice.kind, id: choice.id }, choice)
+        onChange(choice && choice.key, choice)
       }}
     >
       <ComboboxTrigger
@@ -145,7 +146,7 @@ export function ParentPicker<K extends LinkableKind = "goal" | "project">({
               {group.value && <ComboboxLabel>{group.value}</ComboboxLabel>}
               <ComboboxCollection>
                 {(item: Item) => (
-                  <ComboboxItem key={`${item.kind}:${item.id}`} value={item}>
+                  <ComboboxItem key={item.key || "none"} value={item}>
                     {item.kind === "none" ? (
                       <span className="text-muted-foreground">No parent</span>
                     ) : (

@@ -12,6 +12,7 @@ import {
   PropRow,
   StatusSelect,
   Title,
+  useTicketRoute,
 } from "@/components/detail"
 import { ParentPicker } from "@/components"
 import { ScheduleEditor } from "@/components/routine/schedule-editor"
@@ -22,7 +23,7 @@ import {
 } from "@/components/routine/week-grid"
 import {
   scheduledToday,
-  useDeleteRoutine,
+  useDeleteTicket,
   useRoutine,
   useSetTick,
   useUpdateRoutine,
@@ -40,11 +41,12 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
 })
 
 function RoutinePage() {
-  const id = Number(Route.useParams().routineId)
-  const { data: routine, error } = useRoutine(id)
-  const update = useUpdateRoutine(id)
-  const remove = useDeleteRoutine(id)
-  const tick = useSetTick(id)
+  const key = Route.useParams().routineId
+  const { data, error } = useRoutine(key)
+  const routine = useTicketRoute("routine", data)
+  const update = useUpdateRoutine(key)
+  const remove = useDeleteTicket(key)
+  const tick = useSetTick(key)
   if (!routine)
     return <p className="p-5">{error?.message ?? "Loading routine…"}</p>
 
@@ -82,7 +84,7 @@ function RoutinePage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <KindIcon kind="routine" size={24} />
             <Title
-              key={id}
+              key={key}
               name={routine.name}
               onSave={(name) => update.mutateAsync({ name })}
             />
@@ -111,7 +113,7 @@ function RoutinePage() {
         <PropertiesPanel>
           <PropRow label="Status">{status}</PropRow>
           <ScheduleEditor
-            key={`${id}:${routine.weekdays.join()}:${routine.every_n_weeks}:${routine.time}`}
+            key={`${key}:${routine.weekdays.join()}:${routine.every_n_weeks}:${routine.time}`}
             routine={routine}
             saving={update.isPending}
             onSave={(patch) => update.mutate(patch)}
@@ -141,7 +143,7 @@ function RoutinePage() {
           </PropRow>
         </PropertiesPanel>
       }
-      comments={<Comments key={id} kind="routines" id={id} />}
+      comments={<Comments key={key} ticket={key} />}
     >
       {today.value === "success" ? (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-sm">
@@ -219,7 +221,7 @@ function RoutinePage() {
         <WeekGridLegend />
       </section>
       <MarkdownEditor
-        key={id}
+        key={key}
         value={routine.description}
         onSave={(description) => update.mutateAsync({ description })}
       />

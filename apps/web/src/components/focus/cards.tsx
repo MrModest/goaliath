@@ -4,6 +4,7 @@ import { Check, X } from "lucide-react"
 import { toast } from "sonner"
 import {
   Breadcrumb,
+  TicketLink,
   DueChip,
   EnvChip,
   KindIcon,
@@ -33,7 +34,7 @@ type ErrorHandler = (error: Error) => void
 
 function FocusStepRow({
   step,
-  taskId,
+  taskKey,
   today,
   environments,
   showDone,
@@ -41,7 +42,7 @@ function FocusStepRow({
   onError,
 }: {
   step: FocusStep
-  taskId: number
+  taskKey: string
   today: DateStr
   environments: Environment[]
   showDone: boolean
@@ -117,7 +118,7 @@ function FocusStepRow({
           )
         }
       />
-      <Link className="focus-step-text" to="/tasks/$taskId" params={{ taskId: String(taskId) }} hash={`step-${step.id}`}>{step.text}</Link>
+      <Link className="focus-step-text" to="/tasks/$taskId" params={{ taskId: taskKey }} hash={`step-${step.id}`}>{step.text}</Link>
       <div className="focus-step-meta">
         {environments.map((environment) => (
           <EnvChip key={environment.id} environment={environment} />
@@ -170,7 +171,7 @@ export function FocusTaskCard({
         <div className="focus-card-title">
           <KindIcon kind="task" />
           <h3>
-            <Link to="/tasks/$taskId" params={{ taskId: String(task.id) }}>
+            <Link to="/tasks/$taskId" params={{ taskId: task.key }}>
               {task.name}
             </Link>
           </h3>
@@ -186,7 +187,7 @@ export function FocusTaskCard({
           <FocusStepRow
             key={step.id}
             step={step}
-            taskId={task.id}
+            taskKey={task.key}
             today={today}
             environments={environments.filter(({ id }) =>
               step.environment_ids.includes(id)
@@ -216,15 +217,15 @@ function FocusRoutineRow({
   showDone: boolean
   onError: ErrorHandler
 }) {
-  const setTick = useSetTick(routine.id)
-  const clearTick = useClearTick(routine.id)
+  const setTick = useSetTick(routine.key)
+  const clearTick = useClearTick(routine.key)
   const { date, ticked_at } = routine.today
   // A routine about to leave Focus shows its new state briefly, then collapses out.
   const [preview, setPreview] = useState<TickValue>()
   const value = preview ?? routine.today.value
   const checked = value === "success"
   const failed = value === "fail"
-  const id = `focus-tick-${routine.id}`
+  const id = `focus-tick-${routine.key}`
 
   function undo() {
     void clearTick.mutateAsync({ date }).catch(onError)
@@ -284,7 +285,7 @@ function FocusRoutineRow({
         <Link
           className="focus-routine-name"
           to="/routines/$routineId"
-          params={{ routineId: String(routine.id) }}
+          params={{ routineId: routine.key }}
         >
           {routine.name}
         </Link>
@@ -347,29 +348,19 @@ export function FocusRoutineCard({
     <article className="focus-card">
       <header className="focus-card-header">
         <div className="focus-card-title">
-          <KindIcon kind={parent.kind} />
+          <KindIcon kind={parent?.kind ?? "routine"} />
           <h3>
-            {parent.kind === "goal" ? (
-              <Link to="/goals/$goalId" params={{ goalId: String(parent.id) }}>
-                {parent.name}
-              </Link>
-            ) : (
-              <Link
-                to="/projects/$projectId"
-                params={{ projectId: String(parent.id) }}
-              >
-                {parent.name}
-              </Link>
-            )}
+            {/* A routine whose parent was removed outside the API has none. */}
+            {parent ? <TicketLink ticket={parent}>{parent.name}</TicketLink> : "No parent"}
           </h3>
-          <StatusBadge status={parent.status} />
+          {parent && <StatusBadge status={parent.status} />}
         </div>
         <Breadcrumb items={group.breadcrumb} />
       </header>
       <ul ref={list}>
         {routines.map((routine) => (
           <FocusRoutineRow
-            key={routine.id}
+            key={routine.key}
             routine={routine}
             showDone={showDone}
             onError={onError}

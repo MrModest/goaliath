@@ -25,32 +25,33 @@ import { reducedMotion } from "@/lib/motion"
 
 const desktopQuery = "(min-width: 48rem)"
 
-function goalIds(value: unknown) {
-  if (typeof value !== "string" && typeof value !== "number") return []
+/** Goal keys from the `goals` search param, such as "G-1,G-4". Anything else (old numeric ids) is dropped. */
+function goalKeys(value: unknown) {
+  if (typeof value !== "string") return []
   return [
     ...new Set(
-      String(value)
+      value
         .split(",")
-        .filter((id) => /^\d+$/.test(id))
-        .map(Number)
-        .filter((id) => Number.isSafeInteger(id) && id > 0)
+        .map((key) => key.trim().toUpperCase())
+        .filter((key) => /^[A-Z]+-[1-9]\d*$/.test(key))
     ),
   ]
 }
 
-function goalParam(ids: number[]) {
-  if (ids.length <= 1) return ids[0]
-  return ids.toSorted((a, b) => a - b).join(",")
+const keyNumber = (key: string) => Number(key.split("-")[1])
+
+function goalParam(keys: string[]) {
+  return keys.length ? keys.toSorted((a, b) => keyNumber(a) - keyNumber(b)).join(",") : undefined
 }
 
 export const Route = createFileRoute("/board")({
   validateSearch: (
     search: Record<string, unknown>
-  ): { pinned?: 0 | 1; goals?: number | string; space?: string; column?: BoardColumnId } => {
+  ): { pinned?: 0 | 1; goals?: string; space?: string; column?: BoardColumnId } => {
     const { pinned, goals, space, column } = search
     return {
       pinned: pinned === 0 || pinned === 1 ? pinned : undefined,
-      goals: goalParam(goalIds(goals)),
+      goals: goalParam(goalKeys(goals)),
       space: typeof space === "string" && space.trim() ? space.trim() : undefined,
       column:
         typeof column === "string" && Object.hasOwn(columnLabels, column)
@@ -65,13 +66,13 @@ function BoardPage() {
   const { pinned, goals, space, column: searchColumn } = Route.useSearch()
   const navigate = Route.useNavigate()
   const pinnedOnly = pinned !== 0
-  const selectedGoals = goalIds(goals)
+  const selectedGoals = goalKeys(goals)
   const board = useBoard({ pinned: pinnedOnly ? undefined : false, goals, space })
   const [selected, setSelected] = useState(0)
   const [desktop, setDesktop] = useState(() => matchMedia(desktopQuery).matches)
   const scroller = useRef<HTMLDivElement>(null)
   const indicator = useRef<HTMLSpanElement>(null)
-  const [landing, setLanding] = useState<{ id: number; to: BoardColumnId }>()
+  const [landing, setLanding] = useState<{ key: string; to: BoardColumnId }>()
   const move = useUpdateTaskStatus()
   const columns = board.data?.columns ?? []
   const today = board.data?.today
@@ -172,7 +173,7 @@ function BoardPage() {
             <span className="hidden md:inline">Pinned only</span>
           </Button>
           <BoardGoalPicker
-            ids={selectedGoals}
+            keys={selectedGoals}
             onChange={(ids) =>
               void navigate({
                 resetScroll: false,
@@ -250,16 +251,16 @@ function BoardPage() {
             onDragEnd={({ active, over }) => {
               const target = columns.find(({ id }) => id === over?.id)
               if (!target) return
-              const taskId = Number(active.id)
+              const taskKey = String(active.id)
               const alreadyInTarget = target.items.some((item) =>
                 item.kind === "task"
-                  ? item.task.id === taskId
-                  : item.tasks.some(({ id }) => id === taskId)
+                  ? item.task.key === taskKey
+                  : item.tasks.some(({ key }) => key === taskKey)
               )
               if (alreadyInTarget) return
-              setLanding({ id: taskId, to: target.id })
+              setLanding({ key: taskKey, to: target.id })
               move.mutate(
-                { status: columnStatuses[target.id][0], id: taskId },
+                { status: columnStatuses[target.id][0], key: taskKey },
                 { onSettled: () => setLanding(undefined) }
               )
             }}
@@ -290,11 +291,9 @@ function BoardPage() {
                   mobile={!desktop}
                   inactive={!desktop && selected !== index}
                   today={today}
-                  changeStatus={(status, taskId) =>
-                    move.mutate({ status, id: taskId })
-                  }
+                  changeStatus={(status, key) => move.mutate({ status, key })}
                   hiddenTask={
-                    landing && landing.to !== column.id ? landing.id : undefined
+                    landing && landing.to !== column.id ? landing.key : undefined
                   }
                 />
               ))}

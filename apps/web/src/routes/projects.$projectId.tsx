@@ -15,18 +15,20 @@ import {
   PropRow,
   StatusSelect,
   Title,
+  useTicketRoute,
 } from "@/components/detail"
-import { useDeleteProject, useProject, useUpdateProject } from "@/lib/api"
+import { useDeleteTicket, useProject, useUpdateProject } from "@/lib/api"
 
 export const Route = createFileRoute("/projects/$projectId")({
   component: ProjectPage,
 })
 
 function ProjectPage() {
-  const id = Number(Route.useParams().projectId)
-  const { data: project, error } = useProject(id)
-  const update = useUpdateProject(id)
-  const remove = useDeleteProject(id)
+  const key = Route.useParams().projectId
+  const { data, error } = useProject(key)
+  const project = useTicketRoute("project", data)
+  const update = useUpdateProject(key)
+  const remove = useDeleteTicket(key)
   if (!project)
     return <p className="p-8 text-sm text-muted-foreground">{error ? String(error) : "Loading…"}</p>
 
@@ -58,7 +60,7 @@ function ProjectPage() {
           <KindIcon kind="project" size={24} />
           <ItemKey value={project.key} copy />
           <Title
-            key={id}
+            key={key}
             name={project.name}
             onSave={(name) => update.mutateAsync({ name })}
           />
@@ -73,7 +75,7 @@ function ProjectPage() {
       }
       description={
         <MarkdownEditor
-          key={id}
+          key={key}
           value={project.description}
           onSave={(description) => update.mutateAsync({ description })}
         />
@@ -89,7 +91,7 @@ function ProjectPage() {
             <ParentPicker
               value={project.parent && (project.breadcrumb.at(-1) ?? null)}
               allowNone
-              excludeProject={id}
+              exclude={key}
               onChange={(parent) => update.mutate({ parent })}
               className="w-full"
             />
@@ -111,7 +113,7 @@ function ProjectPage() {
           </PropRow>
         </PropertiesPanel>
       }
-      comments={<Comments key={id} kind="projects" id={id} />}
+      comments={<Comments key={key} ticket={key} />}
     >
       <div className="mb-6 max-w-sm">
         <ProgressBar progress={project.progress} />
@@ -120,9 +122,9 @@ function ProjectPage() {
           {project.pinned_step_count} steps pinned to Focus
         </p>
       </div>
-      <Contents parent={{ kind: "project", id }} nodes={project.children} />
-      <AddChild parent={{ kind: "project", id }} />
-      <Links owner={{ kind: "project", id }} links={project.links} />
+      <Contents parent={key} nodes={project.children} />
+      <AddChild parent={key} />
+      <Links owner={key} links={project.links} />
     </DetailLayout>
   )
 }

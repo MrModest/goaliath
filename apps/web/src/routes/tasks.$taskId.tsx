@@ -13,10 +13,11 @@ import {
   PropRow,
   StatusSelect,
   Title,
+  useTicketRoute,
 } from "@/components/detail"
 import { StepChecklist } from "@/components/task/step-checklist"
 import {
-  useDeleteTask,
+  useDeleteTicket,
   useEnvironments,
   useSidebar,
   useTask,
@@ -26,12 +27,13 @@ import {
 export const Route = createFileRoute("/tasks/$taskId")({ component: TaskPage })
 
 function TaskPage() {
-  const id = Number(Route.useParams().taskId)
-  const { data: task, error } = useTask(id)
+  const key = Route.useParams().taskId
+  const { data, error } = useTask(key)
+  const task = useTicketRoute("task", data)
   const environments = useEnvironments()
   const sidebar = useSidebar()
-  const update = useUpdateTask(id)
-  const remove = useDeleteTask(id)
+  const update = useUpdateTask(key)
+  const remove = useDeleteTicket(key)
   if (!task) return <p className="p-5">{error?.message ?? "Loading task…"}</p>
 
   const status = (
@@ -71,7 +73,7 @@ function TaskPage() {
               <KindIcon kind="task" size={24} />
               <ItemKey value={task.key} copy />
               <Title
-                key={id}
+                key={key}
                 name={task.name}
                 onSave={(name) => update.mutateAsync({ name })}
               />
@@ -88,7 +90,7 @@ function TaskPage() {
       }
       description={
         <MarkdownEditor
-          key={id}
+          key={key}
           value={task.description}
           onSave={(description) => update.mutateAsync({ description })}
         />
@@ -137,11 +139,11 @@ function TaskPage() {
           </PropRow>
         </PropertiesPanel>
       }
-      comments={<Comments key={id} kind="tasks" id={id} />}
+      comments={<Comments key={key} ticket={key} />}
     >
       {environments.data && sidebar.data ? (
         <StepChecklist
-          key={id}
+          key={key}
           task={task}
           environments={environments.data}
           today={sidebar.data.today}
@@ -153,7 +155,7 @@ function TaskPage() {
             "Loading steps…"}
         </p>
       )}
-      <Links owner={{ kind: "task", id }} links={task.links} />
+      <Links owner={key} links={task.links} />
     </DetailLayout>
   )
 }
