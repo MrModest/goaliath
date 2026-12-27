@@ -155,7 +155,7 @@ function TaskPage() {
             "Loading steps…"}
         </p>
       )}
-      <Links owner={key} links={task.links} />
+      <Links key={key} owner={key} links={task.links} />
     </DetailLayout>
   )
 }

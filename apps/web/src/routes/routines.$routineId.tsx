@@ -6,6 +6,7 @@ import {
   Comments,
   DetailLayout,
   KindIcon,
+  Links,
   MarkdownEditor,
   PinButton,
   PropertiesPanel,
@@ -14,7 +15,7 @@ import {
   Title,
   useTicketRoute,
 } from "@/components/detail"
-import { ParentPicker } from "@/components"
+import { LabelPicker, ParentPicker } from "@/components"
 import { ScheduleEditor } from "@/components/routine/schedule-editor"
 import {
   tickLabels,
@@ -138,6 +139,18 @@ function RoutinePage() {
             {tickLabels[today.value]}
             {tickTime && ` · ${tickTime}`}
           </PropRow>
+          <PropRow label="Labels">
+            <LabelPicker inlineEdit value={routine.labels} onChange={(labels) => update.mutate({ labels })} />
+          </PropRow>
+          <PropRow label="Spaces">
+            <LabelPicker
+              inlineEdit
+              kind="space"
+              value={routine.spaces}
+              inherited={routine.inherited_spaces}
+              onChange={(spaces) => update.mutate({ spaces })}
+            />
+          </PropRow>
           <PropRow label="Created">
             {new Date(routine.created_at).toLocaleDateString()}
           </PropRow>
@@ -225,6 +238,7 @@ function RoutinePage() {
         value={routine.description}
         onSave={(description) => update.mutateAsync({ description })}
       />
+      <Links key={key} owner={key} links={routine.links} />
     </DetailLayout>
   )
 }

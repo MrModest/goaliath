@@ -334,6 +334,7 @@ export interface RoutineDetail extends Routine, SpacesDetail {
 | PATCH | `/api/backlog/lists/:id` | `UpdateBacklogList` | `BacklogList` |
 | DELETE | `/api/backlog/lists/:id` | | 204 (see below) |
 | POST | `/api/backlog/move` | `BacklogMove` | 204 |
+| GET | `/api/links/targets?q=<text>&limit=20` | | `Parents` (all params optional) |
 | POST | `/api/links` | `CreateLink` | `Link` as `from` reads it (see Links) |
 | DELETE | `/api/links/:id` | | 204 |
 
@@ -391,11 +392,13 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 ### Parent search
 
 - `q` defaults to an empty string. Match a case-insensitive substring in the ticket's name or path. A `q` that is a key (see Ticket keys) also matches the goal or project with that number, ranked first.
-- `kinds` defaults to `goal,project`. Pass a comma-separated subset of `goal`, `project` and `task`; the link picker asks for all three. Tasks get the same `path` as projects. `exclude` takes a key and removes that ticket and all its descendants.
+- `kinds` defaults to `goal,project`. Pass a comma-separated subset of `goal`, `project` and `task`. Tasks get the same `path` as projects. `exclude` takes a key and removes that ticket and all its descendants.
 - `path` joins ancestor names root first with ` › `, excluding the ticket itself. Goals without a parent have an empty path.
 - Name prefix matches come first, then goals before projects before tasks, then case-insensitive name, with key number breaking ties. For an empty query, all names qualify as prefix matches. Return the first `limit` tickets (default 20).
 
 ### Links
+
+- The link picker searches `/api/links/targets` for goals, projects, tasks and routines by name, path or ticket key. It uses the parent search ranking, with routines after tasks, and defaults to 20 results. Unlike task search, link targets include tickets in every status, including done and cancelled.
 
 - A link joins any two tickets. `type` is read from the `from` side: `blocks` (inverse `blocked_by`), `depends_on` (inverse `required_by`) or the symmetric `relates_to`. The registry is `links::TYPES` on the server and `linkTypes` in the web.
 - `CreateLink` is `{type, from, to}` with two keys, and accepts all five names. An inverse name is stored as its counterpart with `from` and `to` swapped, and `relates_to` stores the smaller ticket id first. Creating a link that exists returns the existing one, so A–B and B–A can't both exist.

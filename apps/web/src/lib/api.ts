@@ -556,6 +556,15 @@ export function useParents(
     placeholderData: keepPreviousData,
   })
 }
+export function useLinkTargets(q: string, enabled: boolean) {
+  const path = withSearch("/links/targets", { q, limit: 20 })
+  return useQuery({
+    queryKey: ["api", path],
+    queryFn: ({ signal }) => apiRequest<Api.Parents>(path, { signal }),
+    enabled,
+    placeholderData: keepPreviousData,
+  })
+}
 /** Label suggestions, or space suggestions with `source` "/spaces". */
 export function useLabels(q: string, enabled: boolean, source = "/labels") {
   const path = withSearch(source, { q, limit: 20 })

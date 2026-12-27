@@ -152,7 +152,7 @@ export type TreeNode =
 export interface ProjectOption { kind: 'project'; key: ItemKey; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
 export interface TaskOption { kind: 'task'; key: ItemKey; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
 
-// ---------- GET /api/parents?q=&kinds=goal,project&exclude=&limit= ----------
+// ---------- GET /api/parents and GET /api/links/targets ----------
 /** `exclude` is a key: that ticket and everything under it are left out. */
 export interface ParentOption { kind: TicketKind; key: ItemKey; name: string; path: string }
 export interface Parents { items: ParentOption[] }
