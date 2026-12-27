@@ -398,7 +398,7 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 
 ### Links
 
-- The link picker searches `/api/links/targets` for goals, projects, tasks and routines by name, path or ticket key. It uses the parent search ranking, with routines after tasks, and defaults to 20 results.
+- The link picker searches `/api/links/targets` for goals, projects, tasks and routines by name, path or ticket key. It uses the parent search ranking, with routines after tasks, and defaults to 20 results. Unlike task search, link targets include tickets in every status, including done and cancelled.
 
 - A link joins any two tickets. `type` is read from the `from` side: `blocks` (inverse `blocked_by`), `depends_on` (inverse `required_by`) or the symmetric `relates_to`. The registry is `links::TYPES` on the server and `linkTypes` in the web.
 - `CreateLink` is `{type, from, to}` with two keys, and accepts all five names. An inverse name is stored as its counterpart with `from` and `to` swapped, and `relates_to` stores the smaller ticket id first. Creating a link that exists returns the existing one, so A–B and B–A can't both exist.

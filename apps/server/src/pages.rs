@@ -490,6 +490,7 @@ async fn search_ticket_options(
             UNION ALL
             SELECT c.type, c.id, {ckey}, c.name, {path}
             FROM parents a JOIN tickets c ON c.parent_id = a.id
+            -- Routines are never parents.
             WHERE a.kind != 'routine' AND (c.type IN ('task', 'routine') OR c.id IS NOT ?1)
         )
         SELECT * FROM parents"
@@ -937,4 +938,55 @@ pub async fn board(
         json!({ "id": id, "task_count": task_count, "items": items })
     }).collect::<Vec<_>>();
     Ok(json!({ "today": data.today, "columns": columns }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn parent_and_link_target_searches_share_ticket_tree() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO tickets (id, type, number, name, status, parent_id) VALUES
+                ('goal', 'goal', 1, 'Garden', 'backlog', NULL),
+                ('project', 'project', 2, 'Plant herbs', 'done', 'goal'),
+                ('task', 'task', 3, 'R-4 seed order', 'cancelled', 'project'),
+                ('routine', 'routine', 4, 'Water herbs', 'backlog', 'project'),
+                ('root-routine', 'routine', 5, 'Check forecast', 'backlog', NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let keys = |results: Value| {
+            results["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["key"].clone())
+                .collect::<Vec<_>>()
+        };
+
+        let targets = search_link_targets(&pool, "", None).await.unwrap();
+        assert_eq!(keys(targets), ["G-1", "P-2", "T-3", "R-5", "R-4"]);
+
+        let ranked = search_link_targets(&pool, "R-4", None).await.unwrap();
+        assert_eq!(keys(ranked), ["R-4", "T-3"]);
+
+        let parents = |exclude| ParentSearch {
+            q: String::new(),
+            kinds: Some("goal,project,task".into()),
+            exclude,
+            limit: None,
+        };
+        let candidates = search_parents(&pool, parents(None)).await.unwrap();
+        assert_eq!(keys(candidates), ["G-1", "P-2", "T-3"]);
+
+        let remaining = search_parents(&pool, parents(Some("P-2".into())))
+            .await
+            .unwrap();
+        assert_eq!(keys(remaining), ["G-1"]);
+    }
 }

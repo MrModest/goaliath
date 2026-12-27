@@ -124,7 +124,7 @@ function ProjectPage() {
       </div>
       <Contents parent={key} nodes={project.children} />
       <AddChild parent={key} />
-      <Links owner={key} links={project.links} />
+      <Links key={key} owner={key} links={project.links} />
     </DetailLayout>
   )
 }

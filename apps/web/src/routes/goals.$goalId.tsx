@@ -107,7 +107,7 @@ function GoalPage() {
       </div>
       <Contents parent={key} nodes={goal.children} folded />
       <AddChild parent={key} allowRoutine />
-      <Links owner={key} links={goal.links} />
+      <Links key={key} owner={key} links={goal.links} />
     </DetailLayout>
   )
 }
