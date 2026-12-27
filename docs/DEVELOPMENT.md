@@ -1,7 +1,7 @@
 # Development
 
 - Read the [prototype spec and post-prototype direction](SPEC.md) for product decisions and the [API reference](API.md) for the REST and MCP contracts.
-- Follow the [frozen migration policy](SPEC.md#decisions-2026-12-08). If a new migration rebuilds `goals`, `projects`, or `tasks`, preserve the existing item numbers and recreate the table's number index and insert trigger, and its links delete trigger. See [migration 0008](../apps/server/migrations/0008_item_keys.sql) and [migration 0010](../apps/server/migrations/0010_links.sql).
+- Follow the [frozen migration policy](SPEC.md#decisions-2026-12-08). If a new migration rebuilds `tickets`, keep each ticket's `id` and `number`, and leave `key_sequences` alone so numbers are never reused. Give new rows ids from Rust (`Uuid::now_v7()`); the schema has no id defaults. In a migration, `uuid7_at(ms)` makes a UUIDv7 for a given Unix time in milliseconds, as [migration 0011](../apps/server/migrations/0011_tickets.sql) does. Its test in `db.rs` loads a fixture into the 0010 schema and checks every row and relationship after the migration; a migration that moves data needs the same kind of test.
 
 ## Run locally
 
