@@ -1378,9 +1378,9 @@ mod tests {
         let step = &call("get_item", json!({ "key": "T-3" })).await.unwrap()["steps"][0]["id"];
         assert_eq!(
             outline,
-            json!(format!(
-                "G-1 G [backlog]\nNo goal\n  T-2 Spring cleaning [backlog]\n    T-3 Wash the windows [todo]\n      T-4 Buckets [backlog]\n    R-6 Air out (every day) [building]\n  T-5 Loose [backlog]\n",
-            ))
+            json!(
+                "G-1 G [backlog]\nNo goal\n  T-2 Spring cleaning [backlog]\n    T-3 Wash the windows [todo]\n      T-4 Buckets [backlog]\n    R-6 Air out (every day) [building]\n  T-5 Loose [backlog]\n"
+            )
         );
         let outline = call(
             "get_outline",
