@@ -70,9 +70,18 @@ class FocusTest {
     }
 
     @Test
-    fun focusCachedBeforeKeysDoesNotParse() {
-        // Integer ids from an older server: the widget drops this cache instead of misreading it.
-        assertTrue(runCatching { parseFocus(sample.replace("\"01940000-0000-7000-8000-000000000005\"", "5")) }.isFailure)
+    fun loadsCurrentDataWhenQuickAddHasPreUpgradeCaches() {
+        val oldFocus = sample
+            .replace("\"01940000-0000-7000-8000-000000000005\"", "5")
+            .replace("\"key\": \"R-7\"", "\"id\": 7")
+        val oldEnvironments = """[{"id": 3, "name": "Home"}]"""
+        val currentEnvironments = """[{"id": "01940000-0000-7000-8000-0000000000e3", "name": "Home"}]"""
+
+        val focus = cachedOrFetch<Focus>(oldFocus) { sample }
+        val environments = cachedOrFetch<List<Environment>>(oldEnvironments) { currentEnvironments }
+
+        assertEquals("T-19", focus.due.single().task.key)
+        assertEquals(focus.due.single().steps.first().environmentIds.single(), environments.single().id)
     }
 
     @Test

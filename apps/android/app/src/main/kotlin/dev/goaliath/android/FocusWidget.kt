@@ -103,10 +103,8 @@ class FocusWidget : GlanceAppWidget() {
 @Composable
 private fun Content(prefs: Preferences, appWidgetId: Int) {
     val base = prefs[WidgetKeys.baseUrl]
-    val focus = prefs[WidgetKeys.focus]?.let { runCatching { parseFocus(it) }.getOrNull() }
-    val environments = prefs[WidgetKeys.environments]
-        ?.let { runCatching { json.decodeFromString<List<Environment>>(it) }.getOrNull() }
-        .orEmpty()
+    val focus = decodeWidgetCache<Focus>(prefs[WidgetKeys.focus])
+    val environments = decodeWidgetCache<List<Environment>>(prefs[WidgetKeys.environments]).orEmpty()
     val env = prefs[WidgetKeys.env]
     val updatedAt = prefs[WidgetKeys.updatedAt]
     val offline = prefs[WidgetKeys.offline] == true

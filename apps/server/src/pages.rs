@@ -862,7 +862,7 @@ fn focus_groups<K: Ord>(
     }).collect()
 }
 
-/// The Board. `goals` holds key numbers: a task shows when its top goal has one of them.
+/// The Board. `goals` holds key numbers: a task shows when any ancestor goal has one of them.
 pub async fn board(
     pool: &SqlitePool,
     pinned: bool,
@@ -878,13 +878,10 @@ pub async fn board(
                 && (goals.is_empty()
                     || data
                         .breadcrumb(task.parent.get())
-                        .first()
-                        .and_then(|crumb| {
-                            data.goals
-                                .get(crumb.id)
-                                .filter(|_| crumb.kind == Kind::Goal)
-                        })
-                        .is_some_and(|goal| goals.contains(&goal.number)))
+                        .iter()
+                        .filter(|crumb| crumb.kind == Kind::Goal)
+                        .filter_map(|crumb| data.goals.get(crumb.id))
+                        .any(|goal| goals.contains(&goal.number)))
                 && data.in_space(task, space)
                 && (open(&task.status) || local_date(&task.updated_at) >= data.today - Days::new(6))
         })

@@ -210,9 +210,7 @@ class EnvironmentActivity : ComponentActivity() {
                 ?: return@LaunchedEffect finish()
             val state = getAppWidgetState(this@EnvironmentActivity, PreferencesGlanceStateDefinition, id)
             selected = state[WidgetKeys.env]
-            environments = state[WidgetKeys.environments]
-                ?.let { runCatching { json.decodeFromString<List<Environment>>(it) }.getOrNull() }
-                .orEmpty()
+            environments = decodeWidgetCache<List<Environment>>(state[WidgetKeys.environments]).orEmpty()
         }
 
         fun choose(env: String?) = scope.launch {

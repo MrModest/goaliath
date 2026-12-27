@@ -92,8 +92,10 @@ class QuickAddActivity : ComponentActivity() {
                 val id = runCatching { GlanceAppWidgetManager(this@QuickAddActivity).getGlanceIdBy(widgetId) }.getOrNull()
                 val prefs = id?.let { getAppWidgetState(this@QuickAddActivity, PreferencesGlanceStateDefinition, it) }
                 val matchingPrefs = prefs?.takeIf { it[WidgetKeys.baseUrl] == url }
-                val current = matchingPrefs?.get(WidgetKeys.focus)?.let(::parseFocus)
-                focusTasks = (current?.due.orEmpty() + current?.pinned.orEmpty())
+                val current = cachedOrFetch<Focus>(matchingPrefs?.get(WidgetKeys.focus)) {
+                    request(url, "GET", "/api/focus")
+                }
+                focusTasks = (current.due + current.pinned)
                     .filter { it.steps.isNotEmpty() }
                     .map { TaskOption(it.task.key, it.task.name) }
                     .distinctBy { it.key }
@@ -107,8 +109,9 @@ class QuickAddActivity : ComponentActivity() {
                     }
                 }
                 task = lastTask ?: focusTasks.firstOrNull()
-                environments = matchingPrefs?.get(WidgetKeys.environments)?.let { json.decodeFromString(it) }
-                    ?: json.decodeFromString(request(url, "GET", "/api/environments"))
+                environments = cachedOrFetch(matchingPrefs?.get(WidgetKeys.environments)) {
+                    request(url, "GET", "/api/environments")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

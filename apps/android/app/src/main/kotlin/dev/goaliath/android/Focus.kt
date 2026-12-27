@@ -8,6 +8,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNamingStrategy
 
@@ -87,6 +88,16 @@ val json = Json {
 }
 
 fun parseFocus(text: String): Focus = json.decodeFromString(text)
+
+internal inline fun <reified T> decodeWidgetCache(text: String?): T? =
+    if (text == null) null else try {
+        json.decodeFromString<T>(text)
+    } catch (_: SerializationException) {
+        null
+    }
+
+internal inline fun <reified T> cachedOrFetch(text: String?, fetch: () -> String): T =
+    decodeWidgetCache<T>(text) ?: json.decodeFromString<T>(fetch())
 
 /** Same cycle as the web app's step circle. */
 fun nextStatus(status: String): String = when (status) {

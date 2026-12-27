@@ -126,9 +126,8 @@ suspend fun refreshAll(context: Context) {
 /** Applies [change] to the stored Focus and redraws, before the server call confirms it. */
 suspend fun optimistic(context: Context, id: GlanceId, change: (Focus) -> Focus) {
     updateAppWidgetState(context, id) { prefs ->
-        val text = prefs[WidgetKeys.focus] ?: return@updateAppWidgetState
         // A Focus cached by an older version may not parse; the refresh after the action replaces it.
-        val focus = runCatching { parseFocus(text) }.getOrNull() ?: return@updateAppWidgetState
+        val focus = decodeWidgetCache<Focus>(prefs[WidgetKeys.focus]) ?: return@updateAppWidgetState
         prefs[WidgetKeys.focus] = json.encodeToString(Focus.serializer(), change(focus))
     }
     FocusWidget().update(context, id)
