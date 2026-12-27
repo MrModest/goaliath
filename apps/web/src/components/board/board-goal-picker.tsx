@@ -12,16 +12,16 @@ import {
 } from "@workspace/ui/components/combobox"
 import { KindIcon } from "@/components/kind-icon"
 import { useGoals, useParents } from "@/lib/api"
-import type { Id, ParentOption } from "@/lib/api-types"
+import type { ItemKey, ParentOption } from "@/lib/api-types"
 
-type GoalOption = Pick<ParentOption, "id" | "name">
+type GoalOption = Pick<ParentOption, "key" | "name">
 
 export function BoardGoalPicker({
-  ids,
+  keys,
   onChange,
 }: {
-  ids: Id[]
-  onChange: (ids: Id[]) => void
+  keys: ItemKey[]
+  onChange: (keys: ItemKey[]) => void
 }) {
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
@@ -30,14 +30,14 @@ export function BoardGoalPicker({
     kinds: "goal",
     enabled: open,
   })
-  const goals = useGoals(ids.length === 1)
+  const goals = useGoals(keys.length === 1)
   const items = data?.items ?? []
-  const selected = ids.map(
-    (id) =>
-      items.find((item) => item.id === id) ??
+  const selected = keys.map(
+    (key) =>
+      items.find((item) => item.key === key) ??
       goals.data?.groups
         .flatMap((group) => group.goals)
-        .find((goal) => goal.id === id) ?? { id, name: `Goal ${id}` }
+        .find((goal) => goal.key === key) ?? { key, name: key }
   )
   const label =
     selected.length === 0
@@ -50,7 +50,7 @@ export function BoardGoalPicker({
     <Combobox<GoalOption, true>
       multiple
       value={selected}
-      onValueChange={(values) => onChange(values.map(({ id }) => id))}
+      onValueChange={(values) => onChange(values.map(({ key }) => key))}
       items={items}
       filter={null}
       open={open}
@@ -62,7 +62,7 @@ export function BoardGoalPicker({
       onInputValueChange={(value, details) => {
         if (!details.isItemPress) setSearch(value)
       }}
-      isItemEqualToValue={(item, value) => item.id === value.id}
+      isItemEqualToValue={(item, value) => item.key === value.key}
       itemToStringLabel={(item) => item.name}
       autoHighlight
     >
@@ -86,7 +86,7 @@ export function BoardGoalPicker({
         </ComboboxEmpty>
         <ComboboxList>
           {(item: GoalOption) => (
-            <ComboboxItem key={item.id} value={item} indicator="checkbox">
+            <ComboboxItem key={item.key} value={item} indicator="checkbox">
               <KindIcon kind="goal" size={14} />
               <span className="min-w-0 truncate">{item.name}</span>
             </ComboboxItem>
@@ -97,7 +97,7 @@ export function BoardGoalPicker({
             type="button"
             size="sm"
             variant="ghost"
-            disabled={!ids.length}
+            disabled={!keys.length}
             onClick={() => onChange([])}
           >
             Clear

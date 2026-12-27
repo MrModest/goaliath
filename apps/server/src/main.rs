@@ -38,7 +38,7 @@ use tower_http::{
     services::{ServeDir, ServeFile},
 };
 
-use db::{Error, Kind, ParentRef, Result};
+use db::{Error, Kind, Result, TICKETS, TicketRef};
 
 pub const VERSION: &str = include_str!("../../../version.txt").trim_ascii();
 
@@ -57,7 +57,14 @@ fn body(value: Body) -> Result<Value> {
 fn path<T>(value: RoutePath<T>) -> Result<T> {
     value
         .map(|Path(value)| value)
-        .map_err(|_| Error::expected("id", "an integer"))
+        .map_err(|_| Error::invalid("Invalid path: expected a key such as T-3 or a UUID"))
+}
+
+fn uuid_path(value: RoutePath<String>) -> Result<String> {
+    let Path(id) = value.map_err(|_| Error::invalid("Invalid path: expected a UUID"))?;
+    uuid::Uuid::parse_str(&id)
+        .map(|uuid| uuid.to_string())
+        .map_err(|_| Error::invalid(format!("Invalid ID '{id}'; expected a UUID")))
 }
 
 fn query(value: Params) -> Result<HashMap<String, String>> {
@@ -77,42 +84,69 @@ fn query_field<T: FromStr>(
         .transpose()
 }
 
+/// The key numbers in `goals`, a comma-separated list of goal keys such as `G-1,G-4`.
 fn board_goals(value: &str) -> Result<BTreeSet<i64>> {
     if value.is_empty() {
         return Ok(BTreeSet::new());
     }
     value
         .split(',')
-        .map(|id| {
-            id.parse::<i64>().ok().filter(|&id| id > 0).ok_or_else(|| {
-                Error::expected("goals", "a comma-separated list of positive integers")
+        .map(|key| {
+            db::key_number(key.trim()).ok_or_else(|| {
+                Error::expected("goals", "a comma-separated list of keys such as G-1,G-4")
             })
         })
         .collect()
 }
 
 #[test]
-fn board_goal_query_accepts_unique_positive_ids() {
+fn board_goal_query_accepts_keys() {
     assert!(board_goals("").unwrap().is_empty());
-    assert_eq!(board_goals("4,1,4").unwrap(), BTreeSet::from([1, 4]));
-    for invalid in ["1,", "1,x", "0", "-1"] {
+    assert_eq!(board_goals("G-4,g-1,G-4").unwrap(), BTreeSet::from([1, 4]));
+    for invalid in ["G-1,", "G-1,x", "4", "G-"] {
         assert!(board_goals(invalid).is_err());
     }
 }
 
-fn comment_kind(kind: &str) -> Result<Kind> {
-    match kind {
-        "goals" => Ok(Kind::Goal),
-        "projects" => Ok(Kind::Project),
-        "tasks" => Ok(Kind::Task),
-        "routines" => Ok(Kind::Routine),
-        _ => Err(Error::choice(
-            "kind",
-            kind,
-            " for comments",
-            &["goals", "projects", "tasks", "routines"],
-        )),
+#[tokio::test]
+async fn board_filter_matches_both_ancestor_goals() {
+    use serde_json::json;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    db::migrate(&pool).await.unwrap();
+    let outer = writes::create(&pool, Kind::Goal, json!({"name": "Outer"}))
+        .await
+        .unwrap();
+    let inner = writes::create(
+        &pool,
+        Kind::Goal,
+        json!({"name": "Inner", "parent": outer["key"]}),
+    )
+    .await
+    .unwrap();
+    let task = writes::create(
+        &pool,
+        Kind::Task,
+        json!({"name": "Nested task", "parent": inner["key"], "status": "todo"}),
+    )
+    .await
+    .unwrap();
+
+    for goal in [outer, inner] {
+        let goals = board_goals(goal["key"].as_str().unwrap()).unwrap();
+        let board = pages::board(&pool, false, &goals, None).await.unwrap();
+        assert_eq!(board["columns"][0]["task_count"], 1);
+        assert_eq!(board["columns"][0]["items"][0]["task"]["key"], task["key"]);
     }
+}
+
+/// The ticket `key` names, of any type.
+async fn ticket(pool: &SqlitePool, key: &str) -> Result<TicketRef> {
+    db::find_key(&mut *pool.acquire().await?, key).await
 }
 
 async fn missing() -> Error {
@@ -133,7 +167,10 @@ fn api() -> Router<SqlitePool> {
             "/focus",
             get(async |State(pool): State<SqlitePool>, params: Params| {
                 let params = query(params)?;
-                let env = query_field(&params, "env", "an integer")?;
+                let env = params
+                    .get("env")
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty());
                 let show_done =
                     query_field::<bool>(&params, "show_done", "a boolean")?.unwrap_or_default();
                 pages::focus(&pool, env, show_done, false).await.map(Json)
@@ -179,7 +216,7 @@ fn api() -> Router<SqlitePool> {
                 let search = pages::ParentSearch {
                     q: params.remove("q").unwrap_or_default(),
                     kinds: params.remove("kinds"),
-                    exclude_project: query_field(&params, "exclude_project", "an integer")?,
+                    exclude: params.remove("exclude"),
                     limit: query_field(&params, "limit", "a non-negative integer")?,
                 };
                 pages::search_parents(&pool, search).await.map(Json)
@@ -230,86 +267,122 @@ fn api() -> Router<SqlitePool> {
             }),
         )
         .route(
-            "/{kind}/{id}/comments",
+            "/tickets",
+            post(
+                async |State(pool): State<SqlitePool>, data: Body| -> Result<_> {
+                    let mut data = body(data)?;
+                    let kind = data.as_object_mut().unwrap().remove("kind");
+                    let kind: String =
+                        writes::argument(&serde_json::json!({ "kind": kind }), "kind", "a string")?;
+                    let kind = Kind::parse(&kind, " for tickets", TICKETS)?;
+                    let ticket = writes::create(&pool, kind, data).await?;
+                    Ok((StatusCode::CREATED, Json(ticket)))
+                },
+            ),
+        )
+        .route(
+            "/tickets/{key}",
             get(
-                async |State(pool): State<SqlitePool>, params: RoutePath<(String, i64)>| {
-                    let (kind, id) = path(params)?;
-                    db::comments(&pool, comment_kind(&kind)?, id)
+                async |State(pool): State<SqlitePool>, key: RoutePath<String>| {
+                    let ticket = ticket(&pool, &path(key)?).await?;
+                    pages::detail(&pool, &ticket).await.map(Json)
+                },
+            )
+            .patch(
+                async |State(pool): State<SqlitePool>, key: RoutePath<String>, data: Body| {
+                    let ticket = ticket(&pool, &path(key)?).await?;
+                    writes::update(&pool, ticket.kind, &ticket.id, body(data)?)
                         .await
                         .map(Json)
                 },
             )
+            .delete(
+                async |State(pool): State<SqlitePool>, key: RoutePath<String>| -> Result<_> {
+                    let ticket = ticket(&pool, &path(key)?).await?;
+                    writes::delete(&pool, ticket.kind, &ticket.id).await?;
+                    Ok(StatusCode::NO_CONTENT)
+                },
+            ),
+        )
+        .route(
+            "/tickets/{key}/comments",
+            get(
+                async |State(pool): State<SqlitePool>, key: RoutePath<String>| {
+                    let ticket = ticket(&pool, &path(key)?).await?;
+                    db::comments(&pool, &ticket).await.map(Json)
+                },
+            )
             .post(
                 async |State(pool): State<SqlitePool>,
-                       params: RoutePath<(String, i64)>,
+                       key: RoutePath<String>,
                        data: Body|
                        -> Result<_> {
-                    let (kind, id) = path(params)?;
-                    let comment =
-                        writes::add_comment(&pool, comment_kind(&kind)?, id, body(data)?).await?;
+                    let ticket = ticket(&pool, &path(key)?).await?;
+                    let comment = writes::add_comment(&pool, &ticket, body(data)?).await?;
                     Ok((StatusCode::CREATED, Json(comment)))
                 },
             ),
         )
         .route(
-            "/tasks/{id}/steps",
+            "/tickets/{key}/steps",
             post(
                 async |State(pool): State<SqlitePool>,
-                       id: RoutePath<i64>,
+                       key: RoutePath<String>,
                        data: Body|
                        -> Result<_> {
-                    let step = writes::add_step(&pool, path(id)?, body(data)?).await?;
+                    let mut conn = pool.acquire().await?;
+                    let task = db::resolve(&mut conn, &path(key)?, "steps", &[Kind::Task]).await?;
+                    drop(conn);
+                    let step = writes::add_step(&pool, &task, body(data)?).await?;
                     Ok((StatusCode::CREATED, Json(step)))
                 },
             ),
         )
         .route(
-            "/tasks/{id}/steps/order",
+            "/tickets/{key}/steps/order",
             put(
                 async |State(pool): State<SqlitePool>,
-                       id: RoutePath<i64>,
+                       key: RoutePath<String>,
                        data: Body|
                        -> Result<_> {
-                    writes::reorder_steps(&pool, path(id)?, body(data)?).await?;
+                    let mut conn = pool.acquire().await?;
+                    let task = db::resolve(&mut conn, &path(key)?, "steps", &[Kind::Task]).await?;
+                    drop(conn);
+                    writes::reorder_steps(&pool, &task, body(data)?).await?;
                     Ok(StatusCode::NO_CONTENT)
                 },
             ),
         )
         .route(
-            "/{kind}/{id}/children/order",
+            "/tickets/{key}/children/order",
             put(
                 async |State(pool): State<SqlitePool>,
-                       params: RoutePath<(String, i64)>,
+                       key: RoutePath<String>,
                        data: Body|
                        -> Result<_> {
-                    let (kind, id) = path(params)?;
-                    let kind = match kind.as_str() {
-                        "goals" => Kind::Goal,
-                        "projects" => Kind::Project,
-                        _ => return Err(Error::missing("Route")),
-                    };
-                    writes::reorder_children(&pool, ParentRef { kind, id }, &body(data)?).await?;
+                    let parent = ticket(&pool, &path(key)?).await?;
+                    writes::reorder_children(&pool, &parent, &body(data)?).await?;
                     Ok(StatusCode::NO_CONTENT)
                 },
             ),
         )
         .route(
-            "/routines/{id}/ticks/{date}",
+            "/tickets/{key}/ticks/{date}",
             put(
                 async |State(pool): State<SqlitePool>,
-                       params: RoutePath<(i64, String)>,
+                       params: RoutePath<(String, String)>,
                        data: Body| {
-                    let (id, date) = path(params)?;
+                    let (key, date) = path(params)?;
                     let value: String = writes::argument(&body(data)?, "value", "a string")?;
-                    writes::tick(&pool, id, Some(writes::date("date", &date)?), &value)
+                    writes::tick(&pool, &key, Some(writes::date("date", &date)?), &value)
                         .await
                         .map(|result| Json(result.tick))
                 },
             )
             .delete(
-                async |State(pool): State<SqlitePool>, params: RoutePath<(i64, String)>| {
-                    let (id, date) = path(params)?;
-                    writes::tick(&pool, id, Some(writes::date("date", &date)?), "skip")
+                async |State(pool): State<SqlitePool>, params: RoutePath<(String, String)>| {
+                    let (key, date) = path(params)?;
+                    writes::tick(&pool, &key, Some(writes::date("date", &date)?), "skip")
                         .await
                         .map(|result| Json(result.tick))
                 },
@@ -327,8 +400,8 @@ fn api() -> Router<SqlitePool> {
         .route(
             "/links/{id}",
             axum::routing::delete(
-                async |State(pool): State<SqlitePool>, id: RoutePath<i64>| -> Result<_> {
-                    links::delete(&pool, path(id)?).await?;
+                async |State(pool): State<SqlitePool>, id: RoutePath<String>| -> Result<_> {
+                    links::delete(&pool, &uuid_path(id)?).await?;
                     Ok(StatusCode::NO_CONTENT)
                 },
             ),
@@ -345,17 +418,12 @@ fn api() -> Router<SqlitePool> {
         .fallback(missing);
 
     for (route, kind) in [
-        ("/goals", Kind::Goal),
-        ("/projects", Kind::Project),
-        ("/tasks", Kind::Task),
         ("/steps", Kind::Step),
-        ("/routines", Kind::Routine),
         ("/environments", Kind::Environment),
         ("/backlog/lists", Kind::BacklogList),
         ("/comments", Kind::Comment),
     ] {
-        let id_route = format!("{route}/{{id}}");
-        if !matches!(kind, Kind::Step | Kind::Comment) {
+        if matches!(kind, Kind::Environment | Kind::BacklogList) {
             router = router.route(
                 route,
                 post(
@@ -366,31 +434,18 @@ fn api() -> Router<SqlitePool> {
                 ),
             );
         }
-        if matches!(
-            kind,
-            Kind::Goal | Kind::Project | Kind::Task | Kind::Routine
-        ) {
-            router = router.route(
-                &id_route,
-                get(
-                    move |State(pool): State<SqlitePool>, id: RoutePath<i64>| async move {
-                        pages::detail(&pool, kind, path(id)?).await.map(Json)
-                    },
-                ),
-            );
-        }
         router = router.route(
-            &id_route,
+            &format!("{route}/{{id}}"),
             patch(
-                move |State(pool): State<SqlitePool>, id: RoutePath<i64>, data: Body| async move {
-                    writes::update(&pool, kind, path(id)?, body(data)?)
+                move |State(pool): State<SqlitePool>, id: RoutePath<String>, data: Body| async move {
+                    writes::update(&pool, kind, &uuid_path(id)?, body(data)?)
                         .await
                         .map(Json)
                 },
             )
             .delete(
-                move |State(pool): State<SqlitePool>, id: RoutePath<i64>| async move {
-                    writes::delete(&pool, kind, path(id)?).await?;
+                move |State(pool): State<SqlitePool>, id: RoutePath<String>| async move {
+                    writes::delete(&pool, kind, &uuid_path(id)?).await?;
                     Ok::<_, Error>(StatusCode::NO_CONTENT)
                 },
             ),

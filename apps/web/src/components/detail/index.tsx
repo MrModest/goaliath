@@ -1,14 +1,13 @@
 import { useState, type ReactNode } from "react"
-import { Link } from "@tanstack/react-router"
 import { ChevronDown, ChevronRight, GripVertical, Plus } from "lucide-react"
 import { closestCenter, type CollisionDetection, DndContext, DragOverlay, type DragMoveEvent, type KeyboardCoordinateGetter, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core"
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Button } from "@workspace/ui/components/button"
-import { Breadcrumb, Comments, ItemKey, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect } from "@/components"
+import { Breadcrumb, Comments, ItemKey, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect, TicketLink, useTicketRoute } from "@/components"
 import { OptionSelect } from "@/components/pickers"
 import { useCreateProject, useCreateRoutine, useCreateTask, useReorderChildren, useUpdateProject, useUpdateRoutine, useUpdateTask } from "@/lib/api"
 import { DropLine, finalIndex, sortableEdge, type Edge } from "@/components/drag"
-import type { Breadcrumb as Crumbs, GoalColor, ParentRef, TreeNode } from "@/lib/api-types"
+import type { Breadcrumb as Crumbs, ItemKey as Key, TreeNode } from "@/lib/api-types"
 import { PanelEdge } from "@/components/panel-edge"
 import { usePersistedFlag } from "@/lib/persisted-flag"
 import { DeleteMenu, type DetailDeletion } from "./delete-menu"
@@ -60,11 +59,9 @@ export function Title({ name, onSave }: { name: string; onSave: (name: string) =
   </span>
 }
 
-export { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect }
+export { Breadcrumb, Comments, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect, useTicketRoute }
 export { Links, linkTypes } from "./links"
 
-const nodeKey = (node: { kind: string; id: number }) => `${node.kind}:${node.id}`
-const parentKey = (parent: ParentRef) => `${parent.kind}:${parent.id}`
 
 // Only rows under the same parent are drop targets: dragging reorders within one level.
 const siblingsOnly: CollisionDetection = (args) =>
@@ -84,7 +81,8 @@ const siblingKeyboardCoordinates: KeyboardCoordinateGetter = (event, args) => {
   return sortableKeyboardCoordinates(event, { ...args, context: { ...args.context, droppableRects: siblingRects } })
 }
 
-export function Contents({ parent, nodes, folded = false }: { parent: ParentRef; nodes: TreeNode[]; folded?: boolean }) {
+/** `parent` is the key of the goal or project whose children these are. */
+export function Contents({ parent, nodes, folded = false }: { parent: Key; nodes: TreeNode[]; folded?: boolean }) {
   const reorder = useReorderChildren()
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -92,17 +90,17 @@ export function Contents({ parent, nodes, folded = false }: { parent: ParentRef;
   )
   const [dragging, setDragging] = useState<TreeNode | null>(null)
   const [drop, setDrop] = useState<{ id: string; edge: Edge } | null>(null)
-  const levels = new Map<string, { parent: ParentRef; nodes: TreeNode[] }>()
-  const index = (parent: ParentRef, nodes: TreeNode[]) => {
-    levels.set(parentKey(parent), { parent, nodes })
-    for (const node of nodes) if (node.kind === "project") index({ kind: "project", id: node.id }, node.children)
+  const levels = new Map<string, { parent: Key; nodes: TreeNode[] }>()
+  const index = (parent: Key, nodes: TreeNode[]) => {
+    levels.set(parent, { parent, nodes })
+    for (const node of nodes) if (node.kind === "project") index(node.key, node.children)
   }
   index(parent, nodes)
 
   function resolveDrop({ active, over, activatorEvent }: DragMoveEvent) {
     const level = levels.get(String(active.data.current?.parent))
     if (!over || !level) return null
-    const ids = level.nodes.map(nodeKey)
+    const ids = level.nodes.map((node) => node.key)
     const from = ids.indexOf(String(active.id))
     const target = ids.indexOf(String(over.id))
     const edge = sortableEdge(active, over, activatorEvent, from, target)
@@ -132,7 +130,7 @@ export function Contents({ parent, nodes, folded = false }: { parent: ParentRef;
         if (next && !reorder.isPending)
           reorder.mutate({
             parent: next.level.parent,
-            items: arrayMove(next.level.nodes, next.from, next.to).map(({ kind, id }) => ({ kind, id })),
+            keys: arrayMove(next.level.nodes, next.from, next.to).map(({ key }) => key),
           })
       }}
     >
@@ -151,27 +149,27 @@ export function Contents({ parent, nodes, folded = false }: { parent: ParentRef;
   </div>
 }
 
-type LevelProps = { parent: ParentRef; nodes: TreeNode[]; depth: number; folded: boolean; drop: { id: string; edge: Edge } | null; busy: boolean }
+type LevelProps = { parent: Key; nodes: TreeNode[]; depth: number; folded: boolean; drop: { id: string; edge: Edge } | null; busy: boolean }
 
 function Level({ nodes, ...props }: LevelProps) {
-  return <SortableContext items={nodes.map(nodeKey)} strategy={verticalListSortingStrategy}>
-    {nodes.map(node => <Node key={nodeKey(node)} node={node} {...props} />)}
+  return <SortableContext items={nodes.map(node => node.key)} strategy={verticalListSortingStrategy}>
+    {nodes.map(node => <Node key={node.key} node={node} {...props} />)}
   </SortableContext>
 }
 
 function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nodes"> & { node: TreeNode }) {
   const [open, setOpen] = useState(!folded)
-  const project = useUpdateProject(node.id), task = useUpdateTask(node.id), routine = useUpdateRoutine(node.id)
+  const project = useUpdateProject(node.key), task = useUpdateTask(node.key), routine = useUpdateRoutine(node.key)
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
     useSortable({
-      id: nodeKey(node),
-      data: { parent: parentKey(parent), node },
+      id: node.key,
+      data: { parent, node },
       disabled: busy,
     })
   const update = (patch: { pinned: boolean }) => node.kind === "project" ? project.mutate(patch) : node.kind === "task" ? task.mutate(patch) : routine.mutate(patch)
   const done = node.status === "done" || node.status === "cancelled" || node.status === "accomplished"
   return <div ref={setNodeRef} className={`relative ${isDragging ? "drag-source" : ""}`}>
-    <DropLine edge={drop?.id === nodeKey(node) && drop.edge} />
+    <DropLine edge={drop?.id === node.key && drop.edge} />
     <div className="tree-row group">
       <div className="flex min-w-0 items-center gap-1.5" style={{ paddingInlineStart: `min(${depth * 22}px, 30%)` }}>
         <button
@@ -188,10 +186,10 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
           ? <button type="button" className="tree-toggle" aria-label={open ? "Collapse project" : "Expand project"} onClick={() => setOpen(!open)}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
           : <span className="w-5 shrink-0" />}
         <KindIcon kind={node.kind} />
-        {node.kind !== "routine" && <ItemKey value={node.key} />}
+        <ItemKey value={node.key} />
         <span className="tree-name line-clamp-2 min-w-0 whitespace-normal [overflow-wrap:anywhere]">
           <span className={done ? "text-muted-foreground line-through" : undefined}>
-            {node.kind === "project" ? <Link className="tree-link" to="/projects/$projectId" params={{ projectId: String(node.id) }}>{node.name}</Link> : node.kind === "task" ? <Link className="tree-link" to="/tasks/$taskId" params={{ taskId: String(node.id) }}>{node.name}</Link> : <Link className="tree-link" to="/routines/$routineId" params={{ routineId: String(node.id) }}>{node.name}</Link>}
+            <TicketLink className="tree-link" ticket={node}>{node.name}</TicketLink>
           </span>
           {node.kind === "routine" && node.schedule_text && <span className="text-xs text-muted-foreground"> · {node.schedule_text}</span>}
         </span>
@@ -200,11 +198,11 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
       <div className="max-md:hidden">{node.kind === "routine" ? <span className="text-xs text-muted-foreground">{node.streak} in a row</span> : <ProgressBar progress={node.progress} />}</div>
       <div className="flex justify-center"><PinButton pinned={node.pinned} onChange={pinned => update({ pinned })} /></div>
     </div>
-    {node.kind === "project" && open && <Level parent={{ kind: "project", id: node.id }} nodes={node.children} depth={depth + 1} folded={folded} drop={drop} busy={busy} />}
+    {node.kind === "project" && open && <Level parent={node.key} nodes={node.children} depth={depth + 1} folded={folded} drop={drop} busy={busy} />}
   </div>
 }
 
-export function AddChild({ parent, allowRoutine = false }: { parent: ParentRef; allowRoutine?: boolean }) {
+export function AddChild({ parent, allowRoutine = false }: { parent: Key; allowRoutine?: boolean }) {
   const [open, setOpen] = useState(false), [kind, setKind] = useState("task"), [name, setName] = useState(""), [error, setError] = useState("")
   const task = useCreateTask(), project = useCreateProject(), routine = useCreateRoutine()
   const busy = task.isPending || project.isPending || routine.isPending
@@ -227,4 +225,3 @@ export function AddChild({ parent, allowRoutine = false }: { parent: ParentRef; 
 }
 
 export function Crumb({ items }: { items: Crumbs }) { return <Breadcrumb items={items} /> }
-export type { GoalColor }

@@ -14,16 +14,18 @@ import {
   PropRow,
   StatusSelect,
   Title,
+  useTicketRoute,
 } from "@/components/detail"
-import { useDeleteGoal, useGoal, useUpdateGoal } from "@/lib/api"
+import { useDeleteTicket, useGoal, useUpdateGoal } from "@/lib/api"
 
 export const Route = createFileRoute("/goals/$goalId")({ component: GoalPage })
 
 function GoalPage() {
-  const id = Number(Route.useParams().goalId)
-  const { data: goal, error } = useGoal(id)
-  const update = useUpdateGoal(id)
-  const remove = useDeleteGoal(id)
+  const key = Route.useParams().goalId
+  const { data, error } = useGoal(key)
+  const goal = useTicketRoute("goal", data)
+  const update = useUpdateGoal(key)
+  const remove = useDeleteTicket(key)
   if (!goal)
     return <p className="p-8 text-sm text-muted-foreground">{error ? String(error) : "Loading…"}</p>
 
@@ -54,7 +56,7 @@ function GoalPage() {
           <KindIcon kind="goal" size={24} />
           <ItemKey value={goal.key} copy />
           <Title
-            key={id}
+            key={key}
             name={goal.name}
             onSave={(name) => update.mutateAsync({ name })}
           />
@@ -69,7 +71,7 @@ function GoalPage() {
       }
       description={
         <MarkdownEditor
-          key={id}
+          key={key}
           value={goal.description}
           onSave={(description) => update.mutateAsync({ description })}
         />
@@ -95,7 +97,7 @@ function GoalPage() {
           </PropRow>
         </PropertiesPanel>
       }
-      comments={<Comments key={id} kind="goals" id={id} />}
+      comments={<Comments key={key} ticket={key} />}
     >
       <div className="mb-6 max-w-sm">
         <ProgressBar progress={goal.progress} />
@@ -103,9 +105,9 @@ function GoalPage() {
           {goal.progress.done} of {goal.progress.total} items done
         </p>
       </div>
-      <Contents parent={{ kind: "goal", id }} nodes={goal.children} folded />
-      <AddChild parent={{ kind: "goal", id }} allowRoutine />
-      <Links owner={{ kind: "goal", id }} links={goal.links} />
+      <Contents parent={key} nodes={goal.children} folded />
+      <AddChild parent={key} allowRoutine />
+      <Links owner={key} links={goal.links} />
     </DetailLayout>
   )
 }

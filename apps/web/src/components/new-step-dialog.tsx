@@ -6,7 +6,7 @@ import { Checkbox } from "@workspace/ui/components/checkbox"
 import { PortalContainer } from "@workspace/ui/components/popover"
 import { useCreateStep, useSidebar, useTask, useTaskSearch } from "@/lib/api"
 import { parseStep } from "@/lib/parse-step"
-import type { DateStr, Id, TaskOption } from "@/lib/api-types"
+import type { DateStr, ItemKey as Key, TaskOption, Uuid } from "@/lib/api-types"
 import { ItemKey } from "./item-key"
 import { KindIcon } from "./kind-icon"
 import { DatePicker, EnvMultiSelect } from "./pickers"
@@ -16,8 +16,9 @@ const pinKey = "goaliath:pin-new-step"
 
 function readLastTask() {
   try {
-    const id = Number(localStorage.getItem(lastTaskKey))
-    return Number.isSafeInteger(id) && id > 0 ? id : null
+    // A key such as T-3; an old numeric id from before keys is ignored.
+    const key = localStorage.getItem(lastTaskKey)
+    return key && /^[A-Z]+-[1-9]\d*$/.test(key) ? key : null
   } catch {
     return null
   }
@@ -25,12 +26,12 @@ function readLastTask() {
 
 function NewStepForm({
   close,
-  taskId,
+  taskKey,
 }: {
   close: () => void
-  taskId?: number
+  taskKey?: Key
 }) {
-  const [currentTask] = useState(taskId)
+  const [currentTask] = useState(taskKey)
   const [lastTask] = useState(() => currentTask ?? readLastTask())
   const [pinned, setPinned] = useState(() => {
     try {
@@ -42,13 +43,14 @@ function NewStepForm({
   const [selection, setSelection] = useState<TaskOption | null>(null)
   const [text, setText] = useState("")
   // Picker choices override what the text parser found, once touched.
-  const [envOverride, setEnvOverride] = useState<Id[] | null>(null)
+  const [envOverride, setEnvOverride] = useState<Uuid[] | null>(null)
   const [dueOverride, setDueOverride] = useState<{ due: DateStr | null } | null>(null)
   const [search, setSearch] = useState("")
   const [query] = useDebouncedValue(search.trim(), { wait: 220 })
   const results = useTaskSearch(query)
   const sidebar = useSidebar()
-  const savedTask = useTask(lastTask ?? 0, lastTask !== null && !selection).data
+  const saved = useTask(lastTask ?? "", lastTask !== null && !selection).data
+  const savedTask = saved?.kind === "task" ? saved : undefined
   const task =
     selection ??
     (savedTask &&
@@ -56,7 +58,7 @@ function NewStepForm({
       (savedTask.status !== "done" && savedTask.status !== "cancelled"))
       ? savedTask
       : null)
-  const create = useCreateStep(task?.id ?? 0)
+  const create = useCreateStep(task?.key ?? "")
   const today = sidebar.data?.today
   const environments = sidebar.data?.environments ?? []
   const parsed = today ? parseStep(text, environments, today) : null
@@ -78,7 +80,7 @@ function NewStepForm({
           {
             onSuccess: () => {
               try {
-                localStorage.setItem(lastTaskKey, String(task.id))
+                localStorage.setItem(lastTaskKey, task.key)
               } catch {
                 // A browser can disable localStorage.
               }
@@ -148,10 +150,10 @@ function NewStepForm({
       <ul className="step-task-results" aria-label="Open tasks">
         {query === search.trim() &&
           results.data?.map((result) => (
-            <li key={result.id}>
+            <li key={result.key}>
               <button
                 type="button"
-                aria-pressed={task?.id === result.id}
+                aria-pressed={task?.key === result.key}
                 disabled={create.isPending}
                 onClick={() => setSelection(result)}
               >
@@ -220,11 +222,11 @@ function NewStepForm({
 export function NewStepDialog({
   open,
   onOpenChange,
-  taskId,
+  taskKey,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  taskId?: number
+  taskKey?: Key
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -249,7 +251,7 @@ export function NewStepDialog({
     >
       <PortalContainer.Provider value={dialog}>
         {open && (
-          <NewStepForm close={() => onOpenChange(false)} taskId={taskId} />
+          <NewStepForm close={() => onOpenChange(false)} taskKey={taskKey} />
         )}
       </PortalContainer.Provider>
     </dialog>

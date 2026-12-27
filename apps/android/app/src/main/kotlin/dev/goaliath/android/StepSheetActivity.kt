@@ -56,7 +56,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -113,8 +112,8 @@ class StepSheetActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val step = intent.getLongExtra(STEP, -1)
-        val task = intent.getLongExtra(TASK, -1)
+        val step = intent.getStringExtra(STEP) ?: return finish()
+        val task = intent.getStringExtra(TASK) ?: return finish()
         // The server's today from the widget, so chips match Focus.
         val today = intent.getStringExtra(TODAY) ?: LocalDate.now().toString()
         setContent { GoaliathTheme { StepSheet(step, task, today) } }
@@ -131,13 +130,13 @@ class StepSheetActivity : ComponentActivity() {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
-    private fun StepSheet(initialStep: Long, initialTask: Long, today: String) {
+    private fun StepSheet(initialStep: String, initialTask: String, today: String) {
         val scope = rememberCoroutineScope()
         val contentScroll = rememberScrollState()
         val focusManager = LocalFocusManager.current
         var base by remember { mutableStateOf<String?>(null) }
-        var taskId by remember { mutableLongStateOf(initialTask) }
-        var selected by remember { mutableLongStateOf(initialStep) }
+        var taskKey by remember { mutableStateOf(initialTask) }
+        var selected by remember { mutableStateOf(initialStep) }
         var task by remember { mutableStateOf<TaskDetail?>(null) }
         var environments by remember { mutableStateOf<List<Environment>>(emptyList()) }
         var message by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -149,7 +148,7 @@ class StepSheetActivity : ComponentActivity() {
             val url = base ?: loadBaseUrl(this@StepSheetActivity) ?: return finish()
             base = url
             try {
-                task = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tasks/$taskId"))
+                task = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tickets/$taskKey"))
                 environments = json.decodeFromString(request(url, "GET", "/api/environments"))
             } catch (e: Exception) {
                 message = false to if (isLocalNetworkPermissionMissing()) {
@@ -197,7 +196,7 @@ class StepSheetActivity : ComponentActivity() {
                 it.copy(pinned = pinned, pinnedAt = if (pinned) Instant.now().truncatedTo(ChronoUnit.SECONDS).toString() else null)
             }
 
-        fun setEnvironments(step: Step, ids: List<Long>) =
+        fun setEnvironments(step: Step, ids: List<String>) =
             patch(step, buildJsonObject { putJsonArray("environment_ids") { ids.forEach { add(it) } } }) {
                 it.copy(environmentIds = ids)
             }
@@ -230,7 +229,7 @@ class StepSheetActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val detail = task
                         Column(
-                            Modifier.weight(1f).clickable(enabled = detail != null) { open("${base}/tasks/$taskId") },
+                            Modifier.weight(1f).clickable(enabled = detail != null) { open("${base}/tasks/$taskKey") },
                         ) {
                             if (detail != null) {
                                 if (detail.breadcrumb.isNotEmpty()) {
@@ -267,7 +266,7 @@ class StepSheetActivity : ComponentActivity() {
                                 DropdownMenuItem({ Text("Delete step", color = RedColor) }, { menu = false; dialog = "delete" })
                                 DropdownMenuItem(
                                     { Text("Open in Goaliath") },
-                                    { menu = false; open("$base/tasks/$taskId#step-${step.id}") },
+                                    { menu = false; open("$base/tasks/$taskKey#step-${step.id}") },
                                 )
                             }
                         }
@@ -351,7 +350,7 @@ class StepSheetActivity : ComponentActivity() {
                     AddStep(contentScroll) { text ->
                         send(task) { url ->
                             val created = json.decodeFromString<Step>(
-                                request(url, "POST", "/api/tasks/$taskId/steps", buildJsonObject { put("text", text) }.toString()),
+                                request(url, "POST", "/api/tickets/$taskKey/steps", buildJsonObject { put("text", text) }.toString()),
                             )
                             task = task?.let { it.copy(steps = it.steps + created) }
                         }
@@ -362,7 +361,7 @@ class StepSheetActivity : ComponentActivity() {
                     Composer(detail.key) { body, sent ->
                         send(task) { url ->
                             try {
-                                request(url, "POST", "/api/tasks/$taskId/comments", buildJsonObject { put("body", body) }.toString())
+                                request(url, "POST", "/api/tickets/$taskKey/comments", buildJsonObject { put("body", body) }.toString())
                                 sent(true)
                                 message = true to "Comment added to ${detail.key}"
                             } catch (e: Exception) {
@@ -404,7 +403,9 @@ class StepSheetActivity : ComponentActivity() {
                         environments.forEach { env ->
                             val on = env.id in step!!.environmentIds
                             PickerRow(env.name, envIcon(env.icon), on, env.iconTint(MutedColor), multiSelect = true) {
-                                setEnvironments(step, if (on) step.environmentIds - env.id else (step.environmentIds + env.id).sorted())
+                                val next = if (on) step.environmentIds - env.id else step.environmentIds + env.id
+                                // Environment list order, as the web app keeps it.
+                                setEnvironments(step, environments.map { it.id }.filter { it in next })
                             }
                         }
                     }
@@ -415,11 +416,11 @@ class StepSheetActivity : ComponentActivity() {
                 dialog = null
                 setDue(step, due)
             }
-            "move" -> TaskPickerDialog("Move to task", base, excludedTask = taskId, onDismiss = { dialog = null }) { target ->
+            "move" -> TaskPickerDialog("Move to task", base, excludedTask = taskKey, onDismiss = { dialog = null }) { target ->
                 dialog = null
                 send(task) { url ->
-                    request(url, "PATCH", "/api/steps/${step!!.id}", buildJsonObject { put("task_id", target.id) }.toString())
-                    taskId = target.id
+                    request(url, "PATCH", "/api/steps/${step!!.id}", buildJsonObject { put("task_key", target.key) }.toString())
+                    taskKey = target.key
                     load()
                     message = true to "Moved to ${target.key}"
                 }
@@ -671,7 +672,7 @@ internal fun TaskPickerDialog(
     title: String,
     base: String?,
     focusTasks: List<TaskOption> = emptyList(),
-    excludedTask: Long? = null,
+    excludedTask: String? = null,
     onDismiss: () -> Unit,
     onPick: (TaskOption) -> Unit,
 ) {
@@ -683,7 +684,7 @@ internal fun TaskPickerDialog(
         results = runCatching {
             json.decodeFromString<List<TaskOption>>(
                 request(url, "GET", "/api/tasks/search?q=" + URLEncoder.encode(query, "UTF-8")),
-            ).filter { it.id != excludedTask }
+            ).filter { it.key != excludedTask }
         }.getOrDefault(emptyList())
     }
     AlertDialog(
@@ -696,7 +697,7 @@ internal fun TaskPickerDialog(
                     val matchingFocus = focusTasks.filter {
                     "${it.key} ${it.name}".contains(query.trim(), ignoreCase = true)
                 }
-                (matchingFocus + results).distinctBy { it.id }.forEach { option ->
+                (matchingFocus + results).distinctBy { it.key }.forEach { option ->
                         Column(Modifier.fillMaxWidth().clickable { onPick(option) }.padding(vertical = 8.dp)) {
                             Row {
                                 Text(option.key, color = LavenderColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)

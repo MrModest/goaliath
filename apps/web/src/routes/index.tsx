@@ -10,9 +10,10 @@ import { FocusRail } from "@/components/focus/rail"
 import "@/components/focus/focus.css"
 
 export const Route = createFileRoute("/")({
-  validateSearch: (search: Record<string, unknown>): { env?: number } => {
+  // `env` is an environment's UUID; anything else (an old numeric id) is dropped.
+  validateSearch: (search: Record<string, unknown>): { env?: string } => {
     const env = search.env
-    return typeof env === "number" && Number.isSafeInteger(env) && env > 0
+    return typeof env === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(env)
       ? { env }
       : {}
   },
@@ -68,7 +69,7 @@ function FocusPage() {
   // Same semantics as the server's `env` filter: steps only; routines are unfiltered.
   const data = useMemo(() => {
     if (!all || !env) return all
-    const byEnv = <T extends { environment_ids: number[] }>(steps: T[]) =>
+    const byEnv = <T extends { environment_ids: string[] }>(steps: T[]) =>
       steps.filter((step) => step.environment_ids.includes(env))
     const groups = (list: typeof all.due) =>
       list
@@ -208,7 +209,7 @@ function FocusPage() {
                 <div className="focus-cards" ref={dueList}>
                   {data.due.map((group) => (
                     <FocusTaskCard
-                      key={group.task.id}
+                      key={group.task.key}
                       group={group}
                       today={data.today}
                       environments={environments}
@@ -228,7 +229,7 @@ function FocusPage() {
               <div className="focus-cards" ref={routineList}>
                 {data.routines.map((group) => (
                   <FocusRoutineCard
-                    key={`${group.parent.kind}:${group.parent.id}`}
+                    key={group.parent?.key ?? "none"}
                     group={group}
                     showDone={showDone}
                     onError={reportError}
@@ -246,7 +247,7 @@ function FocusPage() {
                 <div className="focus-cards" ref={pinnedList}>
                   {data.pinned.map((group) => (
                     <FocusTaskCard
-                      key={group.task.id}
+                      key={group.task.key}
                       group={group}
                       today={data.today}
                       environments={environments}

@@ -1,36 +1,20 @@
-import { Link } from "@tanstack/react-router"
 import { toast } from "sonner"
-import { Breadcrumb, ItemKey, KindIcon, LabelChips, PinButton, SpaceChips, StatusSelect } from "@/components"
+import { Breadcrumb, ItemKey, KindIcon, LabelChips, PinButton, SpaceChips, StatusSelect, TicketLink } from "@/components"
 import { useUpdateProject, useUpdateTask } from "@/lib/api"
 import type { BacklogItem, TaskStatus } from "@/lib/api-types"
 
 export function ItemRowContent({ item, disabled }: { item: BacklogItem; disabled?: boolean }) {
-  const task = useUpdateTask(item.id)
-  const project = useUpdateProject(item.id)
-  const params = String(item.id)
+  const task = useUpdateTask(item.key)
+  const project = useUpdateProject(item.key)
 
   return (
     <>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <KindIcon kind={item.kind} className="shrink-0" />
         <ItemKey value={item.key} />
-        {item.kind === "task" ? (
-          <Link
-            to="/tasks/$taskId"
-            params={{ taskId: params }}
-            className="wrap-anywhere hover:underline"
-          >
-            {item.name}
-          </Link>
-        ) : (
-          <Link
-            to="/projects/$projectId"
-            params={{ projectId: params }}
-            className="wrap-anywhere hover:underline"
-          >
-            {item.name}
-          </Link>
-        )}
+        <TicketLink ticket={item} className="wrap-anywhere hover:underline">
+          {item.name}
+        </TicketLink>
         <SpaceChips spaces={item.effective_spaces} />
         <LabelChips labels={item.labels} max={2} />
       </div>

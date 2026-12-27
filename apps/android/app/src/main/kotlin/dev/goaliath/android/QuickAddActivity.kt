@@ -77,7 +77,7 @@ class QuickAddActivity : ComponentActivity() {
         var task by remember { mutableStateOf<TaskOption?>(null) }
         var focusTasks by remember { mutableStateOf(emptyList<TaskOption>()) }
         var environments by remember { mutableStateOf(emptyList<Environment>()) }
-        var selectedEnvironments by remember { mutableStateOf(emptyList<Long>()) }
+        var selectedEnvironments by remember { mutableStateOf(emptyList<String>()) }
         var due by rememberSaveable { mutableStateOf<String?>(null) }
         var pinned by rememberSaveable { mutableStateOf(false) }
         var dialog by remember { mutableStateOf<String?>(null) }
@@ -92,23 +92,26 @@ class QuickAddActivity : ComponentActivity() {
                 val id = runCatching { GlanceAppWidgetManager(this@QuickAddActivity).getGlanceIdBy(widgetId) }.getOrNull()
                 val prefs = id?.let { getAppWidgetState(this@QuickAddActivity, PreferencesGlanceStateDefinition, it) }
                 val matchingPrefs = prefs?.takeIf { it[WidgetKeys.baseUrl] == url }
-                val current = matchingPrefs?.get(WidgetKeys.focus)?.let(::parseFocus)
-                focusTasks = (current?.due.orEmpty() + current?.pinned.orEmpty())
+                val current = cachedOrFetch<Focus>(matchingPrefs?.get(WidgetKeys.focus)) {
+                    request(url, "GET", "/api/focus")
+                }
+                focusTasks = (current.due + current.pinned)
                     .filter { it.steps.isNotEmpty() }
-                    .map { TaskOption(it.task.id, it.task.key, it.task.name) }
-                    .distinctBy { it.id }
-                val lastId = loadQuickTask(this@QuickAddActivity, url)
-                val lastTask = focusTasks.firstOrNull { it.id == lastId } ?: lastId?.let {
+                    .map { TaskOption(it.task.key, it.task.name) }
+                    .distinctBy { it.key }
+                val lastKey = loadQuickTask(this@QuickAddActivity, url)
+                val lastTask = focusTasks.firstOrNull { it.key == lastKey } ?: lastKey?.let {
                     try {
-                        val detail = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tasks/$it"))
-                        TaskOption(detail.id, detail.key, detail.name, detail.breadcrumb)
+                        val detail = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tickets/$it"))
+                        TaskOption(detail.key, detail.name, detail.breadcrumb)
                     } catch (_: ApiException) {
                         null
                     }
                 }
                 task = lastTask ?: focusTasks.firstOrNull()
-                environments = matchingPrefs?.get(WidgetKeys.environments)?.let { json.decodeFromString(it) }
-                    ?: json.decodeFromString(request(url, "GET", "/api/environments"))
+                environments = cachedOrFetch(matchingPrefs?.get(WidgetKeys.environments)) {
+                    request(url, "GET", "/api/environments")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -140,10 +143,10 @@ class QuickAddActivity : ComponentActivity() {
             error = null
             scope.launch {
                 try {
-                    request(url, "POST", "/api/tasks/${parent.id}/steps", body.toString())
+                    request(url, "POST", "/api/tickets/${parent.key}/steps", body.toString())
                     name = ""
                     scheduleRefresh(this@QuickAddActivity, now = true)
-                    saveQuickTask(this@QuickAddActivity, url, parent.id)
+                    saveQuickTask(this@QuickAddActivity, url, parent.key)
                     focus.requestFocus()
                     keyboard?.show()
                 } catch (e: CancellationException) {

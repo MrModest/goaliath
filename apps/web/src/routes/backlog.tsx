@@ -39,7 +39,7 @@ export const Route = createFileRoute("/backlog")({
   component: BacklogPage,
 })
 
-const same = (a: BacklogItem, b: BacklogItem) => a.kind === b.kind && a.id === b.id
+const same = (a: BacklogItem, b: BacklogItem) => a.key === b.key
 
 /** Maps a drop index among the shown rows to its index in the whole list. */
 function fullIndex(
@@ -97,16 +97,16 @@ function BacklogPage() {
     groupRows?: BacklogItem[]
   ) {
     if (moveInFlight.current) return
-    const { kind, id } = item
+    const { key } = item
     const oldIndex = whole(from).items.findIndex((row) => same(row, item))
     index = fullIndex(whole(to).items, groupRows ?? to.items, item, index, groupRows !== undefined)
     if (oldIndex < 0 || (from.id === to.id && oldIndex === index)) return
 
     moveInFlight.current = true
     try {
-      await move.mutateAsync({ kind, id, list_id: to.id, index })
+      await move.mutateAsync({ key, list_id: to.id, index })
       toast(`Moved to ${to.name}`, {
-        id: `backlog-${kind}-${id}`,
+        id: `backlog-${key}`,
         action: {
           label: "Undo",
           onClick: async (event) => {
@@ -115,12 +115,11 @@ function BacklogPage() {
             moveInFlight.current = true
             try {
               await move.mutateAsync({
-                kind,
-                id,
+                key,
                 list_id: from.id,
                 index: oldIndex,
               })
-              toast.dismiss(`backlog-${kind}-${id}`)
+              toast.dismiss(`backlog-${key}`)
             } catch (error) {
               toast.error(
                 error instanceof Error ? error.message : "Could not undo move"
@@ -153,10 +152,10 @@ function BacklogPage() {
     const item = from.items.find((row) => itemKey(row) === active.id)
     if (!item) return null
 
-    const goalId = groups ? goalOf(item)?.id : undefined
+    const goalId = groups ? goalOf(item)?.key : undefined
     if (headingListKey && over.id !== goalKey(to.id, goalId)) return null
     const groupRows = groups
-      ? groups.get(to.id)?.find(({ goal }) => goal?.id === goalId)?.items ?? []
+      ? groups.get(to.id)?.find(({ goal }) => goal?.key === goalId)?.items ?? []
       : undefined
     const rows = groupRows ?? to.items
     const targetIndex = target ? rows.findIndex((row) => itemKey(row) === over.id) : -1

@@ -91,11 +91,11 @@ function SidebarSections({
         </h2>
         <ul className="sidebar-list">
           {data?.pinned.map(({ goal, projects }) => (
-            <li key={goal.id}>
+            <li key={goal.key}>
               <Link
                 onClick={onNavigate}
                 to="/goals/$goalId"
-                params={{ goalId: String(goal.id) }}
+                params={{ goalId: goal.key }}
                 className={goal.pinned ? undefined : "muted"}
               >
                 <KindIcon kind="goal" />
@@ -112,11 +112,11 @@ function SidebarSections({
               {!!projects.length && (
                 <ul className="sidebar-projects">
                   {projects.map((project) => (
-                    <li key={project.id}>
+                    <li key={project.key}>
                       <Link
                         onClick={onNavigate}
                         to="/projects/$projectId"
-                        params={{ projectId: String(project.id) }}
+                        params={{ projectId: project.key }}
                       >
                         <KindIcon kind="project" />
                         <span className="sidebar-name">{project.name}</span>
@@ -131,11 +131,11 @@ function SidebarSections({
             </li>
           ))}
           {data?.pinned_projects.map((project) => (
-            <li key={`project-${project.id}`}>
+            <li key={project.key}>
               <Link
                 onClick={onNavigate}
                 to="/projects/$projectId"
-                params={{ projectId: String(project.id) }}
+                params={{ projectId: project.key }}
               >
                 <KindIcon kind="project" />
                 <span className="sidebar-name">{project.name}</span>
@@ -216,10 +216,10 @@ function Shell() {
   const [newStepOpen, setNewStepOpen] = useState(false)
   const more = useRef<HTMLDialogElement>(null)
   const environmentEditor = useRef<HTMLDialogElement>(null)
-  const taskId = useMatch({
+  const taskKey = useMatch({
     from: "/tasks/$taskId",
     shouldThrow: false,
-    select: (match) => Number(match.params.taskId),
+    select: (match) => match.params.taskId,
   })
   const editEnvironments = () => environmentEditor.current?.showModal()
   const [collapsed, setCollapsed] = usePersistedFlag("goaliath.sidebar-collapsed")
@@ -386,7 +386,7 @@ function Shell() {
       <NewStepDialog
         open={newStepOpen}
         onOpenChange={setNewStepOpen}
-        taskId={taskId}
+        taskKey={taskKey}
       />
       <Toaster
         theme={theme}

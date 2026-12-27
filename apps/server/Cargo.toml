@@ -12,7 +12,7 @@ chrono = { version = "0.4", features = ["serde"] }
 # build runs AVX in a static constructor and would crash the whole server at startup on CPUs without AVX.
 # rustls keeps OpenSSL out of the distroless image.
 fastembed = { version = "7.8", default-features = false, features = ["ort-load-dynamic", "hf-hub-rustls-tls", "onig"] }
-# sqlx's own copy (links = "sqlite3"); only used to register sqlite-vec.
+# sqlx's own copy (links = "sqlite3"); used to register sqlite-vec. Upgrade it together with sqlx.
 libsqlite3-sys = "0.30"
 rmcp = { version = "3", default-features = false, features = ["server", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }
@@ -21,3 +21,4 @@ sqlite-vec = "0.1.9"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate", "chrono", "json"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "compression-br", "compression-gzip"] }
+uuid = { version = "1", features = ["v7"] }

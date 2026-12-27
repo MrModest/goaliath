@@ -40,8 +40,8 @@ export function StepChecklist({
   environments: Environment[]
   today: DateStr
 }) {
-  const create = useCreateStep(task.id)
-  const reorder = useReorderSteps(task.id)
+  const create = useCreateStep(task.key)
+  const reorder = useReorderSteps(task.key)
   const [entry, setEntry] = useState("")
   const [entryError, setEntryError] = useState("")
   const ids = task.steps.map(({ id }) => id)
@@ -52,16 +52,16 @@ export function StepChecklist({
   const structureBusy = create.isPending || reorder.isPending
   const parsed = parseStep(entry, environments, today)
   const [dragging, setDragging] = useState<Step | null>(null)
-  const [drop, setDrop] = useState<{ id: number; edge: Edge } | null>(null)
+  const [drop, setDrop] = useState<{ id: string; edge: Edge } | null>(null)
   const [list] = useListMotion()
 
   function resolveDrop({ active, over, activatorEvent }: DragMoveEvent) {
     if (!over) return null
-    const from = ids.indexOf(Number(active.id))
-    const target = ids.indexOf(Number(over.id))
+    const from = ids.indexOf(String(active.id))
+    const target = ids.indexOf(String(over.id))
     const edge = sortableEdge(active, over, activatorEvent, from, target)
     const to = finalIndex(from, target + Number(edge === "bottom"))
-    return from < 0 || to === from ? null : { id: Number(over.id), edge, from, to }
+    return from < 0 || to === from ? null : { id: String(over.id), edge, from, to }
   }
 
   function updateDrop(event: DragMoveEvent) {

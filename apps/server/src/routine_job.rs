@@ -4,9 +4,17 @@ use chrono::{Local, NaiveDate, TimeDelta, TimeZone};
 use sqlx::SqlitePool;
 
 use crate::{
-    db::{Result, Routine},
-    logic::local_date,
+    db::{Result, new_id},
+    logic::{Schedule, local_date},
 };
+
+#[derive(sqlx::FromRow)]
+struct Building {
+    id: String,
+    created_at: String,
+    #[sqlx(flatten)]
+    schedule: Schedule,
+}
 
 pub async fn process_ended_days(pool: &SqlitePool, today: NaiveDate) -> Result<()> {
     let yesterday = today.pred_opt().unwrap();
@@ -20,22 +28,26 @@ pub async fn process_ended_days(pool: &SqlitePool, today: NaiveDate) -> Result<(
         if last >= yesterday {
             return Ok(());
         }
-        let routines: Vec<Routine> =
-            sqlx::query_as("SELECT * FROM routines WHERE status = 'building'")
-                .fetch_all(&mut *tx)
-                .await?;
+        let routines: Vec<Building> = sqlx::query_as(
+            "SELECT t.id, t.created_at, s.weekdays, s.every_n_weeks, s.anchor_date
+             FROM tickets t JOIN routine_schedules s ON s.ticket_id = t.id
+             WHERE t.type = 'routine' AND t.status = 'building'",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         for routine in routines {
             let first = last
                 .succ_opt()
                 .unwrap()
-                .max(local_date(&routine.item.created_at));
+                .max(local_date(&routine.created_at));
             for date in first.iter_days().take_while(|date| *date <= yesterday) {
                 if routine.schedule.scheduled(date) {
                     sqlx::query(
-                        "INSERT INTO routine_ticks (routine_id, date, value)
-                         VALUES (?, ?, 'fail') ON CONFLICT (routine_id, date) DO NOTHING",
+                        "INSERT INTO routine_ticks (id, ticket_id, date, value)
+                         VALUES (?, ?, ?, 'fail') ON CONFLICT (ticket_id, date) DO NOTHING",
                     )
-                    .bind(routine.item.id)
+                    .bind(new_id())
+                    .bind(&routine.id)
                     .bind(date)
                     .execute(&mut *tx)
                     .await?;
@@ -79,6 +91,8 @@ pub async fn run(pool: SqlitePool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Kind;
+    use serde_json::json;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
     #[tokio::test]
@@ -89,26 +103,51 @@ mod tests {
             .await
             .unwrap();
         crate::db::migrate(&pool).await.unwrap();
-        for sql in [
-            "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
-            "INSERT INTO routines (id, name, parent_goal_id, status, weekdays, created_at) VALUES
-                (1, 'Scheduled', 1, 'building', 3, '2026-12-01T12:00:00Z'),
-                (2, 'Unscheduled', 1, 'building', 4, '2026-12-01T12:00:00Z'),
-                (3, 'Checked', 1, 'building', 1, '2026-12-01T12:00:00Z'),
-                (4, 'Paused', 1, 'paused', 127, '2026-12-01T12:00:00Z'),
-                (5, 'Created later', 1, 'building', 127, '2026-12-10T12:00:00Z')",
-            "INSERT INTO routine_ticks (routine_id, date, value)
-                VALUES (3, '2026-12-07', 'success')",
+        let goal = crate::writes::create(&pool, Kind::Goal, json!({ "name": "Goal" }))
+            .await
+            .unwrap();
+        for (name, status, weekdays) in [
+            ("Scheduled", "building", json!([1, 2])),
+            ("Unscheduled", "building", json!([3])),
+            ("Checked", "building", json!([1])),
+            ("Paused", "paused", json!([1, 2, 3, 4, 5, 6, 7])),
+            ("Created later", "building", json!([1, 2, 3, 4, 5, 6, 7])),
         ] {
-            sqlx::query(sql).execute(&pool).await.unwrap();
+            let routine = crate::writes::create(
+                &pool,
+                Kind::Routine,
+                json!({ "name": name, "parent": goal["key"], "status": status, "weekdays": weekdays }),
+            )
+            .await
+            .unwrap();
+            let created = if name == "Created later" {
+                "2026-12-10T12:00:00Z"
+            } else {
+                "2026-12-01T12:00:00Z"
+            };
+            sqlx::query("UPDATE tickets SET created_at = ? WHERE number = ?")
+                .bind(created)
+                .bind(crate::db::key_number(routine["key"].as_str().unwrap()))
+                .execute(&pool)
+                .await
+                .unwrap();
         }
+        sqlx::query(
+            "INSERT INTO routine_ticks (id, ticket_id, date, value)
+             SELECT ?, id, '2026-12-07', 'success' FROM tickets WHERE name = 'Checked'",
+        )
+        .bind(new_id())
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let date = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
         process_ended_days(&pool, date(7)).await.unwrap();
         process_ended_days(&pool, date(9)).await.unwrap();
         process_ended_days(&pool, date(9)).await.unwrap();
-        let ticks: Vec<(i64, NaiveDate, String)> = sqlx::query_as(
-            "SELECT routine_id, date, value FROM routine_ticks ORDER BY routine_id, date",
+        let ticks: Vec<(String, NaiveDate, String)> = sqlx::query_as(
+            "SELECT t.name, k.date, k.value FROM routine_ticks k JOIN tickets t ON t.id = k.ticket_id
+             ORDER BY t.number, k.date",
         )
         .fetch_all(&pool)
         .await
@@ -116,9 +155,9 @@ mod tests {
         assert_eq!(
             ticks,
             [
-                (1, date(7), "fail".into()),
-                (1, date(8), "fail".into()),
-                (3, date(7), "success".into()),
+                ("Scheduled".into(), date(7), "fail".into()),
+                ("Scheduled".into(), date(8), "fail".into()),
+                ("Checked".into(), date(7), "success".into()),
             ]
         );
         let last: NaiveDate =

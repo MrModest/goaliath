@@ -17,7 +17,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
-use crate::db::{Data, Error, Item, Key, Kind, ParentRef, Result, key_number};
+use crate::db::{Data, Error, Kind, Result, TICKETS, Ticket, TicketRef, key_number};
 
 pub const KINDS: &[Kind] = &[
     Kind::Goal,
@@ -29,7 +29,7 @@ pub const KINDS: &[Kind] = &[
 ];
 const TERMS_URL: &str = "https://ai.google.dev/gemma/terms";
 /// Bump when the cache schema or the model changes: an older embeddings.db is dropped and rebuilt.
-const CACHE_VERSION: i64 = 2;
+const CACHE_VERSION: i64 = 3;
 const MAX_TOKENS: usize = 2048;
 const BATCH: usize = 16;
 const DOCUMENT_PROMPT: &str = "title: none | text: ";
@@ -50,72 +50,51 @@ fn snippet(text: &str, max: usize) -> String {
 
 pub struct Comment {
     body: String,
-    owner: ParentRef,
+    owner: TicketRef,
 }
 
-async fn comments(conn: &mut SqliteConnection) -> Result<HashMap<i64, Comment>> {
-    type Row = (
-        i64,
-        String,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-    );
-    let rows: Vec<Row> =
-        sqlx::query_as("SELECT id, body, goal_id, project_id, task_id, routine_id FROM comments")
-            .fetch_all(conn)
-            .await?;
+async fn comments(conn: &mut SqliteConnection) -> Result<HashMap<String, Comment>> {
+    let rows: Vec<(String, String, String, Kind)> = sqlx::query_as(
+        "SELECT c.id, c.body, c.ticket_id, t.type FROM ticket_comments c
+         JOIN tickets t ON t.id = c.ticket_id",
+    )
+    .fetch_all(conn)
+    .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, body, goal, project, task, routine)| {
-            let owner = [
-                (Kind::Goal, goal),
-                (Kind::Project, project),
-                (Kind::Task, task),
-                (Kind::Routine, routine),
-            ]
-            .into_iter()
-            .find_map(|(kind, id)| Some(ParentRef { kind, id: id? }))
-            .expect("a comment has exactly one owner");
+        .map(|(id, body, ticket, kind)| {
+            let owner = TicketRef { kind, id: ticket };
             (id, Comment { body, owner })
         })
         .collect())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Node<'a> {
     kind: Kind,
-    id: i64,
-    /// Goals, projects and tasks only.
-    key: Option<Key>,
+    id: &'a str,
+    /// Tickets only.
+    key: Option<&'a str>,
     name: &'a str,
     status: &'a str,
-    parent: Option<ParentRef>,
+    parent: Option<TicketRef>,
     labels: &'a [String],
     /// Own spaces only; see `View::spaces` for the effective set.
     spaces: &'a [String],
     description: &'a str,
 }
 
-fn item_node<'a>(
-    kind: Kind,
-    key: Option<Key>,
-    item: &'a Item,
-    parent: Option<ParentRef>,
-    labels: &'a [String],
-    spaces: &'a [String],
-) -> Node<'a> {
+fn ticket_node(ticket: &Ticket) -> Node<'_> {
     Node {
-        kind,
-        id: item.id,
-        key,
-        name: &item.name,
-        status: &item.status,
-        parent,
-        labels,
-        spaces,
-        description: &item.description,
+        kind: ticket.kind,
+        id: &ticket.id,
+        key: Some(&ticket.key),
+        name: &ticket.name,
+        status: &ticket.status,
+        parent: ticket.parent.get(),
+        labels: &ticket.labels,
+        spaces: &ticket.spaces,
+        description: &ticket.description,
     }
 }
 
@@ -127,7 +106,7 @@ fn has_space(spaces: &[String], space: &str) -> bool {
 
 struct Doc {
     kind: Kind,
-    id: i64,
+    id: String,
     input: String,
     hash: i64,
 }
@@ -139,25 +118,34 @@ fn hash(text: &str) -> i64 {
     hasher.finish() as i64
 }
 
+type DocKey = (String, String);
+
 /// Documents to embed, and stored keys that no longer exist.
-fn diff(docs: &[Doc], mut stored: HashMap<(String, i64), i64>) -> (Vec<&Doc>, Vec<(String, i64)>) {
+fn diff(docs: &[Doc], mut stored: HashMap<DocKey, i64>) -> (Vec<&Doc>, Vec<DocKey>) {
     let stale = docs
         .iter()
-        .filter(|doc| stored.remove(&(doc.kind.name().to_owned(), doc.id)) != Some(doc.hash))
+        .filter(|doc| {
+            stored.remove(&(doc.kind.name().to_owned(), doc.id.clone())) != Some(doc.hash)
+        })
         .collect();
     (stale, stored.into_keys().collect())
 }
 
-/// A read-only view of the main database snapshot that resolves any item and its ancestors.
+/// A read-only view of the main database snapshot that resolves any row and its ancestors.
 struct View<'a> {
     data: &'a Data,
-    steps: HashMap<i64, &'a crate::db::Step>,
-    comments: HashMap<i64, Comment>,
+    steps: HashMap<&'a str, &'a crate::db::Step>,
+    comments: HashMap<String, Comment>,
 }
 
 impl<'a> View<'a> {
-    fn new(data: &'a Data, comments: HashMap<i64, Comment>) -> Self {
-        let steps = data.steps.values().flatten().map(|s| (s.id, s)).collect();
+    fn new(data: &'a Data, comments: HashMap<String, Comment>) -> Self {
+        let steps = data
+            .steps
+            .values()
+            .flatten()
+            .map(|s| (s.id.as_str(), s))
+            .collect();
         Self {
             data,
             steps,
@@ -165,59 +153,46 @@ impl<'a> View<'a> {
         }
     }
 
-    fn node(&self, kind: Kind, id: i64) -> Option<Node<'_>> {
-        let data = self.data;
+    fn node(&self, kind: Kind, id: &str) -> Option<Node<'_>> {
         match kind {
-            Kind::Goal => data
-                .goals
-                .get(&id)
-                .map(|g| item_node(kind, Some(g.key()), &g.item, None, &g.labels, &g.spaces)),
-            Kind::Project => data.projects.get(&id).map(|p| {
-                let parent = p.parent.get();
-                item_node(kind, Some(p.key()), &p.item, parent, &p.labels, &p.spaces)
-            }),
-            Kind::Task => data.tasks.get(&id).map(|t| {
-                let parent = t.parent.get();
-                item_node(kind, Some(t.key()), &t.item, parent, &t.labels, &t.spaces)
-            }),
-            Kind::Routine => data
-                .routines
-                .get(&id)
-                .map(|r| item_node(kind, None, &r.item, r.parent.get(), &[], &[])),
-            Kind::Step => self.steps.get(&id).map(|s| Node {
+            Kind::Step => self.steps.get(id).map(|s| Node {
                 kind,
-                id,
+                id: &s.id,
                 key: None,
                 name: &s.text,
                 status: &s.status,
-                parent: Some(ParentRef {
+                parent: Some(TicketRef {
                     kind: Kind::Task,
-                    id: s.task_id,
+                    id: s.ticket_id.clone(),
                 }),
                 labels: &[],
                 spaces: &[],
                 description: "",
             }),
-            Kind::Comment => self.comments.get(&id).map(|c| Node {
+            Kind::Comment => self.comments.get_key_value(id).map(|(id, c)| Node {
                 kind,
                 id,
                 key: None,
                 name: &c.body,
                 status: "",
-                parent: Some(c.owner),
+                parent: Some(c.owner.clone()),
                 labels: &[],
                 spaces: &[],
                 description: "",
             }),
-            _ => None,
+            _ => self.data.get(kind, id).map(ticket_node),
         }
     }
 
     /// Ancestors from the root down to `parent`. Search hits and get_hierarchy both use it.
-    fn path(&self, mut parent: Option<ParentRef>) -> Vec<Node<'_>> {
-        let mut path = Vec::new();
-        while let Some(node) = parent.and_then(|p| self.node(p.kind, p.id)) {
-            parent = node.parent;
+    fn path(&self, mut parent: Option<TicketRef>) -> Vec<Node<'_>> {
+        let mut path = Vec::<Node>::new();
+        while let Some(node) = parent.and_then(|p| self.node(p.kind, &p.id)) {
+            // The server refuses cycles; this only guards against raw SQL.
+            if path.iter().any(|n| n.id == node.id) {
+                break;
+            }
+            parent = node.parent.clone();
             path.push(node);
         }
         path.reverse();
@@ -241,57 +216,39 @@ impl<'a> View<'a> {
             .any(|child| has_space(child.spaces, space) || self.space_below(child, space, done))
     }
 
-    /// Direct children in their shared manual order (ties: projects, tasks, routines, then id).
+    /// Direct children in their shared manual order (ties: by type, then id), then a task's
+    /// steps when `steps` is set.
     fn children(&self, node: &Node, steps: bool) -> Vec<Node<'_>> {
-        let data = self.data;
-        let parent = Some(ParentRef {
-            kind: node.kind,
-            id: node.id,
-        });
-        match node.kind {
-            Kind::Goal | Kind::Project => {
-                let mut children = (data.projects.values())
-                    .filter(|p| p.parent.get() == parent)
-                    .map(|p| ((p.position, 0, p.item.id), Kind::Project))
-                    .chain(
-                        (data.tasks.values())
-                            .filter(|t| t.parent.get() == parent)
-                            .map(|t| ((t.position, 1, t.item.id), Kind::Task)),
-                    )
-                    .chain(
-                        (data.routines.values())
-                            .filter(|r| r.parent.get() == parent)
-                            .map(|r| ((r.position, 2, r.item.id), Kind::Routine)),
-                    )
-                    .collect::<Vec<_>>();
-                children.sort_by_key(|&(key, _)| key);
-                (children.into_iter())
-                    .filter_map(|((_, _, id), kind)| self.node(kind, id))
-                    .collect()
-            }
-            Kind::Task if steps => (data.steps(node.id).iter())
-                .filter_map(|s| self.node(Kind::Step, s.id))
-                .collect(),
-            _ => Vec::new(),
+        if node.key.is_none() {
+            return Vec::new();
         }
+        let mut children = (self.data.tickets())
+            .filter(|t| t.parent.parent_id.as_deref() == Some(node.id))
+            .collect::<Vec<_>>();
+        children.sort_by_key(|t| (t.position, TICKETS.iter().position(|k| *k == t.kind), &t.id));
+        let mut children = children.into_iter().map(ticket_node).collect::<Vec<_>>();
+        if node.kind == Kind::Task && steps {
+            children.extend(
+                (self.data.steps(node.id).iter()).filter_map(|s| self.node(Kind::Step, &s.id)),
+            );
+        }
+        children
     }
 
-    /// One outline line, indented two spaces per level: `<key> <name> [status] (id <id>)` for
-    /// goals, projects and tasks, `<prefix><id> <name> [status]` for routines (R, with their
-    /// schedule) and steps (S), and `C<id> comment: <body>` for comments.
+    /// One outline line, indented two spaces per level: `<key> <name> [status]` for tickets
+    /// (routines add their schedule), `S <id> <text> [status]` for steps and
+    /// `C <id> comment: <body>` for comments.
     fn line(&self, node: &Node, depth: usize) -> String {
         let indent = "  ".repeat(depth);
         let (id, name, status) = (node.id, node.name, node.status);
-        if let Some(key) = node.key {
-            return format!("{indent}{key} {name} [{status}] (id {id})");
-        }
-        match node.kind {
-            Kind::Routine => {
-                let schedule = self.data.routines[&id].schedule.text();
-                format!("{indent}R{id} {name} ({schedule}) [{status}]")
+        match (node.kind, node.key) {
+            (Kind::Routine, Some(key)) => {
+                let schedule = self.data.routines[id].schedule.text();
+                format!("{indent}{key} {name} ({schedule}) [{status}]")
             }
-            Kind::Step => format!("{indent}S{id} {name} [{status}]"),
-            _ => format!("{indent}C{id} comment: {}", snippet(name, 80)),
+            (_, Some(key)) => format!("{indent}{key} {name} [{status}]"),
+            (Kind::Step, _) => format!("{indent}S {id} {name} [{status}]"),
+            _ => format!("{indent}C {id} comment: {}", snippet(name, 80)),
         }
     }
 
@@ -330,7 +287,7 @@ impl<'a> View<'a> {
         let kind = node.kind.name();
         let name = node.name.trim().trim_end_matches('.');
         let mut text = format!("{}{}: {name}", kind[..1].to_uppercase(), &kind[1..]);
-        let path = self.path(node.parent);
+        let path = self.path(node.parent.clone());
         if !path.is_empty() {
             let names = path.iter().map(|n| n.name.trim()).collect::<Vec<_>>();
             text += &format!(". In: {}", names.join(" › "));
@@ -350,19 +307,20 @@ impl<'a> View<'a> {
     }
 
     fn documents(&self) -> Vec<Doc> {
-        let data = self.data;
-        let keys = (data.goals.keys().map(|&id| (Kind::Goal, id)))
-            .chain(data.projects.keys().map(|&id| (Kind::Project, id)))
-            .chain(data.tasks.keys().map(|&id| (Kind::Task, id)))
-            .chain(data.routines.keys().map(|&id| (Kind::Routine, id)))
-            .chain(self.steps.keys().map(|&id| (Kind::Step, id)))
-            .chain(self.comments.keys().map(|&id| (Kind::Comment, id)));
-        keys.filter_map(|(kind, id)| self.node(kind, id))
+        let tickets = self.data.tickets().map(ticket_node);
+        let steps = self.steps.keys().filter_map(|id| self.node(Kind::Step, id));
+        let comments = self
+            .comments
+            .keys()
+            .filter_map(|id| self.node(Kind::Comment, id));
+        tickets
+            .chain(steps)
+            .chain(comments)
             .map(|node| {
                 let input = format!("{DOCUMENT_PROMPT}{}", self.text(&node));
                 Doc {
                     kind: node.kind,
-                    id: node.id,
+                    id: node.id.to_owned(),
                     hash: hash(&input),
                     input,
                 }
@@ -370,25 +328,15 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    /// Goals, projects and tasks whose key (`T-3`, any case) appears in `query`, in query order.
-    fn keyed(&self, query: &str) -> Vec<ParentRef> {
-        let data = self.data;
+    /// Tickets whose key (`T-3`, any case) appears in `query`, in query order.
+    fn keyed(&self, query: &str) -> Vec<TicketRef> {
         let mut found = Vec::new();
         for number in query
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
             .filter_map(key_number)
         {
-            let reference = (data.goals.values().find(|g| g.number == number))
-                .map(|g| (Kind::Goal, g.item.id))
-                .or_else(|| {
-                    (data.projects.values().find(|p| p.number == number))
-                        .map(|p| (Kind::Project, p.item.id))
-                })
-                .or_else(|| {
-                    (data.tasks.values().find(|t| t.number == number))
-                        .map(|t| (Kind::Task, t.item.id))
-                })
-                .map(|(kind, id)| ParentRef { kind, id });
+            let reference =
+                (self.data.tickets().find(|t| t.number == number)).map(Ticket::reference);
             if let Some(reference) = reference.filter(|r| !found.contains(r)) {
                 found.push(reference);
             }
@@ -397,12 +345,12 @@ impl<'a> View<'a> {
     }
 
     /// Exact key matches first with score 1 and `exact: true`, whatever the filters, then the
-    /// ranked `(kind, id, score)` rows as hits, dropping deleted, filtered and closed items.
+    /// ranked `(kind, id, score)` rows as hits, dropping deleted, filtered and closed rows.
     #[allow(clippy::too_many_arguments)]
     fn hits(
         &self,
-        exact: &[ParentRef],
-        ranked: Vec<(String, i64, f64)>,
+        exact: &[TicketRef],
+        ranked: Vec<(String, String, f64)>,
         kinds: &[Kind],
         include_done: bool,
         limit: usize,
@@ -411,7 +359,7 @@ impl<'a> View<'a> {
     ) -> Vec<Value> {
         let min_score = min_score.unwrap_or(DEFAULT_MIN_SCORE).clamp(0.0, 1.0);
         let exact_hits = exact.iter().filter_map(|r| {
-            let mut hit = self.hit(self.node(r.kind, r.id)?, 1.0)?;
+            let mut hit = self.hit(self.node(r.kind, &r.id)?, 1.0)?;
             hit["exact"] = json!(true);
             Some(hit)
         });
@@ -421,12 +369,12 @@ impl<'a> View<'a> {
             .filter_map(|(kind, id, score)| {
                 let kind = Kind::parse(&kind, "", KINDS).ok()?;
                 if !kinds.is_empty() && !kinds.contains(&kind)
-                    || exact.contains(&ParentRef { kind, id })
+                    || exact.iter().any(|r| r.kind == kind && r.id == id)
                 {
                     return None;
                 }
-                let node = self.node(kind, id)?;
-                let path = self.path(node.parent);
+                let node = self.node(kind, &id)?;
+                let path = self.path(node.parent.clone());
                 if !include_done && (closed(node.status) || path.iter().any(|n| closed(n.status))) {
                     return None;
                 }
@@ -439,30 +387,23 @@ impl<'a> View<'a> {
     }
 
     fn hit(&self, node: Node, score: f64) -> Option<Value> {
-        let reference = |n: &Node| {
-            let mut item = json!({ "kind": n.kind, "id": n.id, "name": n.name });
-            if let Some(key) = n.key {
-                item["key"] = json!(key);
-            }
-            item
-        };
-        let (kind, id) = (node.kind, node.id);
-        let mut path = self.path(node.parent);
+        let reference = |n: &Node| json!({ "kind": n.kind, "key": n.key, "name": n.name });
+        let mut path = self.path(node.parent.clone());
         let spaces = self.spaces(&node, &path);
-        let mut hit = json!({ "kind": kind, "id": id });
-        if let Some(key) = node.key {
-            hit["key"] = json!(key);
-        }
-        match kind {
-            Kind::Comment => {
+        let mut hit = json!({ "kind": node.kind });
+        match (node.kind, node.key) {
+            (Kind::Comment, _) => {
+                hit["id"] = json!(node.id);
                 hit["text"] = json!(snippet(node.name, 160));
                 hit["parent"] = reference(&path.pop()?);
             }
-            Kind::Step => {
+            (Kind::Step, _) => {
+                hit["id"] = json!(node.id);
                 hit["text"] = json!(snippet(node.name, 160));
                 hit["status"] = json!(node.status);
             }
-            _ => {
+            (_, key) => {
+                hit["key"] = json!(key);
                 hit["name"] = json!(node.name);
                 hit["status"] = json!(node.status);
             }
@@ -476,7 +417,7 @@ impl<'a> View<'a> {
 
 pub async fn outline(
     pool: &SqlitePool,
-    root: Option<ParentRef>,
+    root: Option<TicketRef>,
     include_done: bool,
     steps: bool,
     space: Option<&str>,
@@ -485,30 +426,34 @@ pub async fn outline(
     let view = View::new(&data, HashMap::new());
     let mut out = String::new();
     if let Some(root) = root {
-        let node = (view.node(root.kind, root.id)).ok_or_else(|| root.kind.missing(root.id))?;
-        let inherited = view.spaces(&node, &view.path(node.parent));
+        let node = (view.node(root.kind, &root.id)).ok_or_else(|| root.kind.missing(&root.id))?;
+        let inherited = view.spaces(&node, &view.path(node.parent.clone()));
         let space = space.filter(|space| !has_space(&inherited, space));
         view.outline(&mut out, node, 0, include_done, steps, space);
         return Ok(out);
     }
-    for &id in data.goals.keys() {
-        let goal = view.node(Kind::Goal, id).unwrap();
-        if include_done || !closed(goal.status) {
-            view.outline(&mut out, goal, 0, include_done, steps, space);
-        }
+    let visible =
+        |t: &&Ticket| t.parent.parent_id.is_none() && (include_done || !closed(&t.status));
+    for goal in data.goals.values().filter(visible) {
+        view.outline(&mut out, ticket_node(goal), 0, include_done, steps, space);
     }
-    let mut loose = (data.tasks.values())
-        .filter(|t| t.parent.get().is_none() && (include_done || !closed(&t.item.status)))
-        .collect::<Vec<_>>();
-    loose.sort_by_key(|t| (t.position, t.item.id));
-    let roots = (data.projects.values())
-        .filter(|p| p.parent.get().is_none() && (include_done || !closed(&p.item.status)))
-        .map(|p| (Kind::Project, p.item.id));
-    let loose = roots.chain(loose.into_iter().map(|t| (Kind::Task, t.item.id)));
+    let mut loose = (data
+        .tasks
+        .values()
+        .chain(data.routines.values().map(|r| &r.ticket)))
+    .filter(visible)
+    .collect::<Vec<_>>();
+    loose.sort_by_key(|t| (t.kind == Kind::Routine, t.position, &t.id));
     let mut section = String::new();
-    for (kind, id) in loose {
-        let node = view.node(kind, id).unwrap();
-        view.outline(&mut section, node, 1, include_done, steps, space);
+    for ticket in data.projects.values().filter(visible).chain(loose) {
+        view.outline(
+            &mut section,
+            ticket_node(ticket),
+            1,
+            include_done,
+            steps,
+            space,
+        );
     }
     if !section.is_empty() {
         out.push_str("No goal\n");
@@ -517,12 +462,19 @@ pub async fn outline(
     Ok(out)
 }
 
-pub async fn hierarchy(pool: &SqlitePool, kind: Kind, id: i64) -> Result<String> {
+/// The parent chain of a ticket, step or comment, ending with it. With `kind` None, `id` is a
+/// step's or comment's UUID.
+pub async fn hierarchy(pool: &SqlitePool, kind: Option<Kind>, id: &str) -> Result<String> {
     let mut conn = pool.acquire().await?;
     let data = Data::load(&mut conn).await?;
     let view = View::new(&data, comments(&mut conn).await?);
-    let node = view.node(kind, id).ok_or_else(|| kind.missing(id))?;
-    let mut chain = view.path(node.parent);
+    let node = match kind {
+        Some(kind) => view.node(kind, id).ok_or_else(|| kind.missing(id))?,
+        None => (view.node(Kind::Step, id))
+            .or_else(|| view.node(Kind::Comment, id))
+            .ok_or_else(|| Error::missing(&format!("step or comment {id}")))?,
+    };
+    let mut chain = view.path(node.parent.clone());
     chain.push(node);
     let lines = chain
         .iter()
@@ -621,7 +573,7 @@ impl Index {
             sqlx::raw_sql(&format!(
                 "DROP TABLE IF EXISTS docs;
                  CREATE TABLE docs (
-                     kind TEXT NOT NULL, id INTEGER NOT NULL, hash INTEGER NOT NULL, vector BLOB NOT NULL,
+                     kind TEXT NOT NULL, id TEXT NOT NULL, hash INTEGER NOT NULL, vector BLOB NOT NULL,
                      PRIMARY KEY (kind, id)
                  ) WITHOUT ROWID;
                  PRAGMA user_version = {CACHE_VERSION};"
@@ -677,7 +629,7 @@ impl Index {
             View::new(&data, comments(conn).await?).documents()
         };
         let cache = self.cache.get().unwrap();
-        let stored = sqlx::query_as::<_, (String, i64, i64)>("SELECT kind, id, hash FROM docs")
+        let stored = sqlx::query_as::<_, (String, String, i64)>("SELECT kind, id, hash FROM docs")
             .fetch_all(cache)
             .await?;
         let stored = stored.into_iter().map(|(k, id, h)| ((k, id), h)).collect();
@@ -702,7 +654,7 @@ impl Index {
                     "INSERT OR REPLACE INTO docs (kind, id, hash, vector) VALUES (?, ?, ?, ?)",
                 )
                 .bind(doc.kind.name())
-                .bind(doc.id)
+                .bind(&doc.id)
                 .bind(doc.hash)
                 .bind(blob(&vector))
                 .execute(cache)
@@ -787,7 +739,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::writes;
+    use crate::{db::find_key, writes};
 
     async fn pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -803,31 +755,31 @@ mod tests {
         pool
     }
 
-    async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> i64 {
-        writes::create(pool, kind, data).await.unwrap()["id"]
-            .as_i64()
-            .unwrap()
-    }
-
-    async fn step(pool: &SqlitePool, task: i64, text: &str) -> i64 {
-        writes::add_step(pool, task, json!({ "text": text }))
+    async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> TicketRef {
+        let key = writes::create(pool, kind, data).await.unwrap()["key"].clone();
+        find_key(&mut pool.acquire().await.unwrap(), key.as_str().unwrap())
             .await
-            .unwrap()["id"]
-            .as_i64()
             .unwrap()
     }
 
-    /// G1 Get citizenship > P1 Pass telc B1 > P2 Develop German > T1 Find a tutor > S1, S2;
-    /// G1 > R1 Lessons; T2 Loose task (no parent); a comment on T1.
+    async fn step(pool: &SqlitePool, task: &TicketRef, text: &str) -> String {
+        let step = writes::add_step(pool, task, json!({ "text": text }))
+            .await
+            .unwrap();
+        step["id"].as_str().unwrap().to_owned()
+    }
+
+    /// G-1 Get citizenship > P-2 Pass telc B1 > P-3 Develop German > T-4 Find a tutor > two
+    /// steps; G-1 > R-5 Lessons; T-6 Loose task (no parent); a comment on T-4.
     struct Tree {
-        goal: i64,
-        outer: i64,
-        inner: i64,
-        task: i64,
-        steps: [i64; 2],
-        routine: i64,
-        loose: i64,
-        comment: i64,
+        goal: TicketRef,
+        outer: TicketRef,
+        inner: TicketRef,
+        task: TicketRef,
+        steps: [String; 2],
+        routine: TicketRef,
+        loose: TicketRef,
+        comment: String,
     }
 
     async fn tree(pool: &SqlitePool) -> Tree {
@@ -837,49 +789,48 @@ mod tests {
             json!({ "name": "Get citizenship", "status": "in_progress" }),
         )
         .await;
-        let parent = |kind, id| json!({ "kind": kind, "id": id });
         let outer = create(
             pool,
             Kind::Project,
-            json!({ "name": "Pass telc B1", "parent": parent("goal", goal), "labels": ["exam"] }),
+            json!({ "name": "Pass telc B1", "parent": "G-1", "labels": ["exam"] }),
         )
         .await;
         let inner = create(
             pool,
             Kind::Project,
-            json!({ "name": "Develop German", "parent": parent("project", outer) }),
+            json!({ "name": "Develop German", "parent": "P-2" }),
         )
         .await;
         let task = create(
             pool,
             Kind::Task,
             json!({
-                "name": "Find a tutor", "parent": parent("project", inner), "status": "in_progress",
+                "name": "Find a tutor", "parent": "P-3", "status": "in_progress",
                 "labels": ["paperwork"], "description": "Ask around at the *Volkshochschule*.",
             }),
         )
         .await;
         let steps = [
-            step(pool, task, "Agree with Lena on a schedule").await,
-            step(pool, task, "Pay the deposit").await,
+            step(pool, &task, "Agree with Lena on a schedule").await,
+            step(pool, &task, "Pay the deposit").await,
         ];
         let routine = create(
             pool,
             Kind::Routine,
-            json!({ "name": "Lessons", "parent": parent("goal", goal), "weekdays": [2, 4] }),
+            json!({ "name": "Lessons", "parent": "G-1", "weekdays": [2, 4] }),
         )
         .await;
         let loose = create(pool, Kind::Task, json!({ "name": "Loose task" })).await;
         let comment = writes::add_comment(
             pool,
-            Kind::Task,
-            task,
+            &task,
             json!({ "body": "Lena replied:\nTuesdays work best for her, Thursdays only after six in the evening." }),
         )
         .await
         .unwrap()["id"]
-            .as_i64()
-            .unwrap();
+            .as_str()
+            .unwrap()
+            .to_owned();
         Tree {
             goal,
             outer,
@@ -892,10 +843,16 @@ mod tests {
         }
     }
 
-    async fn view_data(pool: &SqlitePool) -> (Data, HashMap<i64, Comment>) {
+    async fn view_data(pool: &SqlitePool) -> (Data, HashMap<String, Comment>) {
         let mut conn = pool.acquire().await.unwrap();
         let data = Data::load(&mut conn).await.unwrap();
         (data, comments(&mut conn).await.unwrap())
+    }
+
+    async fn update(pool: &SqlitePool, ticket: &TicketRef, data: Value) {
+        writes::update(pool, ticket.kind, &ticket.id, data)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -918,28 +875,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keys_find_items_while_semantic_search_is_off() {
+    async fn keys_find_tickets_while_semantic_search_is_off() {
         let pool = pool().await;
         let tree = tree(&pool).await;
-        writes::update(&pool, Kind::Task, tree.task, json!({ "status": "done" }))
-            .await
-            .unwrap();
+        update(&pool, &tree.task, json!({ "status": "done" })).await;
         let warming = Arc::new(Index::default());
         warming.set(State::Indexing(0, 9));
         for index in [Arc::<Index>::default(), warming] {
-            // Goal G-1, projects P-2 and P-3, task T-4. A wrong prefix still resolves by number.
+            // A wrong prefix still resolves by number.
             let hits = index
-                .search(&pool, "what about t-4 and G-1?", &[], 10, false, None, None)
+                .search(
+                    &pool,
+                    "what about t-4, R-5 and G-1?",
+                    &[],
+                    10,
+                    false,
+                    None,
+                    None,
+                )
                 .await
                 .unwrap();
             let hits = hits.as_array().unwrap();
-            assert_eq!(hits.len(), 2);
-            assert_eq!(hits[0]["id"], tree.task, "closed items still match by key");
-            assert_eq!(hits[0]["key"], "T-4");
+            assert_eq!(hits.len(), 3);
+            assert_eq!(hits[0]["key"], "T-4", "closed tickets still match by key");
+            assert_eq!(hits[0]["kind"], "task");
+            assert!(hits[0].get("id").is_none());
             assert_eq!(hits[0]["exact"], true);
             assert_eq!(hits[0]["score"], 1.0);
-            assert_eq!(hits[0]["path"][2]["key"], "P-3");
-            assert_eq!(hits[1]["key"], "G-1");
+            assert_eq!(
+                hits[0]["path"][2],
+                json!({ "kind": "project", "key": "P-3", "name": "Develop German" })
+            );
+            assert_eq!(hits[1]["key"], "R-5");
+            assert_eq!(hits[2]["key"], "G-1");
             let hits = (index.search(&pool, "P-4", &[], 10, false, None, None).await).unwrap();
             assert_eq!(hits[0]["key"], "T-4");
             let error = index
@@ -957,7 +925,7 @@ mod tests {
         let (data, comments) = view_data(&pool).await;
         let view = View::new(&data, comments);
         let docs = view.documents();
-        let input = |kind: Kind, id| {
+        let input = |kind: Kind, id: &str| {
             docs.iter()
                 .find(|d| d.kind == kind && d.id == id)
                 .unwrap()
@@ -965,73 +933,93 @@ mod tests {
                 .as_str()
         };
         assert_eq!(
-            input(Kind::Task, t.task),
+            input(Kind::Task, &t.task.id),
             "title: none | text: Task: Find a tutor. In: Get citizenship › Pass telc B1 › Develop German. Labels: paperwork. Ask around at the *Volkshochschule*."
         );
         assert_eq!(
-            input(Kind::Step, t.steps[0]),
+            input(Kind::Step, &t.steps[0]),
             "title: none | text: Step: Agree with Lena on a schedule. In: Get citizenship › Pass telc B1 › Develop German › Find a tutor."
         );
         assert_eq!(
-            input(Kind::Goal, t.goal),
+            input(Kind::Goal, &t.goal.id),
             "title: none | text: Goal: Get citizenship."
         );
-        assert!(input(Kind::Comment, t.comment).starts_with(
+        assert_eq!(
+            input(Kind::Routine, &t.routine.id),
+            "title: none | text: Routine: Lessons. In: Get citizenship."
+        );
+        assert!(input(Kind::Comment, &t.comment).starts_with(
             "title: none | text: Comment: Lena replied:\nTuesdays work best for her, Thursdays only after six in the evening. In: Get citizenship › Pass telc B1 › Develop German › Find a tutor."
         ));
         assert_eq!(docs.len(), 9);
 
-        let key = |d: &Doc| (d.kind.name().to_owned(), d.id);
+        let key = |d: &Doc| (d.kind.name().to_owned(), d.id.clone());
         let mut stored: HashMap<_, _> = docs.iter().map(|d| (key(d), d.hash)).collect();
         let (stale, gone) = diff(&docs, stored.clone());
         assert!(stale.is_empty() && gone.is_empty());
-        stored.insert(("task".into(), t.task), 1);
-        stored.remove(&("goal".into(), t.goal));
-        stored.insert(("step".into(), 999), 1);
+        stored.insert(("task".into(), t.task.id.clone()), 1);
+        stored.remove(&("goal".into(), t.goal.id.clone()));
+        let missing = crate::db::new_id();
+        stored.insert(("step".into(), missing.clone()), 1);
         let (stale, gone) = diff(&docs, stored);
         let mut stale = stale.iter().map(|d| key(d)).collect::<Vec<_>>();
         stale.sort();
-        assert_eq!(stale, [("goal".into(), t.goal), ("task".into(), t.task)]);
-        assert_eq!(gone, [("step".to_owned(), 999)]);
+        assert_eq!(
+            stale,
+            [
+                ("goal".into(), t.goal.id.clone()),
+                ("task".into(), t.task.id.clone())
+            ]
+        );
+        assert_eq!(gone, [("step".to_owned(), missing)]);
     }
 
     #[tokio::test]
-    async fn hits_hide_done_items_unless_asked() {
+    async fn hits_hide_done_rows_unless_asked() {
         let pool = pool().await;
         let t = tree(&pool).await;
-        writes::update(&pool, Kind::Step, t.steps[1], json!({ "status": "skip" }))
+        writes::update(&pool, Kind::Step, &t.steps[1], json!({ "status": "skip" }))
             .await
             .unwrap();
-        writes::update(&pool, Kind::Task, t.loose, json!({ "status": "done" }))
-            .await
-            .unwrap();
+        update(&pool, &t.loose, json!({ "status": "done" })).await;
         let (data, comments) = view_data(&pool).await;
         let view = View::new(&data, comments);
         let ranked = || {
             vec![
-                ("step".into(), t.steps[1], 0.9),
-                ("task".into(), t.loose, 0.8),
-                ("comment".into(), t.comment, 0.71234),
-                ("step".into(), 999, 0.7),
-                ("step".into(), t.steps[0], 0.6),
+                ("step".into(), t.steps[1].clone(), 0.9),
+                ("task".into(), t.loose.id.clone(), 0.8),
+                ("comment".into(), t.comment.clone(), 0.71234),
+                ("step".into(), crate::db::new_id(), 0.7),
+                ("step".into(), t.steps[0].clone(), 0.6),
             ]
         };
         let ids = |hits: Vec<Value>| {
             hits.iter()
-                .map(|h| h["id"].as_i64().unwrap())
+                .map(|h| {
+                    h.get("id")
+                        .unwrap_or(&h["key"])
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(
             ids(view.hits(&[], ranked(), &[], false, 10, None, None)),
-            [t.comment, t.steps[0]]
+            [t.comment.clone(), t.steps[0].clone()]
         );
         assert_eq!(
             ids(view.hits(&[], ranked(), &[], true, 10, None, None)),
-            [t.steps[1], t.loose, t.comment, t.steps[0]]
+            [
+                t.steps[1].clone(),
+                "T-6".into(),
+                t.comment.clone(),
+                t.steps[0].clone()
+            ]
         );
         assert_eq!(
             ids(view.hits(&[], ranked(), &[Kind::Step], true, 1, None, None)),
-            [t.steps[1]]
+            [t.steps[1].clone()]
         );
         let comment = &view.hits(&[], ranked(), &[Kind::Comment], false, 10, None, None)[0];
         assert_eq!(
@@ -1039,25 +1027,18 @@ mod tests {
             &json!({
                 "kind": "comment", "id": t.comment, "score": 0.712,
                 "text": "Lena replied: Tuesdays work best for her, Thursdays only after six in the evening.",
-                "parent": { "kind": "task", "id": t.task, "key": "T-4", "name": "Find a tutor" },
+                "parent": { "kind": "task", "key": "T-4", "name": "Find a tutor" },
                 "path": [
-                    { "kind": "goal", "id": t.goal, "key": "G-1", "name": "Get citizenship" },
-                    { "kind": "project", "id": t.outer, "key": "P-2", "name": "Pass telc B1" },
-                    { "kind": "project", "id": t.inner, "key": "P-3", "name": "Develop German" },
+                    { "kind": "goal", "key": "G-1", "name": "Get citizenship" },
+                    { "kind": "project", "key": "P-2", "name": "Pass telc B1" },
+                    { "kind": "project", "key": "P-3", "name": "Develop German" },
                 ],
                 "spaces": [],
             })
         );
 
         // A closed ancestor hides its descendants too.
-        writes::update(
-            &pool,
-            Kind::Project,
-            t.inner,
-            json!({ "status": "cancelled" }),
-        )
-        .await
-        .unwrap();
+        update(&pool, &t.inner, json!({ "status": "cancelled" })).await;
         let (data, comments) = view_data(&pool).await;
         let view = View::new(&data, comments);
         assert!(
@@ -1074,10 +1055,14 @@ mod tests {
         let view = View::new(&data, comments);
         let ranked = || {
             vec![
-                ("goal".into(), t.goal, 1.0),
-                ("task".into(), t.task, DEFAULT_MIN_SCORE),
-                ("task".into(), t.loose, DEFAULT_MIN_SCORE - 0.0001),
-                ("step".into(), t.steps[0], -0.1),
+                ("goal".into(), t.goal.id.clone(), 1.0),
+                ("task".into(), t.task.id.clone(), DEFAULT_MIN_SCORE),
+                (
+                    "task".into(),
+                    t.loose.id.clone(),
+                    DEFAULT_MIN_SCORE - 0.0001,
+                ),
+                ("step".into(), t.steps[0].clone(), -0.1),
             ]
         };
         let scores = |min_score| {
@@ -1102,18 +1087,17 @@ mod tests {
     }
 
     /// Spaces on the tree: G (paperwork) > P outer > P inner (+german) > T (+tutoring, german);
-    /// the loose task has its own (household); the goal's other branch (routine) inherits.
+    /// the loose task has its own (household); the routine inherits the goal's and adds its own.
     async fn spaced_tree(pool: &SqlitePool) -> Tree {
         let t = tree(pool).await;
-        for (kind, id, spaces) in [
-            (Kind::Goal, t.goal, json!(["paperwork"])),
-            (Kind::Project, t.inner, json!(["German"])),
-            (Kind::Task, t.task, json!(["tutoring", "german"])),
-            (Kind::Task, t.loose, json!(["household"])),
+        for (ticket, spaces) in [
+            (&t.goal, json!(["paperwork"])),
+            (&t.inner, json!(["German"])),
+            (&t.task, json!(["tutoring", "german"])),
+            (&t.loose, json!(["household"])),
+            (&t.routine, json!(["evenings"])),
         ] {
-            writes::update(pool, kind, id, json!({ "spaces": spaces }))
-                .await
-                .unwrap();
+            update(pool, ticket, json!({ "spaces": spaces })).await;
         }
         t
     }
@@ -1125,7 +1109,7 @@ mod tests {
         let (data, comments) = view_data(&pool).await;
         let view = View::new(&data, comments);
         let docs = view.documents();
-        let input = |kind: Kind, id| {
+        let input = |kind: Kind, id: &str| {
             &docs
                 .iter()
                 .find(|d| d.kind == kind && d.id == id)
@@ -1133,65 +1117,59 @@ mod tests {
                 .input
         };
         assert_eq!(
-            input(Kind::Task, t.task),
+            input(Kind::Task, &t.task.id),
             "title: none | text: Task: Find a tutor. In: Get citizenship › Pass telc B1 › Develop German. Labels: paperwork. Spaces: German, paperwork, tutoring. Ask around at the *Volkshochschule*."
         );
-        assert!(input(Kind::Step, t.steps[0]).ends_with("Spaces: German, paperwork, tutoring."));
+        assert!(input(Kind::Step, &t.steps[0]).ends_with("Spaces: German, paperwork, tutoring."));
         assert_eq!(
-            input(Kind::Task, t.loose),
+            input(Kind::Task, &t.loose.id),
             "title: none | text: Task: Loose task. Spaces: household."
         );
 
         let ranked = || {
             vec![
-                ("goal".into(), t.goal, 0.9),
-                ("routine".into(), t.routine, 0.85),
-                ("task".into(), t.task, 0.8),
-                ("comment".into(), t.comment, 0.75),
-                ("task".into(), t.loose, 0.7),
-                ("project".into(), t.outer, 0.6),
+                ("goal".into(), t.goal.id.clone(), 0.9),
+                ("routine".into(), t.routine.id.clone(), 0.85),
+                ("task".into(), t.task.id.clone(), 0.8),
+                ("comment".into(), t.comment.clone(), 0.75),
+                ("task".into(), t.loose.id.clone(), 0.7),
+                ("project".into(), t.outer.id.clone(), 0.6),
             ]
         };
         let hits = |space, limit| {
             view.hits(&[], ranked(), &[], false, limit, None, Some(space))
                 .iter()
                 .map(|h| {
-                    (
-                        h["kind"].as_str().unwrap().to_owned(),
-                        h["id"].as_i64().unwrap(),
-                    )
+                    h.get("key")
+                        .unwrap_or(&json!("comment"))
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
                 })
                 .collect::<Vec<_>>()
         };
-        let key = |kind: &str, id| (kind.to_owned(), id);
         assert_eq!(
             hits("PAPERWORK", 10),
-            [
-                key("goal", t.goal),
-                key("routine", t.routine),
-                key("task", t.task),
-                key("comment", t.comment),
-                key("project", t.outer),
-            ],
+            ["G-1", "R-5", "T-4", "comment", "P-2"],
             "the whole goal subtree inherits paperwork"
         );
-        assert_eq!(
-            hits("german", 10),
-            [key("task", t.task), key("comment", t.comment)]
-        );
+        assert_eq!(hits("german", 10), ["T-4", "comment"]);
         assert_eq!(
             hits("tutoring", 1),
-            [key("task", t.task)],
+            ["T-4"],
             "limit applies after the filter"
         );
-        assert_eq!(hits("household", 10), [key("task", t.loose)]);
+        assert_eq!(hits("household", 10), ["T-6"]);
+        assert_eq!(
+            hits("evenings", 10),
+            ["R-5"],
+            "routines carry their own spaces"
+        );
         assert!(hits("homelab", 10).is_empty());
         let task = &view.hits(&[], ranked(), &[Kind::Task], false, 1, None, None)[0];
         assert_eq!(task["spaces"], json!(["German", "paperwork", "tutoring"]));
 
-        let item = crate::pages::detail(&pool, Kind::Task, t.task)
-            .await
-            .unwrap();
+        let item = crate::pages::detail(&pool, &t.task).await.unwrap();
         assert_eq!(
             item["spaces"],
             json!(["German", "tutoring"]),
@@ -1204,48 +1182,44 @@ mod tests {
         assert_eq!(
             item["inherited_spaces"],
             json!([
-                { "name": "German", "from": { "kind": "project", "id": t.inner, "key": "P-3", "name": "Develop German" } },
-                { "name": "paperwork", "from": { "kind": "goal", "id": t.goal, "key": "G-1", "name": "Get citizenship", "color": "violet" } },
+                { "name": "German", "from": { "kind": "project", "key": "P-3", "name": "Develop German" } },
+                { "name": "paperwork", "from": { "kind": "goal", "key": "G-1", "name": "Get citizenship" } },
             ])
         );
-        let loose = crate::pages::detail(&pool, Kind::Task, t.loose)
-            .await
-            .unwrap();
+        let loose = crate::pages::detail(&pool, &t.loose).await.unwrap();
         assert_eq!(loose["effective_spaces"], json!(["household"]));
         assert_eq!(loose["inherited_spaces"], json!([]));
+        let routine = crate::pages::detail(&pool, &t.routine).await.unwrap();
+        assert_eq!(
+            routine["effective_spaces"],
+            json!(["evenings", "paperwork"])
+        );
     }
 
     #[tokio::test]
     async fn outline_keeps_only_subtrees_in_a_space() {
         let pool = pool().await;
         let t = spaced_tree(&pool).await;
-        let (g, o, i, k, l) = (t.goal, t.outer, t.inner, t.task, t.loose);
         let outline = |space, root| outline(&pool, root, false, false, Some(space));
         assert_eq!(
             outline("german", None).await.unwrap(),
-            format!(
-                "G-1 Get citizenship [in_progress] (id {g}) (outside space)
-  P-2 Pass telc B1 [backlog] (id {o}) (outside space)
-    P-3 Develop German [backlog] (id {i})
-      T-4 Find a tutor [in_progress] (id {k})
+            "G-1 Get citizenship [in_progress] (outside space)
+  P-2 Pass telc B1 [backlog] (outside space)
+    P-3 Develop German [backlog]
+      T-4 Find a tutor [in_progress]
 "
-            )
         );
         assert_eq!(
             outline("Household", None).await.unwrap(),
-            format!("No goal\n  T-5 Loose task [backlog] (id {l})\n")
+            "No goal\n  T-6 Loose task [backlog]\n"
         );
         assert_eq!(outline("homelab", None).await.unwrap(), "");
         let all = outline("paperwork", None).await.unwrap();
-        assert!(all.starts_with(&format!("G-1 Get citizenship [in_progress] (id {g})\n")));
+        assert!(all.starts_with("G-1 Get citizenship [in_progress]\n"));
         assert!(!all.contains("outside space") && !all.contains("No goal"));
         // A root that inherits the space shows its whole subtree.
-        let root = Some(ParentRef {
-            kind: Kind::Project,
-            id: o,
-        });
         assert!(
-            !outline("paperwork", root)
+            !outline("paperwork", Some(t.outer.clone()))
                 .await
                 .unwrap()
                 .contains("outside space")
@@ -1256,117 +1230,98 @@ mod tests {
     async fn outline_follows_manual_order() {
         let pool = pool().await;
         let t = tree(&pool).await;
-        writes::update(&pool, Kind::Step, t.steps[1], json!({ "status": "done" }))
+        writes::update(&pool, Kind::Step, &t.steps[1], json!({ "status": "done" }))
             .await
             .unwrap();
-        let done = create(
+        create(
             &pool,
             Kind::Goal,
             json!({ "name": "Old goal", "status": "done" }),
         )
         .await;
-        writes::reorder_children(
+        let routine = create(
             &pool,
-            ParentRef {
-                kind: Kind::Goal,
-                id: t.goal,
-            },
-            &json!({ "items": [
-                { "kind": "routine", "id": t.routine }, { "kind": "project", "id": t.outer },
-            ] }),
+            Kind::Routine,
+            json!({ "name": "Stretch", "parent": "P-3" }),
         )
-        .await
-        .unwrap();
-        let (g, o, i, k, r, l) = (t.goal, t.outer, t.inner, t.task, t.routine, t.loose);
+        .await;
+        writes::reorder_children(&pool, &t.goal, &json!({ "keys": ["R-5", "P-2"] }))
+            .await
+            .unwrap();
         assert_eq!(
             outline(&pool, None, false, false, None).await.unwrap(),
-            format!(
-                "G-1 Get citizenship [in_progress] (id {g})
-  R{r} Lessons (Tue, Thu) [building]
-  P-2 Pass telc B1 [backlog] (id {o})
-    P-3 Develop German [backlog] (id {i})
-      T-4 Find a tutor [in_progress] (id {k})
+            "G-1 Get citizenship [in_progress]
+  R-5 Lessons (Tue, Thu) [building]
+  P-2 Pass telc B1 [backlog]
+    P-3 Develop German [backlog]
+      T-4 Find a tutor [in_progress]
+      R-8 Stretch (every day) [building]
 No goal
-  T-5 Loose task [backlog] (id {l})
+  T-6 Loose task [backlog]
 "
-            )
         );
-        let [s0, s1] = t.steps;
-        assert_eq!(
-            outline(
-                &pool,
-                Some(ParentRef {
-                    kind: Kind::Project,
-                    id: i
-                }),
-                false,
-                true,
-                None
-            )
+        // A routine that lost its parent (raw SQL only) shows up under "No goal".
+        sqlx::query("UPDATE tickets SET parent_id = NULL WHERE id = ?")
+            .bind(&routine.id)
+            .execute(&pool)
             .await
-            .unwrap(),
+            .unwrap();
+        let [s0, s1] = &t.steps;
+        assert_eq!(
+            outline(&pool, Some(t.inner.clone()), false, true, None)
+                .await
+                .unwrap(),
             format!(
-                "P-3 Develop German [backlog] (id {i})
-  T-4 Find a tutor [in_progress] (id {k})
-    S{s0} Agree with Lena on a schedule [todo]
+                "P-3 Develop German [backlog]
+  T-4 Find a tutor [in_progress]
+    S {s0} Agree with Lena on a schedule [todo]
 "
             )
         );
         let all = outline(&pool, None, true, true, None).await.unwrap();
-        assert!(all.contains(&format!("    S{s1} Pay the deposit [done]\n")));
-        assert!(all.contains(&format!("G-6 Old goal [done] (id {done})\n")));
-        let missing = outline(
-            &pool,
-            Some(ParentRef {
-                kind: Kind::Task,
-                id: 999,
-            }),
-            false,
-            false,
-            None,
+        assert!(all.contains(&format!("    S {s1} Pay the deposit [done]\n")));
+        assert!(all.contains("G-7 Old goal [done]\n"));
+        assert!(
+            all.ends_with("  R-8 Stretch (every day) [building]\n"),
+            "{all}"
         );
-        assert_eq!(missing.await.unwrap_err().1, "task 999 not found");
     }
 
     #[tokio::test]
     async fn hierarchy_shows_the_parent_chain() {
         let pool = pool().await;
         let t = tree(&pool).await;
-        let (g, o, i, k, r) = (t.goal, t.outer, t.inner, t.task, t.routine);
-        let chain = format!(
-            "G-1 Get citizenship [in_progress] (id {g})
-  P-2 Pass telc B1 [backlog] (id {o})
-    P-3 Develop German [backlog] (id {i})
-      T-4 Find a tutor [in_progress] (id {k})"
-        );
-        let get = async |kind, id| hierarchy(&pool, kind, id).await;
+        let chain = "G-1 Get citizenship [in_progress]
+  P-2 Pass telc B1 [backlog]
+    P-3 Develop German [backlog]
+      T-4 Find a tutor [in_progress]";
+        let get = async |kind, id: &str| hierarchy(&pool, kind, id).await;
         assert_eq!(
-            get(Kind::Step, t.steps[0]).await.unwrap(),
+            get(None, &t.steps[0]).await.unwrap(),
             format!(
-                "{chain}\n        S{} Agree with Lena on a schedule [todo]",
+                "{chain}\n        S {} Agree with Lena on a schedule [todo]",
                 t.steps[0]
             )
         );
         assert_eq!(
-            get(Kind::Task, t.loose).await.unwrap(),
-            format!("T-5 Loose task [backlog] (id {})", t.loose)
+            get(Some(Kind::Task), &t.loose.id).await.unwrap(),
+            "T-6 Loose task [backlog]"
         );
         assert_eq!(
-            get(Kind::Routine, r).await.unwrap(),
-            format!(
-                "G-1 Get citizenship [in_progress] (id {g})\n  R{r} Lessons (Tue, Thu) [building]"
-            )
+            get(Some(Kind::Routine), &t.routine.id).await.unwrap(),
+            "G-1 Get citizenship [in_progress]\n  R-5 Lessons (Tue, Thu) [building]"
         );
         assert_eq!(
-            get(Kind::Comment, t.comment).await.unwrap(),
+            get(None, &t.comment).await.unwrap(),
             format!(
-                "{chain}\n        C{} comment: Lena replied: Tuesdays work best for her, Thursdays only after six in the evenin…",
+                "{chain}\n        C {} comment: Lena replied: Tuesdays work best for her, Thursdays only after six in the evenin…",
                 t.comment
             )
         );
+        let missing = crate::db::new_id();
         assert_eq!(
-            get(Kind::Step, 999).await.unwrap_err().1,
-            "step 999 not found"
+            get(None, &missing).await.unwrap_err().1,
+            format!("step or comment {missing} not found")
         );
     }
 

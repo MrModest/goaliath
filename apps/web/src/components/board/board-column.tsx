@@ -57,9 +57,9 @@ export function BoardColumn({
   mobile: boolean
   inactive: boolean
   today: DateStr
-  changeStatus: (status: TaskStatus, taskId: number) => void
+  changeStatus: (status: TaskStatus, taskKey: string) => void
   /** A card just dropped elsewhere: hidden here until the move lands, so it doesn't snap back and fade out. */
-  hiddenTask?: number
+  hiddenTask?: string
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.id })
   const [cards] = useListMotion()
@@ -88,17 +88,17 @@ export function BoardColumn({
       {column.items.map((item) =>
         item.kind === "task" ? (
           <TaskCard
-            key={`task-${item.task.id}`}
+            key={`task-${item.task.key}`}
             task={item.task}
             crumbs={item.breadcrumb}
             today={today}
             statuses={statuses}
             changeStatus={changeStatus}
-            hidden={item.task.id === hiddenTask}
+            hidden={item.task.key === hiddenTask}
           />
         ) : (
           <ProjectCard
-            key={`project-${item.project.id}`}
+            key={`project-${item.project.key}`}
             item={item}
             today={today}
             statuses={statuses}
@@ -124,8 +124,8 @@ function ProjectCard({
   item: Extract<Board["columns"][number]["items"][number], { kind: "project" }>
   today: DateStr
   statuses: readonly TaskStatus[]
-  changeStatus: (status: TaskStatus, taskId: number) => void
-  hiddenTask?: number
+  changeStatus: (status: TaskStatus, taskKey: string) => void
+  hiddenTask?: string
 }) {
   const [tasks] = useListMotion()
   return (
@@ -137,7 +137,7 @@ function ProjectCard({
         <div className="flex flex-wrap items-center justify-between gap-1">
           <Link
             to="/projects/$projectId"
-            params={{ projectId: String(item.project.id) }}
+            params={{ projectId: item.project.key }}
             className="flex min-w-0 items-center gap-1.5 text-sm font-semibold wrap-anywhere hover:underline"
           >
             <KindIcon kind="project" />
@@ -150,12 +150,12 @@ function ProjectCard({
       </div>
       {item.tasks.map((task) => (
         <TaskCard
-          key={task.id}
+          key={task.key}
           task={task}
           today={today}
           statuses={statuses}
           changeStatus={changeStatus}
-          hidden={task.id === hiddenTask}
+          hidden={task.key === hiddenTask}
         />
       ))}
     </div>
@@ -174,7 +174,7 @@ function TaskCard({
   crumbs?: Crumbs
   statuses: readonly TaskStatus[]
   today: DateStr
-  changeStatus: (status: TaskStatus, taskId: number) => void
+  changeStatus: (status: TaskStatus, taskKey: string) => void
   hidden?: boolean
 }) {
   const {
@@ -184,7 +184,7 @@ function TaskCard({
     setActivatorNodeRef,
     transform,
     isDragging,
-  } = useDraggable({ id: task.id, data: { name: task.name } })
+  } = useDraggable({ id: task.key, data: { name: task.name } })
   return (
     <article
       ref={setNodeRef}
@@ -216,7 +216,7 @@ function TaskCard({
         <KindIcon kind="task" className="mt-0.5 shrink-0" />
         <Link
           to="/tasks/$taskId"
-          params={{ taskId: String(task.id) }}
+          params={{ taskId: task.key }}
           draggable={false}
           className={`min-w-0 flex-1 cursor-pointer text-sm font-medium wrap-anywhere hover:underline ${task.status === "done" || task.status === "cancelled" ? "text-muted-foreground line-through" : ""}`}
         >
@@ -247,7 +247,7 @@ function TaskCard({
               kind="task"
               status={task.status}
               options={statuses}
-              onChange={(status) => changeStatus(status, task.id)}
+              onChange={(status) => changeStatus(status, task.key)}
             />
           </span>
         )}
@@ -256,7 +256,7 @@ function TaskCard({
           <StatusSelect
             kind="task"
             status={task.status}
-            onChange={(status) => changeStatus(status, task.id)}
+            onChange={(status) => changeStatus(status, task.key)}
           />
         </span>
         <StepSegments statuses={task.step_statuses} />

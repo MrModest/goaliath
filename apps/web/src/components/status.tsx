@@ -35,7 +35,7 @@ export const statuses = {
   ],
   project: taskStatuses,
   task: taskStatuses,
-  routine: ["draft", "building", "paused", "accomplished", "failed"],
+  routine: ["backlog", "building", "paused", "accomplished", "failed"],
   step: ["todo", "wip", "done", "skip"],
 } as const
 
@@ -49,7 +49,6 @@ type ByKind = {
 type Status = ByKind[keyof ByKind]
 
 export const statusLabels: Record<Status, string> = {
-  draft: "Draft",
   formalized: "Formalized",
   backlog: "Backlog",
   todo: "To do",

@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
-import { KindIcon, PinButton, StatusBadge, StatusSelect } from "@/components"
+import { KindIcon, PinButton, StatusBadge, StatusSelect, TicketLink } from "@/components"
 import { NewRoutineDialog } from "@/components/routine/new-routine-dialog"
 import { WeekGrid } from "@/components/routine/week-grid"
 import { type RoutineRowView, useRoutines, useUpdateRoutine } from "@/lib/api"
@@ -82,7 +82,7 @@ function RoutinesPage() {
               </tr>
               {routines.map((routine) => (
                 <RoutineListRow
-                  key={routine.id}
+                  key={routine.key}
                   routine={routine}
                   today={data.today}
                 />
@@ -102,7 +102,7 @@ function RoutineListRow({
   routine: RoutineRowView
   today: DateStr
 }) {
-  const update = useUpdateRoutine(routine.id)
+  const update = useUpdateRoutine(routine.key)
   const parent = routine.breadcrumb.at(-1)
 
   return (
@@ -111,7 +111,7 @@ function RoutineListRow({
         <Link
           className="flex items-center gap-2 hover:underline"
           to="/routines/$routineId"
-          params={{ routineId: String(routine.id) }}
+          params={{ routineId: routine.key }}
         >
           <KindIcon kind="routine" size={18} />
           <span className="min-w-0 [overflow-wrap:anywhere]">
@@ -135,23 +135,12 @@ function RoutineListRow({
       </td>
       <td className="min-w-0 text-xs text-muted-foreground max-md:col-span-3 max-md:col-start-1 max-md:row-start-3 md:pr-3">
         {parent && (
-          <Link
-            {...(parent.kind === "goal"
-              ? ({
-                  to: "/goals/$goalId",
-                  params: { goalId: String(parent.id) },
-                } as const)
-              : ({
-                  to: "/projects/$projectId",
-                  params: { projectId: String(parent.id) },
-                } as const))}
-            className="inline-flex items-center gap-1 hover:underline"
-          >
+          <TicketLink ticket={parent} className="inline-flex items-center gap-1 hover:underline">
             <KindIcon kind={parent.kind} size={13} />
             <span className="min-w-0 [overflow-wrap:anywhere]">
               {parent.name}
             </span>
-          </Link>
+          </TicketLink>
         )}
       </td>
       <td className="max-md:col-start-1 max-md:row-start-2 md:pr-3">

@@ -1,6 +1,6 @@
 import { useForm } from "@tanstack/react-form"
 import { Button } from "@workspace/ui/components/button"
-import type { Comment, CommentableKind, Id } from "@/lib/api-types"
+import type { Comment, ItemKey } from "@/lib/api-types"
 import {
   useComments,
   useCreateComment,
@@ -50,9 +50,10 @@ function CommentRow({ comment }: { comment: Comment }) {
   )
 }
 
-export function Comments({ kind, id }: { kind: CommentableKind; id: Id }) {
-  const comments = useComments(kind, id)
-  const create = useCreateComment(kind, id)
+/** The comments on the ticket with key `ticket`. */
+export function Comments({ ticket }: { ticket: ItemKey }) {
+  const comments = useComments(ticket)
+  const create = useCreateComment(ticket)
   const shortcuts = useMarkdownShortcuts()
   const form = useForm({
     defaultValues: { body: "" },

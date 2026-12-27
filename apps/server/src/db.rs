@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Deref,
+    sync::LazyLock,
+};
 
 use axum::{
     Json,
@@ -8,7 +12,9 @@ use axum::{
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::migrate::{Migrate, MigrateError, Migrator};
+use sqlx::{Connection, FromRow, SqliteConnection, SqlitePool};
+use uuid::{NoContext, Timestamp, Uuid};
 
 use crate::logic::{Calendar, DayTick, Schedule, today};
 
@@ -58,25 +64,43 @@ impl IntoResponse for Error {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+/// What a row is. The four ticket kinds share the `tickets` table, where this is `type`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
 pub enum Kind {
     Goal,
     Project,
     Task,
-    Step,
     Routine,
+    Step,
     Environment,
     BacklogList,
     Comment,
 }
 
+/// The kinds stored in `tickets`, in the order the API lists them.
+pub const TICKETS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
+
 impl Kind {
     pub fn name(self) -> &'static str {
-        self.table().trim_end_matches('s')
+        match self {
+            Self::Goal => "goal",
+            Self::Project => "project",
+            Self::Task => "task",
+            Self::Routine => "routine",
+            Self::Step => "step",
+            Self::Environment => "environment",
+            Self::BacklogList => "backlog_list",
+            Self::Comment => "comment",
+        }
     }
 
-    pub fn missing(self, id: i64) -> Error {
+    pub fn is_ticket(self) -> bool {
+        TICKETS.contains(&self)
+    }
+
+    pub fn missing(self, id: &str) -> Error {
         Error::missing(&format!("{} {id}", self.name().replace('_', " ")))
     }
 
@@ -93,129 +117,90 @@ impl Kind {
 
     pub fn table(self) -> &'static str {
         match self {
-            Self::Goal => "goals",
-            Self::Project => "projects",
-            Self::Task => "tasks",
+            Self::Goal | Self::Project | Self::Task | Self::Routine => "tickets",
             Self::Step => "steps",
-            Self::Routine => "routines",
             Self::Environment => "environments",
             Self::BacklogList => "backlog_lists",
-            Self::Comment => "comments",
-        }
-    }
-
-    pub fn comment_column(self) -> Result<&'static str> {
-        match self {
-            Self::Goal => Ok("goal_id"),
-            Self::Project => Ok("project_id"),
-            Self::Task => Ok("task_id"),
-            Self::Routine => Ok("routine_id"),
-            _ => Err(Error::invalid("Invalid comment owner")),
+            Self::Comment => "ticket_comments",
         }
     }
 }
 
-/// A human-readable key such as `T-3`: the type's prefix and the number that goals, projects and
-/// tasks share (migration 0008). Only the number is stored.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Key(pub Kind, pub i64);
-
-impl std::fmt::Display for Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let prefix = match self.0 {
-            Kind::Goal => "G",
-            Kind::Project => "P",
-            Kind::Task => "T",
-            _ => unreachable!("only goals, projects and tasks have keys"),
-        };
-        write!(f, "{prefix}-{}", self.1)
-    }
+/// A new primary key: a UUIDv7 as lowercase text. One process's ids sort in creation order.
+pub fn new_id() -> String {
+    Uuid::now_v7().to_string()
 }
 
-impl Serialize for Key {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_str(self)
-    }
+/// A ticket's key, such as `T-3`, built in SQL from the `type` and `number` of table alias `t`.
+/// The prefix comes from the type; the number is unique across all tickets (`key_sequences`).
+pub fn key_sql(t: &str) -> String {
+    format!(
+        "(CASE {t}.type WHEN 'goal' THEN 'G' WHEN 'project' THEN 'P' WHEN 'task' THEN 'T' WHEN 'routine' THEN 'R' END || '-' || {t}.number)"
+    )
 }
 
-/// The number in a key: `G`, `P` or `T` in any case, `-`, then digits. The prefix is not
-/// checked against the item's type, because the number alone is unique.
+/// The number in a key: `G`, `P`, `T` or `R` in any case, `-`, then digits. The prefix is not
+/// checked against the ticket's type, because the number alone is unique.
 pub fn key_number(text: &str) -> Option<i64> {
     let (prefix, digits) = text.split_once('-')?;
-    let valid = matches!(prefix, "G" | "P" | "T" | "g" | "p" | "t")
+    let valid = matches!(prefix, "G" | "P" | "T" | "R" | "g" | "p" | "t" | "r")
         && !digits.is_empty()
         && digits.bytes().all(|b| b.is_ascii_digit());
     valid.then(|| digits.parse().ok()).flatten()
 }
 
-/// The goal, project or task a key such as `t-3` names, whatever its prefix says.
-pub async fn find_key(conn: &mut SqliteConnection, key: &str) -> Result<ParentRef> {
+/// A ticket inside the server: its kind and UUID. The API names it by key instead.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct TicketRef {
+    pub kind: Kind,
+    pub id: String,
+}
+
+/// The ticket a key such as `t-3` names, whatever its prefix says.
+pub async fn find_key(conn: &mut SqliteConnection, key: &str) -> Result<TicketRef> {
     let key = key.trim();
     let number = key_number(key).ok_or_else(|| {
         Error::invalid(format!(
-            "Invalid key '{key}'; expected a prefix and a number such as G-1, P-2 or T-3"
+            "Invalid key '{key}'; expected a prefix and a number such as G-1, P-2, T-3 or R-4"
         ))
     })?;
-    let (kind, id) = sqlx::query_as::<_, (String, i64)>(
-        "SELECT 'goal', id FROM goals WHERE number = ?1
-         UNION ALL SELECT 'project', id FROM projects WHERE number = ?1
-         UNION ALL SELECT 'task', id FROM tasks WHERE number = ?1",
-    )
-    .bind(number)
-    .fetch_optional(conn)
-    .await?
-    .ok_or_else(|| Error::missing(&format!("item {}", key.to_uppercase())))?;
-    let kind = Kind::parse(&kind, "", &[Kind::Goal, Kind::Project, Kind::Task])?;
-    Ok(ParentRef { kind, id })
+    let (kind, id) =
+        sqlx::query_as::<_, (Kind, String)>("SELECT type, id FROM tickets WHERE number = ?")
+            .bind(number)
+            .fetch_optional(conn)
+            .await?
+            .ok_or_else(|| Error::missing(&key.to_uppercase()))?;
+    Ok(TicketRef { kind, id })
 }
 
-fn goal_key<S: serde::Serializer>(n: &i64, s: S) -> std::result::Result<S::Ok, S::Error> {
-    Key(Kind::Goal, *n).serialize(s)
-}
-
-fn project_key<S: serde::Serializer>(n: &i64, s: S) -> std::result::Result<S::Ok, S::Error> {
-    Key(Kind::Project, *n).serialize(s)
-}
-
-fn task_key<S: serde::Serializer>(n: &i64, s: S) -> std::result::Result<S::Ok, S::Error> {
-    Key(Kind::Task, *n).serialize(s)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-pub struct ParentRef {
-    pub kind: Kind,
-    pub id: i64,
-}
-
-#[derive(FromRow)]
-pub struct Parents {
-    parent_goal_id: Option<i64>,
-    parent_project_id: Option<i64>,
-}
-
-impl Parents {
-    pub fn get(&self) -> Option<ParentRef> {
-        if let Some(id) = self.parent_goal_id {
-            Some(ParentRef {
-                kind: Kind::Goal,
-                id,
-            })
-        } else {
-            self.parent_project_id.map(|id| ParentRef {
-                kind: Kind::Project,
-                id,
-            })
-        }
+/// The ticket `key` names, if its type (not its prefix) is one of `allowed`. `what` names the
+/// tool or field in the error.
+pub async fn resolve(
+    conn: &mut SqliteConnection,
+    key: &str,
+    what: &str,
+    allowed: &[Kind],
+) -> Result<TicketRef> {
+    let ticket = find_key(conn, key).await?;
+    if !allowed.contains(&ticket.kind) {
+        let names = allowed.iter().map(|kind| kind.name()).collect::<Vec<_>>();
+        let article = |name: &str| {
+            if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            }
+        };
+        return Err(Error::invalid(format!(
+            "{} is {} {}, but {what} needs {} {}",
+            key.trim().to_uppercase(),
+            article(ticket.kind.name()),
+            ticket.kind.name(),
+            article(names[0]),
+            names.join(" or ")
+        )));
     }
-}
-
-impl Serialize for Parents {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        self.get().serialize(serializer)
-    }
+    Ok(ticket)
 }
 
 #[derive(FromRow, Serialize)]
@@ -224,77 +209,153 @@ pub struct Pin {
     pub pinned_at: Option<String>,
 }
 
+/// A ticket's parent: its UUID, and its kind and key for the API.
+#[derive(FromRow)]
+pub struct Parent {
+    pub parent_id: Option<String>,
+    parent_kind: Option<Kind>,
+    parent_key: Option<String>,
+}
+
+impl Parent {
+    pub fn get(&self) -> Option<TicketRef> {
+        Some(TicketRef {
+            kind: self.parent_kind?,
+            id: self.parent_id.clone()?,
+        })
+    }
+}
+
+impl Serialize for Parent {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match (self.parent_kind, &self.parent_key) {
+            (Some(kind), Some(key)) => json!({ "kind": kind, "key": key }).serialize(s),
+            _ => s.serialize_none(),
+        }
+    }
+}
+
+/// A goal, project, task or routine. The API never shows its UUID.
 #[derive(FromRow, Serialize)]
-pub struct Item {
-    pub id: i64,
+pub struct Ticket {
+    #[serde(skip)]
+    pub id: String,
+    pub kind: Kind,
+    pub key: String,
+    #[serde(skip)]
+    pub number: i64,
     pub name: String,
     pub description: String,
     pub status: String,
-    pub created_at: String,
-    pub updated_at: String,
     #[sqlx(flatten)]
-    #[serde(flatten)]
-    pub pin: Pin,
-}
-
-#[derive(FromRow, Serialize)]
-pub struct Goal {
-    #[sqlx(flatten)]
-    #[serde(flatten)]
-    pub item: Item,
-    #[serde(rename = "key", serialize_with = "goal_key")]
-    pub number: i64,
-    pub color: String,
-    #[sqlx(json)]
-    pub labels: Vec<String>,
-    #[sqlx(json)]
-    pub spaces: Vec<String>,
-}
-
-#[derive(FromRow, Serialize)]
-pub struct Project {
-    #[sqlx(flatten)]
-    #[serde(flatten)]
-    pub item: Item,
-    #[serde(rename = "key", serialize_with = "project_key")]
-    pub number: i64,
-    #[sqlx(flatten)]
-    pub parent: Parents,
-    #[serde(skip)]
-    pub position: i64,
-    #[sqlx(json)]
-    pub labels: Vec<String>,
-    #[sqlx(json)]
-    pub spaces: Vec<String>,
-}
-
-#[derive(FromRow, Serialize)]
-pub struct Task {
-    #[sqlx(flatten)]
-    #[serde(flatten)]
-    pub item: Item,
-    #[serde(rename = "key", serialize_with = "task_key")]
-    pub number: i64,
-    #[sqlx(flatten)]
-    pub parent: Parents,
-    #[serde(skip)]
+    pub parent: Parent,
     pub position: i64,
     pub deadline: Option<NaiveDate>,
     #[sqlx(json)]
     pub labels: Vec<String>,
     #[sqlx(json)]
     pub spaces: Vec<String>,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub pin: Pin,
+    pub created_at: String,
+    pub updated_at: String,
 }
+
+impl Ticket {
+    pub fn reference(&self) -> TicketRef {
+        TicketRef {
+            kind: self.kind,
+            id: self.id.clone(),
+        }
+    }
+}
+
+/// A routine: a ticket with a schedule (`routine_schedules`).
+#[derive(Serialize)]
+pub struct Routine {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    #[serde(flatten)]
+    pub schedule: Schedule,
+    pub time: Option<String>,
+}
+
+impl Deref for Routine {
+    type Target = Ticket;
+
+    fn deref(&self) -> &Ticket {
+        &self.ticket
+    }
+}
+
+#[derive(FromRow)]
+struct TicketRow {
+    #[sqlx(flatten)]
+    ticket: Ticket,
+    weekdays: Option<i64>,
+    every_n_weeks: Option<i64>,
+    anchor_date: Option<NaiveDate>,
+    time: Option<String>,
+}
+
+impl TicketRow {
+    fn routine(self) -> Routine {
+        Routine {
+            schedule: Schedule {
+                weekdays: self.weekdays.unwrap_or(127),
+                every_n_weeks: self.every_n_weeks.unwrap_or(1),
+                anchor_date: self.anchor_date.unwrap_or_else(today),
+            },
+            time: self.time,
+            ticket: self.ticket,
+        }
+    }
+
+    fn json(self) -> Value {
+        if self.ticket.kind == Kind::Routine {
+            json!(self.routine())
+        } else {
+            json!(self.ticket)
+        }
+    }
+}
+
+/// Every ticket column, with its key, parent, own labels and spaces (names, case-insensitive
+/// order) and, for routines, the schedule. Filter on `t`.
+static TICKET_SELECT: LazyLock<String> = LazyLock::new(|| {
+    let names = |tags: &str, tag: &str| {
+        format!(
+            "(SELECT json_group_array({tags}.name ORDER BY {tags}.name)
+              FROM ticket_{tags} JOIN {tags} ON {tags}.id = ticket_{tags}.{tag}_id
+              WHERE ticket_{tags}.ticket_id = t.id)"
+        )
+    };
+    format!(
+        "SELECT t.id, t.type AS kind, t.number, {} AS key, t.name, t.description, t.status,
+             t.parent_id, p.type AS parent_kind, {} AS parent_key, t.position, t.deadline,
+             t.pinned, t.pinned_at, t.created_at, t.updated_at, {} AS labels, {} AS spaces,
+             s.weekdays, s.every_n_weeks, s.anchor_date, s.time
+         FROM tickets t LEFT JOIN tickets p ON p.id = t.parent_id
+         LEFT JOIN routine_schedules s ON s.ticket_id = t.id",
+        key_sql("t"),
+        key_sql("p"),
+        names("labels", "label"),
+        names("spaces", "space")
+    )
+});
 
 #[derive(FromRow, Serialize)]
 pub struct Step {
-    pub id: i64,
-    pub task_id: i64,
+    pub id: String,
+    #[serde(skip)]
+    pub ticket_id: String,
+    pub task_key: String,
     pub text: String,
     pub status: String,
     pub due: Option<NaiveDate>,
     #[sqlx(json)]
-    pub environment_ids: Vec<i64>,
+    pub environment_ids: Vec<String>,
     position: i64,
     #[sqlx(flatten)]
     #[serde(flatten)]
@@ -303,24 +364,19 @@ pub struct Step {
     pub updated_at: String,
 }
 
-#[derive(FromRow, Serialize)]
-pub struct Routine {
-    #[sqlx(flatten)]
-    #[serde(flatten)]
-    pub item: Item,
-    #[sqlx(flatten)]
-    pub parent: Parents,
-    #[serde(skip)]
-    pub position: i64,
-    #[sqlx(flatten)]
-    #[serde(flatten)]
-    pub schedule: Schedule,
-    pub time: Option<String>,
-}
+static STEP_SELECT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT steps.*, (SELECT {} FROM tickets t WHERE t.id = steps.ticket_id) AS task_key, (
+             SELECT json_group_array(environment_id ORDER BY environment_id)
+             FROM step_environments WHERE step_id = steps.id
+         ) AS environment_ids FROM steps",
+        key_sql("t")
+    )
+});
 
 #[derive(FromRow, Serialize)]
 pub struct Environment {
-    pub id: i64,
+    pub id: String,
     pub name: String,
     icon: Option<String>,
     color: Option<String>,
@@ -328,72 +384,165 @@ pub struct Environment {
 
 #[derive(FromRow, Serialize)]
 pub struct BacklogList {
-    pub id: i64,
+    pub id: String,
     name: String,
     position: i64,
 }
 
 #[derive(FromRow, Serialize)]
 pub struct Comment {
-    id: i64,
+    id: String,
     body: String,
     created_at: String,
     updated_at: String,
 }
 
-/// Runs the migrations on one connection with foreign keys off, as SQLite's table rebuild needs
-/// (0005). sqlx wraps each migration in a transaction, where the pragma is a no-op, so it is set here.
-pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), sqlx::migrate::MigrateError> {
+async fn prepare_ticket_ids(conn: &mut SqliteConnection) -> std::result::Result<(), sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    // The map stays on this connection, which also runs 0011 and drops it on success.
+    sqlx::query(
+        "CREATE TEMP TABLE id_map (
+    tbl TEXT NOT NULL,
+    old_id INTEGER NOT NULL,
+    id TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (tbl, old_id)
+)",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    // Keep SQLite's timestamp parsing and second-level precision. Ticks have no old id,
+    // so use rowid for the join and order by (ticked_at, routine_id, date).
+    let rows = sqlx::query_as::<_, (String, i64, Option<i64>)>(
+        "SELECT tbl, old_id, ms FROM (
+SELECT 'goal' AS tbl, id AS old_id, id AS ord, unixepoch(created_at) * 1000 AS ms FROM goals
+UNION ALL SELECT 'project', id, id, unixepoch(created_at) * 1000 FROM projects
+UNION ALL SELECT 'task', id, id, unixepoch(created_at) * 1000 FROM tasks
+UNION ALL SELECT 'routine', id, id, unixepoch(created_at) * 1000 FROM routines
+UNION ALL SELECT 'step', id, id, unixepoch(created_at) * 1000 FROM steps
+UNION ALL SELECT 'comment', id, id, unixepoch(created_at) * 1000 FROM comments
+UNION ALL SELECT 'link', id, id, unixepoch(created_at) * 1000 FROM links
+UNION ALL SELECT 'backlog_list', id, id, unixepoch(created_at) * 1000 FROM backlog_lists
+UNION ALL SELECT 'environment', id, id, unixepoch() * 1000 FROM environments
+UNION ALL SELECT 'label', id, id, unixepoch() * 1000 FROM labels
+UNION ALL SELECT 'space', id, id, unixepoch() * 1000 FROM spaces
+UNION ALL SELECT 'tick', rowid, row_number() OVER (ORDER BY ticked_at, routine_id, date), unixepoch(ticked_at) * 1000 FROM routine_ticks
+         ) ORDER BY tbl, ord",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut previous_table = String::new();
+    let mut previous_ms = None;
+    for (table, old_id, created_ms) in rows {
+        if table != previous_table {
+            previous_ms = None;
+        }
+        // The smallest strictly increasing sequence at or after the source timestamps.
+        let ms = match (previous_ms, created_ms) {
+            (Some(previous), Some(created)) => created.max(previous + 1),
+            (Some(previous), None) => previous + 1,
+            (None, Some(created)) => created,
+            (None, None) => {
+                return Err(sqlx::Error::Protocol(format!(
+                    "0011 cannot read the timestamp for {table} {old_id}"
+                )));
+            }
+        };
+        if !(0..1 << 48).contains(&ms) {
+            return Err(sqlx::Error::Protocol(format!(
+                "0011 timestamp out of range for {table} {old_id}"
+            )));
+        }
+        previous_ms = Some(ms);
+        let ms = ms as u64;
+        let timestamp = Timestamp::from_unix(NoContext, ms / 1000, (ms % 1000) as u32 * 1_000_000);
+        sqlx::query("INSERT INTO temp.id_map (tbl, old_id, id) VALUES (?, ?, ?)")
+            .bind(&table)
+            .bind(old_id)
+            .bind(Uuid::new_v7(timestamp).to_string())
+            .execute(&mut *tx)
+            .await?;
+        previous_table = table;
+    }
+    // Mark a prepared map even when the source database is empty.
+    sqlx::query("INSERT INTO temp.id_map VALUES ('', 0, '')")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+async fn run_migrations(
+    pool: &SqlitePool,
+    migrator: &Migrator,
+) -> std::result::Result<(), MigrateError> {
     let mut conn = pool.acquire().await?;
+    // SQLite ignores changes to foreign_keys inside the migrator's transactions.
     sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&mut *conn)
         .await?;
-    let result = sqlx::migrate!().run(&mut *conn).await;
+    let result = async {
+        if migrator.version_exists(11) {
+            conn.ensure_migrations_table().await?;
+            let applied = conn.list_applied_migrations().await?;
+            if !applied.iter().any(|migration| migration.version == 11) {
+                let before_tickets = Migrator {
+                    migrations: migrator
+                        .iter()
+                        .filter(|m| m.version < 11)
+                        .cloned()
+                        .collect(),
+                    ..Migrator::DEFAULT
+                };
+                before_tickets.run(&mut *conn).await?;
+                prepare_ticket_ids(&mut conn).await?;
+            }
+        }
+        migrator.run(&mut *conn).await
+    }
+    .await;
+    sqlx::query("DROP TABLE IF EXISTS temp.id_map")
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("PRAGMA foreign_keys = ON")
         .execute(&mut *conn)
         .await?;
     result
 }
 
-pub async fn exists(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<()> {
-    let sql = format!("SELECT 1 FROM {} WHERE id = ?", kind.table());
-    sqlx::query_scalar::<_, i64>(&sql)
-        .bind(id)
-        .fetch_optional(conn)
-        .await?
-        .ok_or_else(|| kind.missing(id))?;
-    Ok(())
+pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), MigrateError> {
+    run_migrations(pool, &sqlx::migrate!()).await
 }
 
-const STEP_SELECT: &str = "SELECT steps.*, (
-    SELECT json_group_array(environment_id ORDER BY environment_id)
-    FROM step_environments WHERE step_id = steps.id
-) AS environment_ids FROM steps";
-
-/// Goals, projects and tasks with their own `labels` and `spaces` (names, case-insensitive order).
-fn labeled_select(kind: Kind) -> String {
-    let table = kind.table();
-    let column = kind.comment_column().unwrap();
-    let names = |tags: &str, tag: &str| {
-        format!(
-            "(SELECT json_group_array({tags}.name ORDER BY {tags}.name)
-              FROM item_{tags} JOIN {tags} ON {tags}.id = item_{tags}.{tag}_id
-              WHERE item_{tags}.{column} = {table}.id)"
-        )
+pub async fn exists(conn: &mut SqliteConnection, kind: Kind, id: &str) -> Result<()> {
+    let found = if kind.is_ticket() {
+        sqlx::query_scalar::<_, i64>("SELECT 1 FROM tickets WHERE id = ? AND type = ?")
+            .bind(id)
+            .bind(kind)
+            .fetch_optional(conn)
+            .await?
+    } else {
+        sqlx::query_scalar::<_, i64>(&format!("SELECT 1 FROM {} WHERE id = ?", kind.table()))
+            .bind(id)
+            .fetch_optional(conn)
+            .await?
     };
-    format!(
-        "SELECT {table}.*, {} AS labels, {} AS spaces FROM {table}",
-        names("labels", "label"),
-        names("spaces", "space")
-    )
+    found.map(|_| ()).ok_or_else(|| kind.missing(id))
 }
 
-pub async fn entity(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<Value> {
+pub async fn entity(conn: &mut SqliteConnection, kind: Kind, id: &str) -> Result<Value> {
+    if kind.is_ticket() {
+        let sql = format!("{} WHERE t.id = ? AND t.type = ?", *TICKET_SELECT);
+        let row = sqlx::query_as::<_, TicketRow>(&sql)
+            .bind(id)
+            .bind(kind)
+            .fetch_optional(conn)
+            .await?
+            .ok_or_else(|| kind.missing(id))?;
+        return Ok(row.json());
+    }
     let sql = match kind {
-        Kind::Step => format!("{STEP_SELECT} WHERE id = ?"),
-        Kind::Goal | Kind::Project | Kind::Task => {
-            format!("{} WHERE {}.id = ?", labeled_select(kind), kind.table())
-        }
+        Kind::Step => format!("{} WHERE id = ?", *STEP_SELECT),
         _ => format!("SELECT * FROM {} WHERE id = ?", kind.table()),
     };
     macro_rules! read {
@@ -407,14 +556,11 @@ pub async fn entity(conn: &mut SqliteConnection, kind: Kind, id: i64) -> Result<
         }};
     }
     Ok(match kind {
-        Kind::Goal => read!(Goal),
-        Kind::Project => read!(Project),
-        Kind::Task => read!(Task),
         Kind::Step => read!(Step),
-        Kind::Routine => read!(Routine),
         Kind::Environment => read!(Environment),
         Kind::BacklogList => read!(BacklogList),
         Kind::Comment => read!(Comment),
+        _ => unreachable!("tickets are read above"),
     })
 }
 
@@ -428,13 +574,13 @@ pub async fn environments_in(conn: &mut SqliteConnection) -> Result<Vec<Environm
         .await?)
 }
 
-pub async fn comments(pool: &SqlitePool, kind: Kind, id: i64) -> Result<Vec<Comment>> {
-    let column = kind.comment_column()?;
-    let mut tx = pool.begin().await?;
-    exists(&mut tx, kind, id).await?;
-    let sql =
-        format!("SELECT * FROM comments WHERE {column} = ? ORDER BY created_at DESC, id DESC");
-    Ok(sqlx::query_as(&sql).bind(id).fetch_all(&mut *tx).await?)
+pub async fn comments(pool: &SqlitePool, ticket: &TicketRef) -> Result<Vec<Comment>> {
+    Ok(sqlx::query_as(
+        "SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY created_at DESC, id DESC",
+    )
+    .bind(&ticket.id)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub fn open(status: &str) -> bool {
@@ -443,93 +589,67 @@ pub fn open(status: &str) -> bool {
 
 pub struct BacklogMember {
     pub kind: Kind,
-    pub id: i64,
-    pub list_id: Option<i64>,
+    pub id: String,
+    pub list_id: Option<String>,
 }
 
+/// Projects and tasks in backlog status, in display order. Without a `backlog_entries` row a
+/// ticket is in the general backlog and sorts last.
 pub async fn backlog_members(conn: &mut SqliteConnection) -> Result<Vec<BacklogMember>> {
-    let rows = sqlx::query_as::<_, (bool, i64, Option<i64>)>(
-        "SELECT is_project, id, backlog_list_id FROM (
-             SELECT 1 AS is_project, id, backlog_list_id, backlog_position, created_at
-               FROM projects WHERE status = 'backlog'
-             UNION ALL
-             SELECT 0, id, backlog_list_id, backlog_position, created_at
-               FROM tasks WHERE status = 'backlog'
-         ) ORDER BY backlog_position ASC NULLS LAST, created_at, is_project DESC, id",
+    let rows = sqlx::query_as::<_, (Kind, String, Option<String>)>(
+        "SELECT t.type, t.id, e.list_id FROM tickets t
+         LEFT JOIN backlog_entries e ON e.ticket_id = t.id
+         WHERE t.type IN ('project', 'task') AND t.status = 'backlog'
+         ORDER BY e.position ASC NULLS LAST, t.created_at, t.type = 'project' DESC, t.id",
     )
     .fetch_all(conn)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(is_project, id, list_id)| BacklogMember {
-            kind: if is_project {
-                Kind::Project
-            } else {
-                Kind::Task
-            },
-            id,
-            list_id,
-        })
+        .map(|(kind, id, list_id)| BacklogMember { kind, id, list_id })
         .collect())
 }
 
 // shortcut: page reads use a snapshot of the small prototype database; narrow the queries if it grows.
+/// Every ticket by kind, keyed by UUID, so maps iterate in creation order.
 pub struct Data {
     pub today: NaiveDate,
-    pub goals: BTreeMap<i64, Goal>,
-    pub projects: BTreeMap<i64, Project>,
-    pub tasks: BTreeMap<i64, Task>,
-    pub routines: BTreeMap<i64, Routine>,
-    pub steps: HashMap<i64, Vec<Step>>,
-    pub ticks: HashMap<i64, BTreeMap<NaiveDate, DayTick>>,
-    pub comment_counts: HashMap<i64, usize>,
-}
-
-impl Goal {
-    pub fn key(&self) -> Key {
-        Key(Kind::Goal, self.number)
-    }
-}
-
-impl Project {
-    pub fn key(&self) -> Key {
-        Key(Kind::Project, self.number)
-    }
-}
-
-impl Task {
-    pub fn key(&self) -> Key {
-        Key(Kind::Task, self.number)
-    }
+    pub goals: BTreeMap<String, Ticket>,
+    pub projects: BTreeMap<String, Ticket>,
+    pub tasks: BTreeMap<String, Ticket>,
+    pub routines: BTreeMap<String, Routine>,
+    pub steps: HashMap<String, Vec<Step>>,
+    pub ticks: HashMap<String, BTreeMap<NaiveDate, DayTick>>,
+    pub comment_counts: HashMap<String, usize>,
 }
 
 impl Data {
     pub async fn load(conn: &mut SqliteConnection) -> Result<Self> {
-        macro_rules! items {
-            ($kind:expr, $ty:ty) => {
-                sqlx::query_as::<_, $ty>(&labeled_select($kind))
-                    .fetch_all(&mut *conn)
-                    .await?
-                    .into_iter()
-                    .map(|row| (row.item.id, row))
-                    .collect()
-            };
-        }
-        let goals = items!(Kind::Goal, Goal);
-        let projects = items!(Kind::Project, Project);
-        let tasks = items!(Kind::Task, Task);
-        let routines = sqlx::query_as::<_, Routine>("SELECT * FROM routines")
-            .fetch_all(&mut *conn)
-            .await?
-            .into_iter()
-            .map(|row| (row.item.id, row))
-            .collect();
-        let mut steps = HashMap::<_, Vec<Step>>::new();
-        for step in sqlx::query_as::<_, Step>(&format!("{STEP_SELECT} ORDER BY position, id"))
+        let (mut goals, mut projects, mut tasks) =
+            (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let mut routines = BTreeMap::new();
+        for row in sqlx::query_as::<_, TicketRow>(&TICKET_SELECT)
             .fetch_all(&mut *conn)
             .await?
         {
-            steps.entry(step.task_id).or_default().push(step);
+            let id = row.ticket.id.clone();
+            let map: &mut BTreeMap<_, _> = match row.ticket.kind {
+                Kind::Goal => &mut goals,
+                Kind::Project => &mut projects,
+                Kind::Task => &mut tasks,
+                _ => {
+                    routines.insert(id, row.routine());
+                    continue;
+                }
+            };
+            map.insert(id, row.ticket);
+        }
+        let mut steps = HashMap::<_, Vec<Step>>::new();
+        for step in sqlx::query_as::<_, Step>(&format!("{} ORDER BY position, id", *STEP_SELECT))
+            .fetch_all(&mut *conn)
+            .await?
+        {
+            steps.entry(step.ticket_id.clone()).or_default().push(step);
         }
         let mut ticks = HashMap::<_, BTreeMap<_, _>>::new();
         for row in sqlx::query_as::<_, TickRow>("SELECT * FROM routine_ticks")
@@ -537,12 +657,12 @@ impl Data {
             .await?
         {
             ticks
-                .entry(row.routine_id)
+                .entry(row.ticket_id)
                 .or_default()
                 .insert(row.day.date, row.day);
         }
-        let comment_counts = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT task_id, count(*) FROM comments WHERE task_id IS NOT NULL GROUP BY task_id",
+        let comment_counts = sqlx::query_as::<_, (String, i64)>(
+            "SELECT ticket_id, count(*) FROM ticket_comments GROUP BY ticket_id",
         )
         .fetch_all(conn)
         .await?
@@ -561,22 +681,40 @@ impl Data {
         })
     }
 
-    pub fn steps(&self, id: i64) -> &[Step] {
-        self.steps.get(&id).map_or(&[], Vec::as_slice)
+    pub fn get(&self, kind: Kind, id: &str) -> Option<&Ticket> {
+        match kind {
+            Kind::Goal => self.goals.get(id),
+            Kind::Project => self.projects.get(id),
+            Kind::Task => self.tasks.get(id),
+            Kind::Routine => self.routines.get(id).map(|r| &r.ticket),
+            _ => None,
+        }
+    }
+
+    /// Every ticket, goals first, each kind in creation order.
+    pub fn tickets(&self) -> impl Iterator<Item = &Ticket> {
+        (self.goals.values())
+            .chain(self.projects.values())
+            .chain(self.tasks.values())
+            .chain(self.routines.values().map(|r| &r.ticket))
+    }
+
+    pub fn steps(&self, id: &str) -> &[Step] {
+        self.steps.get(id).map_or(&[], Vec::as_slice)
     }
 
     pub fn calendar(&self, routine: &Routine) -> Calendar<'_> {
         Calendar {
             schedule: routine.schedule,
             today: self.today,
-            ticks: self.ticks.get(&routine.item.id),
+            ticks: self.ticks.get(&routine.id),
         }
     }
 }
 
 #[derive(FromRow)]
 struct TickRow {
-    routine_id: i64,
+    ticket_id: String,
     #[sqlx(flatten)]
     day: DayTick,
 }
@@ -584,7 +722,10 @@ struct TickRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use sqlx::{
+        Row,
+        sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    };
 
     const TABLES: &[&str] = &[
         "goals",
@@ -623,16 +764,13 @@ mod tests {
             .filter(|m| m.version <= version)
             .cloned()
             .collect();
-        let mut conn = pool.acquire().await.unwrap();
-        sqlx::query("PRAGMA foreign_keys = OFF")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
-        migrator.run(&mut *conn).await.unwrap();
-        sqlx::query("PRAGMA foreign_keys = ON")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
+        run_migrations(pool, &migrator).await.unwrap();
+    }
+
+    async fn run(pool: &SqlitePool, statements: &[&str]) {
+        for sql in statements {
+            sqlx::query(sql).execute(pool).await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -677,41 +815,29 @@ mod tests {
                 color.map(str::to_owned),
             )
         });
-        assert_eq!(actual, expected);
+        assert_eq!(actual, expected, "migrated ids keep the old order");
     }
 
     #[tokio::test]
     async fn item_keys_backfill_in_creation_order_and_never_reuse_numbers() {
         let pool = pool_at(7).await;
-        for sql in [
+        run(&pool, &[
             "INSERT INTO goals (id, name, created_at) VALUES (1, 'Late goal', '2026-12-03T00:00:00Z'), (2, 'Tie goal', '2026-12-02T00:00:00Z')",
             "INSERT INTO projects (id, name, created_at) VALUES (1, 'Tie project', '2026-12-02T00:00:00Z')",
             "INSERT INTO tasks (id, name, created_at) VALUES (2, 'Tie task', '2026-12-02T00:00:00Z'), (1, 'Tie task, lower id', '2026-12-02T00:00:00Z'), (3, 'First task', '2026-12-01T00:00:00Z')",
-        ] {
-            sqlx::query(sql).execute(&pool).await.unwrap();
-        }
-        migrate(&pool).await.unwrap();
-        let keys = async || {
-            let mut conn = pool.acquire().await.unwrap();
-            let data = Data::load(&mut conn).await.unwrap();
-            let mut keys = (data
-                .goals
-                .values()
-                .map(|g| (g.key().to_string(), &g.item.name)))
-            .chain(
-                data.projects
-                    .values()
-                    .map(|p| (p.key().to_string(), &p.item.name)),
+        ]).await;
+        migrate_to(&pool, 8).await;
+        let keys = async || -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT key || ' ' || name FROM (
+                     SELECT 'G-' || number AS key, number, name FROM goals
+                     UNION ALL SELECT 'P-' || number, number, name FROM projects
+                     UNION ALL SELECT 'T-' || number, number, name FROM tasks
+                 ) ORDER BY number",
             )
-            .chain(
-                data.tasks
-                    .values()
-                    .map(|t| (t.key().to_string(), &t.item.name)),
-            )
-            .map(|(key, name)| format!("{key} {name}"))
-            .collect::<Vec<_>>();
-            keys.sort_by_key(|key| key[2..].split(' ').next().unwrap().parse::<i64>().unwrap());
-            keys
+            .fetch_all(&pool)
+            .await
+            .unwrap()
         };
         assert_eq!(
             keys().await,
@@ -726,37 +852,54 @@ mod tests {
         );
 
         // New items continue the shared sequence, and a deleted item's number is never reused.
-        sqlx::query("INSERT INTO projects (name) VALUES ('New project')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM projects WHERE name = 'New project'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        crate::writes::create(&pool, Kind::Task, json!({ "name": "After delete" }))
-            .await
-            .unwrap();
-        let goal = crate::writes::create(&pool, Kind::Goal, json!({ "name": "Next goal" }))
-            .await
-            .unwrap();
-        assert_eq!(goal["key"], "G-9");
+        run(
+            &pool,
+            &[
+                "INSERT INTO projects (name) VALUES ('New project')",
+                "DELETE FROM projects WHERE name = 'New project'",
+                "INSERT INTO tasks (name) VALUES ('After delete')",
+                "INSERT INTO goals (name) VALUES ('Next goal')",
+            ],
+        )
+        .await;
         assert_eq!(keys().await[6..], ["T-8 After delete", "G-9 Next goal"]);
+    }
 
-        let mut conn = pool.acquire().await.unwrap();
-        let found = find_key(&mut conn, " g-8 ").await.unwrap();
+    #[tokio::test]
+    async fn find_key_takes_any_prefix_and_case() {
+        let pool = pool_at(i64::MAX).await;
+        let goal = crate::writes::create(&pool, Kind::Goal, json!({ "name": "Goal" }))
+            .await
+            .unwrap();
+        let routine = crate::writes::create(
+            &pool,
+            Kind::Routine,
+            json!({ "name": "Routine", "parent": goal["key"] }),
+        )
+        .await
+        .unwrap();
         assert_eq!(
-            (found.kind, found.id),
-            (Kind::Task, 4),
-            "any prefix, any case"
+            (&goal["key"], &routine["key"]),
+            (&json!("G-1"), &json!("R-2"))
         );
+        let mut conn = pool.acquire().await.unwrap();
+        for key in [" r-2 ", "T-2", "g-2"] {
+            assert_eq!(find_key(&mut conn, key).await.unwrap().kind, Kind::Routine);
+        }
         assert_eq!(
             find_key(&mut conn, "T-7").await.unwrap_err().1,
-            "item T-7 not found"
+            "T-7 not found"
         );
         assert_eq!(
             find_key(&mut conn, "T7").await.unwrap_err().1,
-            "Invalid key 'T7'; expected a prefix and a number such as G-1, P-2 or T-3"
+            "Invalid key 'T7'; expected a prefix and a number such as G-1, P-2, T-3 or R-4"
+        );
+        assert_eq!(
+            resolve(&mut conn, "R-2", "update_task", &[Kind::Task])
+                .await
+                .unwrap_err()
+                .1,
+            "R-2 is a routine, but update_task needs a task"
         );
     }
 
@@ -781,10 +924,17 @@ mod tests {
         rows
     }
 
+    async fn violations(pool: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn parentless_projects_migration_keeps_every_row_and_link() {
         let pool = pool_at(4).await;
-        for sql in [
+        run(&pool, &[
             "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
             "INSERT INTO backlog_lists (id, name) VALUES (1, 'List')",
             "INSERT INTO projects (id, name, parent_goal_id, position, pinned, pinned_at) VALUES (10, 'Outer', 1, 0, 1, '2026-12-01T00:00:00Z')",
@@ -801,9 +951,7 @@ mod tests {
             "INSERT INTO comments (project_id, body) VALUES (10, 'on outer'), (11, 'on inner')",
             "INSERT INTO comments (task_id, body) VALUES (20, 'on task')",
             "INSERT INTO comments (routine_id, body) VALUES (30, 'on routine')",
-        ] {
-            sqlx::query(sql).execute(&pool).await.unwrap();
-        }
+        ]).await;
         let before = dump(&pool).await;
         assert!(before.iter().all(|rows| rows != "[]"), "{before:?}");
 
@@ -814,11 +962,7 @@ mod tests {
             .await
             .unwrap();
         assert!(foreign_keys, "foreign keys are back on");
-        let violations: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(violations, 0);
+        assert_eq!(violations(&pool).await, 0);
 
         // The relaxed CHECK: no parent is fine, two parents are not, and cascades still work.
         sqlx::query("INSERT INTO projects (id, name) VALUES (12, 'Free')")
@@ -844,16 +988,14 @@ mod tests {
     #[tokio::test]
     async fn backlog_status_migration_maps_draft_and_todo_and_keeps_keys() {
         let pool = pool_at(8).await;
-        for sql in [
+        run(&pool, &[
             "INSERT INTO goals (id, name, status) VALUES (1, 'Draft goal', 'draft'), (2, 'Busy goal', 'in_progress')",
             "INSERT INTO routines (id, name, status, parent_goal_id) VALUES (1, 'Draft routine', 'draft', 2)",
             "INSERT INTO projects (id, name, status, parent_goal_id) VALUES (1, 'Todo project', 'todo', 1), (2, 'Draft project', 'draft', 1), (3, 'Busy project', 'in_progress', NULL)",
             "INSERT INTO tasks (id, name, status, parent_project_id) VALUES (1, 'Unpinned todo', 'todo', 1), (2, 'Done task', 'done', 1)",
             "INSERT INTO tasks (id, name, status, pinned, pinned_at) VALUES (3, 'Pinned todo', 'todo', 1, '2026-12-01T00:00:00Z')",
             "INSERT INTO comments (task_id, body) VALUES (1, 'kept')",
-        ] {
-            sqlx::query(sql).execute(&pool).await.unwrap();
-        }
+        ]).await;
         let rows = async |table: &str| -> Vec<(i64, i64, String)> {
             sqlx::query_as(&format!(
                 "SELECT id, number, status FROM {table} ORDER BY id"
@@ -868,7 +1010,7 @@ mod tests {
             rows("tasks").await,
         );
 
-        migrate(&pool).await.unwrap();
+        migrate_to(&pool, 9).await;
         let status =
             |rows: Vec<(i64, i64, String)>| rows.into_iter().map(|r| r.2).collect::<Vec<_>>();
         let numbers =
@@ -894,7 +1036,7 @@ mod tests {
         assert_eq!(
             routine,
             ("draft".to_owned(), 2),
-            "routines keep draft and their goal"
+            "routines keep draft (until 0011) and their goal"
         );
         assert!(
             sqlx::query("INSERT INTO projects (name, status) VALUES ('x', 'draft')")
@@ -904,52 +1046,233 @@ mod tests {
             "projects no longer allow draft"
         );
         assert_eq!(status(tasks_after), ["backlog", "done", "todo"]);
-        let violations: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(violations, 0);
+        assert_eq!(violations(&pool).await, 0);
 
         // The number triggers survive the rebuild, and the new default is backlog.
-        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
-            .await
-            .unwrap();
-        assert_eq!(
-            (&task["key"], &task["status"]),
-            (&json!("T-9"), &json!("backlog"))
-        );
-        let project = crate::writes::create(&pool, Kind::Project, json!({ "name": "New" }))
-            .await
-            .unwrap();
-        assert_eq!(
-            (&project["key"], &project["status"]),
-            (&json!("P-10"), &json!("backlog"))
-        );
-        let goal = crate::writes::create(&pool, Kind::Goal, json!({ "name": "New" }))
-            .await
-            .unwrap();
-        assert_eq!(
-            (&goal["key"], &goal["status"]),
-            (&json!("G-11"), &json!("backlog"))
-        );
+        run(
+            &pool,
+            &[
+                "INSERT INTO tasks (name) VALUES ('New')",
+                "INSERT INTO projects (name) VALUES ('New')",
+            ],
+        )
+        .await;
+        let new: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT number, status FROM tasks WHERE name = 'New'
+             UNION ALL SELECT number, status FROM projects WHERE name = 'New'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(new, [(9, "backlog".into()), (10, "backlog".into())]);
     }
 
     #[tokio::test]
     async fn parentless_projects_migration_refuses_to_run_with_foreign_keys_on() {
         let pool = pool_at(4).await;
-        sqlx::query("INSERT INTO goals (id, name) VALUES (1, 'Goal')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO projects (id, name, parent_goal_id) VALUES (10, 'P', 1)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        run(
+            &pool,
+            &[
+                "INSERT INTO goals (id, name) VALUES (1, 'Goal')",
+                "INSERT INTO projects (id, name, parent_goal_id) VALUES (10, 'P', 1)",
+            ],
+        )
+        .await;
         assert!(sqlx::migrate!().run(&pool).await.is_err());
         let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM projects")
             .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(projects, 1);
+    }
+
+    /// The rows of each `;`-terminated statement in `script`, as `|`-separated text like the
+    /// sqlite3 shell's list mode.
+    async fn facts(pool: &SqlitePool, script: &str) -> Vec<String> {
+        let script = (script.lines())
+            .filter(|line| !line.starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut lines = Vec::new();
+        for sql in script.split(";\n").map(str::trim).filter(|s| !s.is_empty()) {
+            for row in sqlx::query(sql).fetch_all(pool).await.unwrap() {
+                let cells = (0..row.len())
+                    .map(|i| row.try_get_unchecked::<Option<String>, _>(i).unwrap())
+                    .map(Option::unwrap_or_default);
+                lines.push(cells.collect::<Vec<_>>().join("|"));
+            }
+        }
+        lines
+    }
+
+    #[tokio::test]
+    async fn tickets_migration_keeps_every_row_relationship_and_order() {
+        let pool = pool_at(10).await;
+        sqlx::raw_sql(include_str!(
+            "../tests/fixtures/0010_every_relationship.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before = facts(&pool, include_str!("../tests/fixtures/0010_facts.sql")).await;
+        migrate(&pool).await.unwrap();
+        let after = facts(&pool, include_str!("../tests/fixtures/0011_facts.sql")).await;
+
+        // Only the intended changes: goal colors go, and routines in draft move to backlog.
+        let expected = before
+            .iter()
+            .filter(|line| !line.starts_with("goal_color|"))
+            .map(|line| {
+                if line.starts_with("ticket|R-") {
+                    line.replace("|draft|", "|backlog|")
+                } else {
+                    line.clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(after, expected);
+        for fact in [
+            // Keys and numbers: routines numbered after the highest key, in creation order.
+            "count|routine|3",
+            "ticket|R-12|routine|2|'routine #2'|''|backlog|P-3|2||1|2026-02-03T00:00:00Z|2026-01-06T00:00:00Z|",
+            "ticket|T-11|task|5|'task #5 reused rowid'|''|in_progress||0||0||2026-01-06T00:00:00Z|",
+            "ticket|P-4|project|2|'project #2'|''|backlog|P-3|1||0||2026-01-03T00:00:00Z|",
+            "schedule|R-14|127|1|2026-01-01|07:30",
+            "tick|R-12|2026-01-08|success|2026-01-08T09:00:00Z",
+            "comment|R-12|1|'comment #6 on draft routine'|2026-01-01T00:00:00Z|",
+            "step|T-6|1|'step #2'|todo|2026-02-10|1|2026-02-04T00:00:00Z|2026-01-04T00:00:01Z|",
+            "link|2|relates_to|P-3|T-6|2026-01-09T00:00:00Z",
+            "backlog|T-8|list #2|",
+            "next_number|15",
+        ] {
+            // Prefixes: rows the fixture updates get its run time as `updated_at`.
+            assert!(
+                after.iter().any(|line| line.starts_with(fact)),
+                "{fact}\n{after:#?}"
+            );
+        }
+        assert!(before.iter().any(|line| line.starts_with("goal_color|")));
+        assert_eq!(violations(&pool).await, 0);
+
+        // Every id is a canonical version 7 UUID, and UUID order is the old id order.
+        let ids: Vec<(String, String)> = sqlx::query_as(
+            "SELECT 'tickets', id FROM tickets UNION ALL SELECT 'steps', id FROM steps
+             UNION ALL SELECT 'ticket_comments', id FROM ticket_comments UNION ALL SELECT 'ticket_links', id FROM ticket_links
+             UNION ALL SELECT 'labels', id FROM labels UNION ALL SELECT 'spaces', id FROM spaces
+             UNION ALL SELECT 'environments', id FROM environments UNION ALL SELECT 'backlog_lists', id FROM backlog_lists
+             UNION ALL SELECT 'routine_ticks', id FROM routine_ticks",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ids.len(), 41);
+        for (table, id) in &ids {
+            let parsed = Uuid::parse_str(id).unwrap();
+            assert_eq!(parsed.get_version_num(), 7, "{table} {id}");
+            assert_eq!(&parsed.to_string(), id, "{table} {id}");
+        }
+        let order: Vec<String> = sqlx::query_scalar(
+            "SELECT t || ' ' || group_concat(old, ',') FROM (
+                 SELECT 'ticket:' || type AS t, id, substr(name, instr(name, '#') + 1) AS old FROM tickets
+                 UNION ALL SELECT 'step', id, substr(text, instr(text, '#') + 1) FROM steps
+                 UNION ALL SELECT 'comment', id, substr(body, instr(body, '#') + 1, 1) FROM ticket_comments
+                 UNION ALL SELECT 'label', id, substr(name, instr(name, '#') + 1) FROM labels
+                 UNION ALL SELECT 'backlog_list', id, substr(name, instr(name, '#') + 1) FROM backlog_lists
+                 ORDER BY t, id
+             ) GROUP BY t ORDER BY t",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            order,
+            [
+                "backlog_list 1,2",
+                "comment 1,2,3,4,5,6",
+                "label 1,2",
+                "step 1,2,3,4,5",
+                "ticket:goal 1,2",
+                "ticket:project 1,2,3",
+                "ticket:routine 1,2,3",
+                "ticket:task 1,2,3,4,5 reused rowid",
+            ]
+        );
+
+        // Cascades take everything a ticket owns; a parent deleted by raw SQL leaves its
+        // children without a parent.
+        let count =
+            async |sql: &str| -> i64 { sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap() };
+        run(&pool, &["DELETE FROM tickets WHERE number = 6"]).await;
+        assert_eq!(
+            count(
+                "SELECT (SELECT count(*) FROM steps) * 1000 + (SELECT count(*) FROM step_environments) * 100
+                 + (SELECT count(*) FROM ticket_comments) * 10 + (SELECT count(*) FROM ticket_links)"
+            )
+            .await,
+            2 * 1000 + 100 + 4 * 10 + 2
+        );
+        run(&pool, &["DELETE FROM tickets WHERE number = 1"]).await;
+        let orphans: Vec<(i64, Option<String>)> = sqlx::query_as(
+            "SELECT number, parent_id FROM tickets WHERE number IN (3, 8, 14) ORDER BY number",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(orphans, [(3, None), (8, None), (14, None)]);
+        assert_eq!(
+            count("SELECT count(*) FROM routine_schedules s JOIN tickets t ON t.id = s.ticket_id WHERE t.number = 14").await,
+            1
+        );
+        run(
+            &pool,
+            &[
+                "DELETE FROM tickets WHERE number = 14",
+                "DELETE FROM backlog_lists WHERE name = 'list #1'",
+            ],
+        )
+        .await;
+        assert_eq!(count("SELECT count(*) FROM routine_ticks").await, 1);
+        assert_eq!(
+            count("SELECT count(*) FROM backlog_entries WHERE list_id IS NULL").await,
+            4
+        );
+        assert_eq!(violations(&pool).await, 0);
+
+        // Focus still renders with a parentless routine, and numbers are never reused.
+        crate::pages::focus(&pool, None, false, false)
+            .await
+            .unwrap();
+        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
+            .await
+            .unwrap();
+        assert_eq!(task["key"], "T-15");
+        run(&pool, &["DELETE FROM tickets WHERE number = 15"]).await;
+        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "Next" }))
+            .await
+            .unwrap();
+        assert_eq!(task["key"], "T-16");
+    }
+
+    #[tokio::test]
+    async fn migration_requires_prepared_ids() {
+        let pool = pool_at(10).await;
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let err = sqlx::migrate!().run(&mut *conn).await.unwrap_err();
+        assert!(err.to_string().contains("complete Rust id map"), "{err}");
+        let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(version, 10);
+        let tickets: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE name = 'tickets'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(tickets, 0);
     }
 }

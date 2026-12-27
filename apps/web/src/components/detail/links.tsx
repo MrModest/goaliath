@@ -1,11 +1,10 @@
 import { useState } from "react"
-import { Link as RouterLink } from "@tanstack/react-router"
 import { Plus, X } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
-import { ItemKey, KindIcon, ParentPicker, StatusBadge } from "@/components"
+import { ItemKey, KindIcon, ParentPicker, StatusBadge, TicketLink, type ParentChoice } from "@/components"
 import { OptionSelect } from "@/components/pickers"
 import { useCreateLink, useDeleteLink } from "@/lib/api"
-import type { ItemRef, Link, LinkableKind } from "@/lib/api-types"
+import type { ItemKey as Key, Link } from "@/lib/api-types"
 
 /** Every link type as either side reads it, in display order: the server's links::TYPES, each
  * stored name then its inverse. A new type is one entry there and one (or two) here. */
@@ -17,19 +16,11 @@ export const linkTypes = [
   { value: "relates_to", label: "relates to" },
 ]
 
-const linkable: LinkableKind[] = ["goal", "project", "task"]
+/** What the link picker offers (the server's /parents kinds). */
+const linkable = ["goal", "project", "task"] as const
 
-function ItemLink({ item }: { item: Link["item"] }) {
-  const id = String(item.id)
-  if (item.kind === "goal")
-    return <RouterLink className="tree-link" to="/goals/$goalId" params={{ goalId: id }}>{item.name}</RouterLink>
-  if (item.kind === "project")
-    return <RouterLink className="tree-link" to="/projects/$projectId" params={{ projectId: id }}>{item.name}</RouterLink>
-  return <RouterLink className="tree-link" to="/tasks/$taskId" params={{ taskId: id }}>{item.name}</RouterLink>
-}
-
-/** The Links section of a goal, project or task page: links grouped by how this item reads them. */
-export function Links({ owner, links }: { owner: ItemRef; links: Link[] }) {
+/** The Links section of a ticket's page: links grouped by how the ticket `owner` (a key) reads them. */
+export function Links({ owner, links }: { owner: Key; links: Link[] }) {
   const remove = useDeleteLink()
   const groups = linkTypes
     .map((type) => ({ ...type, links: links.filter((link) => link.type === type.value) }))
@@ -47,7 +38,7 @@ export function Links({ owner, links }: { owner: ItemRef; links: Link[] }) {
               <KindIcon kind={link.item.kind} size={14} />
               <ItemKey value={link.item.key} />
               <span className="min-w-0 flex-1 truncate">
-                <ItemLink item={link.item} />
+                <TicketLink className="tree-link" ticket={link.item}>{link.item.name}</TicketLink>
               </span>
               <StatusBadge status={link.item.status} />
               <Button
@@ -76,10 +67,10 @@ export function Links({ owner, links }: { owner: ItemRef; links: Link[] }) {
   )
 }
 
-function AddLink({ owner }: { owner: ItemRef }) {
+function AddLink({ owner }: { owner: Key }) {
   const [open, setOpen] = useState(false)
   const [type, setType] = useState(linkTypes[0].value)
-  const [target, setTarget] = useState<{ kind: LinkableKind; id: number; name: string } | null>(null)
+  const [target, setTarget] = useState<ParentChoice<(typeof linkable)[number]> | null>(null)
   const create = useCreateLink()
   if (!open)
     return (
@@ -99,7 +90,7 @@ function AddLink({ owner }: { owner: ItemRef }) {
         e.preventDefault()
         if (!target || create.isPending) return
         create.mutate(
-          { type, from: owner, to: { kind: target.kind, id: target.id } },
+          { type, from: owner, to: target.key },
           { onSuccess: () => setTarget(null) }
         )
       }}
