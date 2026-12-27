@@ -134,7 +134,8 @@ export interface RoutineSummary {
 /** A task in a tree carries its own children. */
 export type TreeNode =
   | ({ children: TreeNode[] } & TaskSummary)
-  | RoutineSummary;
+  | RoutineSummary
+  | (Pick<Goal, "kind" | "key" | "name" | "status" | "pinned" | "spaces"> & { progress: Progress; effective_spaces: string[] });
 
 /** For pickers. */
 export interface TaskOption { kind: 'task'; key: ItemKey; name: string; status: TaskStatus; breadcrumb: Breadcrumb }

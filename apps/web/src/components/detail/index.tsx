@@ -6,7 +6,7 @@ import { Button } from "@workspace/ui/components/button"
 import { Breadcrumb, Comments, ItemKey, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect, TicketLink, useTicketRoute } from "@/components"
 import { ParentPicker } from "@/components/parent-picker"
 import { OptionSelect } from "@/components/pickers"
-import { useAttachChild, useCreateRoutine, useCreateTask, useReorderChildren, useUpdateRoutine, useUpdateTask } from "@/lib/api"
+import { useAttachChild, useCreateRoutine, useCreateTask, useReorderChildren, useUpdateGoal, useUpdateRoutine, useUpdateTask } from "@/lib/api"
 import { DropLine, finalIndex, sortableEdge, type Edge } from "@/components/drag"
 import type { Breadcrumb as Crumbs, ItemKey as Key, TreeNode } from "@/lib/api-types"
 import { PanelEdge } from "@/components/panel-edge"
@@ -160,14 +160,14 @@ function Level({ nodes, ...props }: LevelProps) {
 
 function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nodes"> & { node: TreeNode }) {
   const [open, setOpen] = useState(!folded)
-  const task = useUpdateTask(node.key), routine = useUpdateRoutine(node.key)
+  const goal = useUpdateGoal(node.key), task = useUpdateTask(node.key), routine = useUpdateRoutine(node.key)
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
     useSortable({
       id: node.key,
       data: { parent, node },
       disabled: busy,
     })
-  const update = (patch: { pinned: boolean }) => node.kind === "task" ? task.mutate(patch) : routine.mutate(patch)
+  const update = { goal, task, routine }[node.kind]
   const nested = node.kind === "task" && node.children.length > 0
   const done = node.status === "done" || node.status === "cancelled" || node.status === "accomplished"
   return <div ref={setNodeRef} className={`relative ${isDragging ? "drag-source" : ""}`}>
@@ -196,9 +196,13 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
           {node.kind === "routine" && node.schedule_text && <span className="text-xs text-muted-foreground"> · {node.schedule_text}</span>}
         </span>
       </div>
-      <div>{node.kind === "task" ? <StatusSelect kind="task" status={node.status} onChange={status => task.mutate({ status })} /> : <StatusSelect kind="routine" status={node.status} onChange={status => routine.mutate({ status })} />}</div>
+      <div>
+        {node.kind === "goal" && <StatusSelect kind="goal" status={node.status} onChange={status => goal.mutate({ status })} />}
+        {node.kind === "task" && <StatusSelect kind="task" status={node.status} onChange={status => task.mutate({ status })} />}
+        {node.kind === "routine" && <StatusSelect kind="routine" status={node.status} onChange={status => routine.mutate({ status })} />}
+      </div>
       <div className="max-md:hidden">{node.kind === "routine" ? <span className="text-xs text-muted-foreground">{node.streak} in a row</span> : <ProgressBar progress={node.progress} />}</div>
-      <div className="flex justify-center"><PinButton pinned={node.pinned} onChange={pinned => update({ pinned })} /></div>
+      <div className="flex justify-center"><PinButton pinned={node.pinned} onChange={pinned => update.mutate({ pinned })} /></div>
     </div>
     {nested && open && <Level parent={node.key} nodes={node.children} depth={depth + 1} folded={folded} drop={drop} busy={busy} />}
   </div>

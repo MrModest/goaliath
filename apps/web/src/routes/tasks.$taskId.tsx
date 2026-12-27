@@ -178,7 +178,7 @@ function TaskPage() {
         />
         <AddChild parent={key} />
       </section>
-      <Links key={key} owner={key} links={task.links} />
+      <Links key={`links:${key}`} owner={key} links={task.links} />
     </DetailLayout>
   )
 }

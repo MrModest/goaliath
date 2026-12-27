@@ -160,13 +160,14 @@ impl Data {
         })
     }
 
-    /// Direct children in their shared manual order (ties: tasks, then routines, then id). A
+    /// Direct children in their shared manual order (ties: goals, tasks, routines, then id). A
     /// task carries its own children, at any depth.
     fn children(&self, parent: &str) -> Vec<Value> {
         let mut by_parent = HashMap::<&str, Vec<&Ticket>>::new();
         for ticket in self
-            .tasks
+            .goals
             .values()
+            .chain(self.tasks.values())
             .chain(self.routines.values().map(|r| &**r))
         {
             if let Some(parent) = ticket.parent.parent_id.as_deref() {
@@ -174,8 +175,14 @@ impl Data {
             }
         }
         for children in by_parent.values_mut() {
-            children
-                .sort_by_key(|ticket| (ticket.position, ticket.kind == Kind::Routine, &ticket.id));
+            children.sort_by_key(|ticket| {
+                let kind_order = match ticket.kind {
+                    Kind::Goal => 0,
+                    Kind::Task => 1,
+                    _ => 2,
+                };
+                (ticket.position, kind_order, &ticket.id)
+            });
         }
         self.children_below(parent, &mut by_parent)
     }
@@ -192,6 +199,16 @@ impl Data {
             .map(|ticket| {
                 if let Some(routine) = self.routines.get(&ticket.id) {
                     return self.routine_summary(routine);
+                }
+                if ticket.kind == Kind::Goal {
+                    return extend(
+                        Crumb::of(ticket),
+                        json!({
+                            "status": ticket.status, "pinned": ticket.pin.pinned,
+                            "progress": self.progress(&ticket.id), "spaces": ticket.spaces,
+                            "effective_spaces": self.ticket_spaces(ticket),
+                        }),
+                    );
                 }
                 // Removing each parent's entry also bounds cycles introduced by raw SQL.
                 let below = self.children_below(&ticket.id, by_parent);
@@ -1079,7 +1096,23 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(numbers, [4, 3, 2]);
-        assert_eq!(child, "G-3");
+        let detail_order = || async {
+            let page = detail(&pool, &parent).await.unwrap();
+            page["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|node| node["key"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            detail_order().await,
+            [routine.as_str(), child.as_str(), task.as_str()]
+        );
+        crate::writes::reorder_children(&pool, &parent, &json!({ "keys": [child, task, routine] }))
+            .await
+            .unwrap();
+        assert_eq!(detail_order().await, [child, task, routine]);
     }
 
     #[tokio::test]

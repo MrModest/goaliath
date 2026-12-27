@@ -158,7 +158,8 @@ export interface RoutineSummary {
 /** A task in a tree carries its own children. */
 export type TreeNode =
   | ({ children: TreeNode[] } & TaskSummary)
-  | RoutineSummary;
+  | RoutineSummary
+  | (Pick<Goal, "kind" | "key" | "name" | "status" | "pinned" | "spaces"> & { progress: Progress; effective_spaces: string[] });
 
 /** For pickers. */
 export interface TaskOption { kind: 'task'; key: ItemKey; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
@@ -459,7 +460,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 - `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, backlog, paused, blocked, done, cancelled`, with goals by key number inside each group. `GoalsPage.no_goal` lists the top-level tasks that have child tasks, by key number, with their progress.
 - `RoutinesPage.groups` has only non-empty groups, in the order `building, backlog, paused, accomplished, failed`, with routines by key number inside each group.
-- `TreeNode` children, as on the goal and task detail pages, are in their manual order. A goal's or task's direct children share one `position` space per parent (ties: key number); each level is ordered independently. A new child, and a ticket moved to a new parent, goes to the end (`max + 1`). Tasks without a parent ignore `position`. `position` is not part of any response. A task node includes its full subtree of child tasks and routines; its steps stay on the task's own page.
+- `TreeNode` children, as on the goal and task detail pages, are in their manual order. A goal's or task's direct children share one `position` space per parent (ties: goals, tasks, routines, then internal ID); each level is ordered independently. A new child, and a ticket moved to a new parent, goes to the end (`max + 1`). Tasks without a parent ignore `position`. `position` is not part of any response. A task node includes its full subtree of child tasks and routines; its steps stay on the task's own page. A child goal includes its progress and links to its own detail by key.
 
 ## MCP tools
 
