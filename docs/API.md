@@ -5,15 +5,15 @@ The source of truth for the server (`apps/server`) and the web app (`apps/web`).
 ## Conventions
 
 - REST endpoints are under `/api`. Requests and responses use JSON with `snake_case` keys. There is no auth.
-- **Tickets** are goals, projects, tasks and routines. They share one table and are named by key (`:key` below, such as `T-3`; see Ticket keys). Steps, comments, links, environments and backlog lists are named by a lowercase UUIDv7 (`:id` below). Paths use `:key` and `:id` for readability. In Axum 0.8, write them as `{key}` and `{id}`.
+- **Tickets** are goals, tasks and routines. They share one table and are named by key (`:key` below, such as `T-3`; see Ticket keys). Steps, comments, links, environments and backlog lists are named by a lowercase UUIDv7 (`:id` below). Paths use `:key` and `:id` for readability. In Axum 0.8, write them as `{key}` and `{id}`.
 - **Dates** are `"YYYY-MM-DD"` strings. **Timestamps** are RFC3339 UTC strings with second precision (`"2026-12-07T09:12:00Z"`). The frontend formats timestamps in the browser's local time.
 - **Today** is the server's local date (`chrono::Local::now().date_naive()`, driven by the `TZ` env var). Every page response that needs it includes `today`, and the frontend must use that value, not the browser's clock, for "overdue", "today", "Tue 8" and similar labels.
 - **Create** (`POST`) returns the created entity with `201`. **Update** (`PATCH`) returns the updated entity with `200`. A successful **Delete** returns `204`.
 - **PATCH semantics**: an absent key leaves the field unchanged, and `null` clears a nullable field. (In Rust, use `Option<Option<T>>` with `#[serde(default, with = "::serde_with::rust::double_option")]` or an equivalent.)
 - **Pinning**: send `pinned: true|false`. The server sets `pinned_at = now` when the value goes from false to true and sets it to `null` when it goes to false. Clients never send `pinned_at`. Pinning a task whose status is `backlog` also sets its status to `todo`; unpinning leaves the status alone.
 - `updated_at` is bumped by the server on every PATCH of that row.
-- **Parent** is written as the parent's key (`"parent": "P-2"`) and read as `ParentRef = {kind: "goal" | "project", key}`. `null` means no parent. Routines need one on create. The parent must be a goal or project, and a ticket can't become its own ancestor (`400`). Goals may have a parent in the API, but the web app doesn't offer one.
-- **Errors** use the HTTP status code (`400` for validation, `404` for unknown keys or ids, `409` for refused deletes, `500` for server failures) and the body `{"error": "human readable message"}`. Missing or mistyped inputs report the field, for example `name is required` or `parent must be a key such as P-2`. Invalid enum values include the allowed values for that ticket kind. An unknown key reports the key, for example `T-99 not found`. A ticket path with something other than a key, such as the old `/api/tickets/42`, returns `400` with `Invalid key '42'; expected a prefix and a number such as G-1, P-2, T-3 or R-4`. An unknown step, comment or other row reports its kind and id, for example `step 01a2… not found`.
+- **Parent** is written as the parent's key (`"parent": "T-2"`) and read as `ParentRef = {kind: "goal" | "task", key}`. `null` means no parent. A goal's parent is a goal. A task's parent is a goal or a task. A routine's parent is a goal or a task, and routines need one on create. Tasks nest to any depth, and a ticket can't become its own ancestor (`400`), directly or through its descendants. Goals may have a parent in the API, but the web app doesn't offer one.
+- **Errors** use the HTTP status code (`400` for validation, `404` for unknown keys or ids, `409` for refused deletes, `500` for server failures) and the body `{"error": "human readable message"}`. Missing or mistyped inputs report the field, for example `name is required` or `parent must be a key such as T-2`. Invalid enum values include the allowed values for that ticket kind. An unknown key reports the key, for example `T-99 not found`. A ticket path with something other than a key, such as the old `/api/tickets/42`, returns `400` with `Invalid key '42'; expected a prefix and a number such as G-1, T-2 or R-3`. An unknown step, comment or other row reports its kind and id, for example `step 01a2… not found`.
 - **Names, step text and comment bodies** are trimmed on write. Empty values return `name must not be empty`, `text must not be empty` or `body must not be empty`.
 - **Parsing** of `@env` and `today` / `tomorrow` / weekday names in step input happens only in the frontend. The API takes structured fields.
 
@@ -29,7 +29,6 @@ export type DateStr = string;      // "YYYY-MM-DD"
 export type Timestamp = string;    // RFC3339 UTC, "2026-12-07T09:12:00Z"
 
 export type GoalStatus = 'backlog' | 'formalized' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
-export type ProjectStatus = 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
 export type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'paused' | 'blocked' | 'done' | 'cancelled';
 export type StepStatus = 'todo' | 'wip' | 'done' | 'skip';
 export type RoutineStatus = 'backlog' | 'paused' | 'building' | 'accomplished' | 'failed';
@@ -41,11 +40,11 @@ export type EffectiveTick = TickValue | 'pending' | 'future';
 /** ISO weekday: 1 = Mon ... 7 = Sun. */
 export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
-/** Goals, projects, tasks and routines are tickets. */
-export type TicketKind = 'goal' | 'project' | 'task' | 'routine';
-export type ParentKind = 'goal' | 'project';
+/** Goals, tasks and routines are tickets. */
+export type TicketKind = 'goal' | 'task' | 'routine';
+export type ParentKind = 'goal' | 'task';
 
-/** A ticket's key, such as "G-1", "P-2", "T-3" or "R-4": the API names tickets by key (see Ticket keys). */
+/** A ticket's key, such as "G-1", "T-2" or "R-3": the API names tickets by key (see Ticket keys). */
 export type ItemKey = string;
 
 /** A ticket's parent as responses give it. Requests pass the parent's key instead. */
@@ -63,10 +62,6 @@ export interface ApiError { error: string }
 // ---------- entities (returned by create / update) ----------
 export interface Goal {
   kind: 'goal'; key: ItemKey; name: string; description: string; status: GoalStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
-  pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
-}
-export interface Project {
-  kind: 'project'; key: ItemKey; name: string; description: string; status: ProjectStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
@@ -100,15 +95,9 @@ export interface TickRecord { date: DateStr; value: 'success' | 'fail'; ticked_a
 export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Timestamp | null }
 
 // ---------- request bodies ----------
-/** `labels` and `spaces` (own spaces) replace the whole set (see Labels below). `parent` is a goal's or project's key. */
+/** `labels` and `spaces` (own spaces) replace the whole set (see Labels below). `parent` is a goal's key for a goal, and a goal's or task's key otherwise. */
 export interface CreateGoal { name: string; parent?: ItemKey | null; description?: string; status?: GoalStatus; pinned?: boolean; labels?: string[]; spaces?: string[] }
 export type UpdateGoal = Partial<CreateGoal>;
-
-export interface CreateProject {
-  name: string; parent?: ItemKey | null; description?: string; status?: ProjectStatus; pinned?: boolean; labels?: string[]; spaces?: string[];
-  backlog_list_id?: Uuid | null;   // drop the project into a backlog list (appended at the end)
-}
-export type UpdateProject = Partial<CreateProject>;
 
 export interface CreateTask {
   name: string; parent?: ItemKey | null; description?: string; status?: TaskStatus;
@@ -122,7 +111,7 @@ export interface CreateStep { text: string; status?: StepStatus; due?: DateStr |
 /** `task_key` moves the step to another task. */
 export type UpdateStep = Partial<CreateStep & { task_key: ItemKey }>;
 export interface ReorderSteps { step_ids: Uuid[] }   // every step of the task, in the new order
-export interface ReorderChildren { keys: ItemKey[] }   // every direct child of the goal or project, in the new order
+export interface ReorderChildren { keys: ItemKey[] }   // every direct child of the submitted kinds, in the new order
 
 export interface CreateRoutine {
   name: string; parent: ItemKey; description?: string; status?: RoutineStatus; pinned?: boolean; labels?: string[]; spaces?: string[];
@@ -141,7 +130,7 @@ export type UpdateEnvironment = Partial<CreateEnvironment>;
 export interface CreateBacklogList { name: string }
 export type UpdateBacklogList = Partial<{ name: string; position: number }>;
 export interface BacklogMove {
-  key: ItemKey;          // a project or task
+  key: ItemKey;          // a task
   list_id: Uuid | null;   // null = the general Backlog
   index: number;        // 0-based index among the target list's visible items, after removing the moved item
 }
@@ -150,14 +139,13 @@ export interface BacklogMove {
 export interface TaskSummary {
   kind: 'task'; key: ItemKey; name: string; status: TaskStatus; pinned: boolean; deadline: DateStr | null; labels: string[];
   spaces: string[]; effective_spaces: string[];
-  progress: Progress;              // steps done+skip / all steps
+  progress: Progress;              // own steps done+skip plus child task units (see Progress)
   step_statuses: StepStatus[];     // in step order, for the segment bar
   comment_count: number;
-  pinned_step_count: number;       // pinned steps with status todo|wip
+  pinned_step_count: number;       // pinned steps with status todo|wip, in its whole subtree
   environment_ids: Uuid[];         // the environments of its open steps
   updated_at: Timestamp;
 }
-export interface ProjectSummary { kind: 'project'; key: ItemKey; name: string; status: ProjectStatus; pinned: boolean; labels: string[]; spaces: string[]; effective_spaces: string[]; progress: Progress }
 export interface RoutineSummary {
   kind: 'routine'; key: ItemKey; name: string; status: RoutineStatus; pinned: boolean;
   labels: string[]; spaces: string[]; effective_spaces: string[];
@@ -167,16 +155,16 @@ export interface RoutineSummary {
   streak: number;
 }
 
+/** A task in a tree carries its own children. */
 export type TreeNode =
-  | ({ children: TreeNode[] } & ProjectSummary)
-  | TaskSummary
-  | RoutineSummary;
+  | ({ children: TreeNode[] } & TaskSummary)
+  | RoutineSummary
+  | (Pick<Goal, "kind" | "key" | "name" | "status" | "pinned" | "spaces"> & { progress: Progress; effective_spaces: string[] });
 
 /** For pickers. */
-export interface ProjectOption { kind: 'project'; key: ItemKey; name: string; status: ProjectStatus; breadcrumb: Breadcrumb }
 export interface TaskOption { kind: 'task'; key: ItemKey; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
 
-// ---------- GET /api/parents?q=&kinds=goal,project&exclude=&limit= ----------
+// ---------- GET /api/parents?q=&kinds=goal,task&exclude=&limit= ----------
 /** `exclude` is a key: that ticket and everything under it are left out. */
 export interface ParentOption { kind: TicketKind; key: ItemKey; name: string; path: string }
 export interface Parents { items: ParentOption[] }
@@ -185,12 +173,8 @@ export interface Parents { items: ParentOption[] }
 export interface Sidebar {
   today: DateStr;
   counts: { focus: number; board: number; goals: number; routines: number; backlog: number };
-  pinned: Array<{
-    goal: { kind: 'goal'; key: ItemKey; name: string; pinned: boolean; progress: Progress };
-    projects: Array<{ kind: 'project'; key: ItemKey; name: string; progress: Progress }>;
-  }>;
-  /** Pinned projects with no goal above them, shown after the goal groups. */
-  pinned_projects: Array<{ kind: 'project'; key: ItemKey; name: string; progress: Progress }>;
+  /** Pinned goals. A pinned task is on the Board instead. */
+  pinned: Array<{ kind: 'goal'; key: ItemKey; name: string; progress: Progress }>;
   environments: Array<Environment & { count: number }>;
 }
 
@@ -199,7 +183,7 @@ export interface FocusStep extends Step { pin_age_days: number | null }   // nul
 export interface FocusTaskGroup { task: TaskSummary; breadcrumb: Breadcrumb; steps: FocusStep[] }
 export interface FocusRoutineGroup {
   /** Null for routines whose parent was removed outside the API. */
-  parent: (Crumb & { status: GoalStatus | ProjectStatus }) | null;
+  parent: (Crumb & { status: GoalStatus | TaskStatus }) | null;
   breadcrumb: Breadcrumb;          // ancestors of the parent (empty for a goal)
   routines: RoutineSummary[];
 }
@@ -217,16 +201,14 @@ export interface Focus {
 
 // ---------- GET /api/board ----------
 export type BoardColumnId = 'todo' | 'in_progress' | 'paused_blocked' | 'done_cancelled';
-export type BoardItem =
-  | { kind: 'project'; project: { kind: 'project'; key: ItemKey; name: string; status: ProjectStatus; labels: string[]; spaces: string[]; effective_spaces: string[] }; breadcrumb: Breadcrumb; tasks: TaskSummary[] }
-  | { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb };
+export interface BoardItem { kind: 'task'; task: TaskSummary; breadcrumb: Breadcrumb }
 export interface Board {
   today: DateStr;
   columns: Array<{ id: BoardColumnId; task_count: number; items: BoardItem[] }>;   // always 4, in this order
 }
 
 // ---------- GET /api/backlog ----------
-export interface BacklogItem { kind: 'project' | 'task'; key: ItemKey; name: string; status: ProjectStatus | TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[]; spaces: string[]; effective_spaces: string[] }
+export interface BacklogItem { kind: 'task'; key: ItemKey; name: string; status: TaskStatus; pinned: boolean; breadcrumb: Breadcrumb; labels: string[]; spaces: string[]; effective_spaces: string[] }
 export interface Backlog {
   general: BacklogItem[];
   lists: Array<BacklogList & { items: BacklogItem[] }>;
@@ -237,8 +219,7 @@ export interface GoalRow {
   kind: 'goal'; key: ItemKey; name: string; status: GoalStatus; pinned: boolean; labels: string[];
   spaces: string[]; effective_spaces: string[];
   progress: Progress;
-  contents: { projects: number; routines: number; tasks: number };
-  pinned_projects: Array<{ kind: 'project'; key: ItemKey; name: string }>;
+  contents: { routines: number; tasks: number };
   last_activity: Timestamp;
 }
 /** GET /api/labels and GET /api/spaces: names in use, best match first. */
@@ -248,16 +229,13 @@ export interface LabelOption { name: string; count: number }
 export interface InheritedSpace { name: string; from: Crumb }
 export interface SpacesDetail { effective_spaces: string[]; inherited_spaces: InheritedSpace[] }
 
-/** `no_goal`: projects without a parent. */
-export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }>; no_goal: ProjectSummary[] }
+/** `no_goal`: top-level tasks that have child tasks. */
+export interface GoalsPage { groups: Array<{ status: GoalStatus; goals: GoalRow[] }>; no_goal: TaskSummary[] }
 export interface GoalDetail extends Goal, SpacesDetail { breadcrumb: Breadcrumb; progress: Progress; children: TreeNode[]; links: Link[] }
 
-// ---------- projects / tasks ----------
-export interface ProjectDetail extends Project, SpacesDetail {
-  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; children: TreeNode[]; links: Link[];
-}
+// ---------- tasks ----------
 export interface TaskDetail extends Task, SpacesDetail {
-  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; steps: Step[]; links: Link[];
+  breadcrumb: Breadcrumb; progress: Progress; pinned_step_count: number; steps: Step[]; children: TreeNode[]; links: Link[];
 }
 
 // ---------- links: GET via the detail pages, POST /api/links, DELETE /api/links/{id} ----------
@@ -265,7 +243,7 @@ export interface TaskDetail extends Task, SpacesDetail {
 /** `type` and `label` read from the side whose detail page lists the link (see linkTypes in components/links). */
 export interface Link {
   id: Uuid; type: string; label: string;
-  item: { kind: TicketKind; key: ItemKey; name: string; status: GoalStatus | ProjectStatus | TaskStatus | RoutineStatus };
+  item: { kind: TicketKind; key: ItemKey; name: string; status: GoalStatus | TaskStatus | RoutineStatus };
 }
 export interface CreateLink { type: string; from: ItemKey; to: ItemKey }
 
@@ -294,11 +272,10 @@ export interface RoutineDetail extends Routine, SpacesDetail {
 | GET | `/api/focus?env=<uuid>&show_done=<bool>` | `Focus` (both params optional, `show_done` defaults to `false`) |
 | GET | `/api/board?pinned=<bool>&goals=G-1,G-4&space=<name>` | `Board` (all params optional; `space` keeps tasks whose effective spaces include it) |
 | GET | `/api/backlog?space=<name>` | `Backlog` (`space` optional, filters rows by effective space) |
-| GET | `/api/items` | `BacklogItem[]` for every task and project, including closed items, ordered by most recently updated. The All items page filters this response locally. |
+| GET | `/api/items` | `BacklogItem[]` for every task, including closed ones, ordered by most recently updated. The All items page filters this response locally. |
 | GET | `/api/goals` | `GoalsPage` |
-| GET | `/api/tickets/:key` | `GoalDetail`, `ProjectDetail`, `TaskDetail` or `RoutineDetail`, by the ticket's kind |
-| GET | `/api/parents?q=<text>&kinds=goal,project,task&exclude=<key>&limit=20` | `Parents` (all params optional) |
-| GET | `/api/projects` | `ProjectOption[]` (all projects, ordered by breadcrumb then name) |
+| GET | `/api/tickets/:key` | `GoalDetail`, `TaskDetail` or `RoutineDetail`, by the ticket's kind |
+| GET | `/api/parents?q=<text>&kinds=goal,task&exclude=<key>&limit=20` | `Parents` (all params optional) |
 | GET | `/api/tasks/search?q=<text>` | `TaskOption[]` |
 | GET | `/api/labels?q=<text>&limit=20` | `LabelOption[]` (both params optional) |
 | GET | `/api/spaces?q=<text>&limit=20` | `LabelOption[]`: spaces, ranked like labels; `count` is tickets that set the space themselves |
@@ -314,12 +291,12 @@ export interface RoutineDetail extends Routine, SpacesDetail {
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/tickets` | `{kind: TicketKind}` plus `CreateGoal`, `CreateProject`, `CreateTask` or `CreateRoutine` | `Goal`, `Project`, `Task` or `Routine` |
-| PATCH | `/api/tickets/:key` | `UpdateGoal`, `UpdateProject`, `UpdateTask` or `UpdateRoutine`, by the ticket's kind | the updated entity |
+| POST | `/api/tickets` | `{kind: TicketKind}` plus `CreateGoal`, `CreateTask` or `CreateRoutine` | `Goal`, `Task` or `Routine` |
+| PATCH | `/api/tickets/:key` | `UpdateGoal`, `UpdateTask` or `UpdateRoutine`, by the ticket's kind | the updated entity |
 | DELETE | `/api/tickets/:key` | | 204 or 409 (see below) |
 | POST | `/api/tickets/:key/steps` | `CreateStep` | `Step` (appended: `position = max + 1`; 400 unless the ticket is a task) |
 | PUT | `/api/tickets/:key/steps/order` | `ReorderSteps` | 204 (sets `position` 0..n-1; 400 unless the ids are exactly the task's steps) |
-| PUT | `/api/tickets/:key/children/order` | `ReorderChildren` | 204 (sets the children's `position` 0..n-1; 400 unless the keys are exactly the goal's or project's direct children) |
+| PUT | `/api/tickets/:key/children/order` | `ReorderChildren` | 204 (sets the children's `position` 0..n-1; 400 unless the keys list every direct child of the submitted kinds exactly once. Omitted kinds keep their slots) |
 | PATCH | `/api/steps/:id` | `UpdateStep` | `Step` |
 | DELETE | `/api/steps/:id` | | 204 |
 | PUT | `/api/tickets/:key/ticks/:date` | `SetTick` | `DayTick` (see below) |
@@ -338,19 +315,19 @@ export interface RoutineDetail extends Routine, SpacesDetail {
 | POST | `/api/links` | `CreateLink` | `Link` as `from` reads it (see Links) |
 | DELETE | `/api/links/:id` | | 204 |
 
-Create defaults: goal `backlog`, project `backlog`, task `backlog` with no parent (`todo` if created pinned), step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today. The server generates every id as a UUIDv7.
+Create defaults: goal `backlog`, task `backlog` with no parent (`todo` if created pinned), step `todo`, routine `building` with `weekdays` all 7, `every_n_weeks` 1, `anchor_date` today. The server generates every id as a UUIDv7.
 
 **Task environment appearance.** REST returns `icon` and `color` for each environment, including environments in the sidebar. The optional `icon` field stores a Phosphor icon name and must match `^[A-Z][A-Za-z0-9]{1,40}$` or be `null`. The client checks whether the icon exists. The optional `color` field accepts `orange`, `blue`, `teal`, `violet`, `slate`, `amber`, `rose`, `green` or `null`. Both default to `null` on create. On PATCH, omit a field to retain it or send `null` to restore its default. The web app uses a MapPin icon and a muted tone for the respective defaults.
 
-**Ticket deletes.** A ticket with children can be deleted only after they have been moved or deleted, whatever its kind. REST returns `409` with an error such as `{"error":"G-3 has 2 projects, 3 tasks, 1 routine; move or delete them first"}`. Deleting a ticket also deletes what it owns: its comments, labels, spaces and links, a task's steps and their environment assignments, and a routine's schedule and ticks. Deleting a step also deletes its environment assignments. A child whose parent is removed some other way keeps its row with `parent_id = NULL` (the foreign key is `ON DELETE SET NULL`).
+**Ticket deletes.** A ticket with children can be deleted only after they have been moved or deleted, whatever its kind. REST returns `409` with an error such as `{"error":"G-3 has 3 tasks, 1 routine; move or delete them first"}`. Deleting a ticket also deletes what it owns: its comments, labels, spaces and links, a task's steps and their environment assignments, and a routine's schedule and ticks. Deleting a step also deletes its environment assignments. A child whose parent is removed some other way keeps its row with `parent_id = NULL` (the foreign key is `ON DELETE SET NULL`).
 
 **Step moves.** PATCH a step with a different `task_key` to append it to the destination task.
 
 **Ticks.** `PUT` accepts `success`, `fail` and `skip` for any past date or today. `success` and `fail` upsert a record with `ticked_at = now`. `skip` and `DELETE` both remove the record. Both return the resulting `DayTick`. Future dates and tickets that aren't routines return `400`. The calendar cycles success → fail → skip.
 
-**Backlog move.** PATCH a project or task with `backlog_list_id` to append it to a different list. Use `null` for general. To choose a position, use `POST /api/backlog/move`. In one transaction: set the item's `backlog_list_id = list_id`, take the target list's visible items (see the membership rule) in display order without the moved item, insert the item at `index` (clamped), and rewrite `backlog_position = 0..n-1` for all of them. Undo is another move back to the old list and index, which the client remembers.
+**Backlog move.** PATCH a task with `backlog_list_id` to append it to a different list. Use `null` for general. To choose a position, use `POST /api/backlog/move`. In one transaction: set the item's `backlog_list_id = list_id`, take the target list's visible items (see the membership rule) in display order without the moved item, insert the item at `index` (clamped), and rewrite `backlog_position = 0..n-1` for all of them. Undo is another move back to the old list and index, which the client remembers.
 
-**Delete list.** In one transaction: set `backlog_list_id = NULL, backlog_position = NULL` on its projects and tasks (they move to the end of the general list), then delete the list.
+**Delete list.** In one transaction: set `backlog_list_id = NULL, backlog_position = NULL` on its tasks (they move to the end of the general list), then delete the list.
 
 **Frontend notes.** After any write, invalidate the TanStack Query cache broadly (`sidebar`, the current page, the detail). There's no need to patch caches by hand. The last task used by the New step dialog lives in `localStorage`.
 
@@ -360,19 +337,19 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 
 ### Basics
 
-- **Open**: goal or project or task status not in (`done`, `cancelled`). An open step has status `todo` or `wip`.
+- **Open**: goal or task status not in (`done`, `cancelled`). An open step has status `todo` or `wip`.
 - **Breadcrumb** of a ticket: walk the parents up to the root and list them root first, excluding the ticket. A ticket with no parent has `[]`.
-- **Root goal** of a project, task or routine is `breadcrumb[0]` when it is a goal crumb. A parentless task has none.
-- **Descendants** of a goal or project: every ticket reachable through `parent_id`, including nested projects at any depth.
+- **Root goal** of a task or routine is `breadcrumb[0]` when it is a goal crumb. A parentless task has none.
+- **Descendants** of a goal or task: every ticket reachable through `parent_id`, including nested tasks at any depth.
 
 - **Step environments**: `environment_ids` is a distinct list of environment ids, in the environments' own order. On create, omission defaults to `[]`. On PATCH, omit the field to keep the current set or send an array to replace it. Send `[]` to clear the set. Task summaries carry the union of the environments of the task's open steps.
 
 ### Ticket keys
 
-- Every ticket has a human-readable `key` such as `G-1`, `P-2`, `T-3` or `R-4`. The API names tickets only by key: routes, request bodies, responses and MCP tool arguments. The primary key is a UUIDv7 that the API doesn't expose for tickets.
-- One number sequence (`key_sequences`) is shared by all four kinds, so the number alone is unique. Only the number is stored; the prefix comes from the kind: `G` goal, `P` project, `T` task, `R` routine. The number stays with the ticket, so a future kind change keeps it and changes only the prefix.
-- A new ticket takes the next number. A number is never reused, even after its ticket is deleted. Migration `0011` gave routines numbers after the existing goals, projects and tasks, in creation order.
-- **Lookup** goes by the number: a key is a `G`, `P`, `T` or `R` prefix in any case, `-`, then digits. The prefix is not checked against the kind, so `p-3` finds the task `T-3`; responses always carry the current key. Where a kind matters, such as a parent or a tick, the found ticket's kind is checked instead.
+- Every ticket has a human-readable `key` such as `G-1`, `T-2` or `R-3`. The API names tickets only by key: routes, request bodies, responses and MCP tool arguments. The primary key is a UUIDv7 that the API doesn't expose for tickets.
+- One number sequence (`key_sequences`) is shared by all kinds, so the number alone is unique. Only the number is stored; the prefix comes from the kind: `G` goal, `T` task, `R` routine.
+- A new ticket takes the next number. A number is never reused, even after its ticket is deleted. Migration `0011` gave routines numbers after the existing tickets, in creation order. Migration `0012` turned every project into a task with a new number, taken from the sequence in the order of the old project numbers. The old numbers are retired: they find nothing and are never handed out again.
+- **Lookup** goes by the number: a key is a `G`, `T` or `R` prefix in any case, `-`, then digits. Any other prefix, such as the retired `P`, is an invalid key (`400`). The prefix is not checked against the kind, so `g-3` finds the task `T-3`; responses always carry the current key. Where a kind matters, such as a parent or a tick, the found ticket's kind is checked instead.
 
 ### Labels
 
@@ -385,20 +362,20 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 ### Spaces
 
 - A space is a scope such as `homelab`, `household` or `android-launcher`, for narrowing searches and pages. Tickets carry their own `spaces: string[]`, stored in `spaces` and `ticket_spaces`, with exactly the label rules above: same normalization (errors say `spaces …`), case-insensitive matching with the first casing kept, replace-the-whole-set writes, created on first use and deleted with their last link.
-- **Inheritance is a union.** An item's `effective_spaces` are its own spaces plus those of every ancestor (task → parent projects → goal), sorted case-insensitively. A task tagged `android` under a `homelab` goal is in `{android, homelab}`. A child can add spaces but cannot remove inherited ones. Steps and comments have no spaces of their own and use their ticket's effective set.
+- **Inheritance is a union.** An item's `effective_spaces` are its own spaces plus those of every ancestor (task → parent tasks → goal), sorted case-insensitively. A task tagged `android` under a `homelab` goal is in `{android, homelab}`. A child can add spaces but cannot remove inherited ones. Steps and comments have no spaces of their own and use their ticket's effective set.
 - Every detail returns `spaces`, `effective_spaces` and `inherited_spaces` (each inherited name with the nearest ancestor crumb that sets it). Board cards, Backlog rows, All items rows, Goals rows, routine rows and tree children return `spaces` and `effective_spaces`.
 - Filters take one space name, match it case-insensitively against the effective set, and are optional everywhere: `/api/board` and `/api/backlog` take `space`, and so do the MCP tools `search`, `get_outline`, `search_tasks` and `get_backlog`.
 
 ### Parent search
 
-- `q` defaults to an empty string. Match a case-insensitive substring in the ticket's name or path. A `q` that is a key (see Ticket keys) also matches the goal or project with that number, ranked first.
-- `kinds` defaults to `goal,project`. Pass a comma-separated subset of `goal`, `project` and `task`. Tasks get the same `path` as projects. `exclude` takes a key and removes that ticket and all its descendants.
+- `q` defaults to an empty string. Match a case-insensitive substring in the ticket's name or path. A `q` that is a key (see Ticket keys) also matches the goal or task with that number, ranked first.
+- `kinds` defaults to `goal,task`. Pass a comma-separated subset of `goal` and `task`. `exclude` takes a key and removes that ticket and all its descendants.
 - `path` joins ancestor names root first with ` › `, excluding the ticket itself. Goals without a parent have an empty path.
-- Name prefix matches come first, then goals before projects before tasks, then case-insensitive name, with key number breaking ties. For an empty query, all names qualify as prefix matches. Return the first `limit` tickets (default 20).
+- Name prefix matches come first, then goals before tasks, then case-insensitive name, with key number breaking ties. For an empty query, all names qualify as prefix matches. Return the first `limit` tickets (default 20).
 
 ### Links
 
-- The link picker searches `/api/links/targets` for goals, projects, tasks and routines by name, path or ticket key. It uses the parent search ranking, with routines after tasks, and defaults to 20 results. Unlike task search, link targets include tickets in every status, including done and cancelled.
+- The link picker searches `/api/links/targets` for goals, tasks and routines by name, path or ticket key. It uses the parent search ranking, with routines after tasks, and defaults to 20 results. Unlike task search, link targets include tickets in every status, including done and cancelled.
 
 - A link joins any two tickets. `type` is read from the `from` side: `blocks` (inverse `blocked_by`), `depends_on` (inverse `required_by`) or the symmetric `relates_to`. The registry is `links::TYPES` on the server and `linkTypes` in the web.
 - `CreateLink` is `{type, from, to}` with two keys, and accepts all five names. An inverse name is stored as its counterpart with `from` and `to` swapped, and `relates_to` stores the smaller ticket id first. Creating a link that exists returns the existing one, so A–B and B–A can't both exist.
@@ -408,11 +385,11 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 
 ### Progress
 
-- **Task progress**: `done` = steps with status `done` or `skip`, and `total` = all steps.
-- **Goal / project progress**: over descendant tasks with status ≠ `cancelled`: `done` = those with status `done`, and `total` = their count. With no tasks it is `{0, 0}`.
-- **Goal contents**: counts of descendant projects, routines and tasks at any depth, with every status.
+- **Task progress** counts units. Each of the task's own steps is one unit, done when its status is `done` or `skip`. Each child task adds its units: a `done` child counts all of its units as done, a `cancelled` child adds nothing, and a child with no steps and no child tasks counts as one unit, done only when the child is `done`. A task with no steps and no children has `{0, 0}`.
+- **Goal progress** adds up the progress of its direct child tasks by the same rule, plus the progress of its child goals. Routines don't count. With nothing to count it is `{0, 0}`.
+- **Goal contents**: counts of descendant routines and tasks at any depth, with every status.
 - **Goal last activity**: the max of `updated_at` over the goal, its descendant tickets and their steps, and `ticked_at` of its descendant routines' ticks.
-- **pinned_step_count**: pinned open steps of the task, or of all descendant tasks for a project.
+- **pinned_step_count**: pinned open steps of the task and of all its descendant tasks.
 
 ### Pin age
 
@@ -459,31 +436,31 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 
 - `counts.focus` = open Due steps + open Pinned steps (no env filter) + routines today whose today value is `pending`.
 - `counts.board` = pinned open tasks. `counts.goals` = open goals. `counts.routines` = routines with status `building`. `counts.backlog` = all backlog items (general plus lists).
-- **pinned**: every goal that is pinned **or** has a pinned descendant project. `goal.pinned` tells the UI whether to mute it. `projects` is the pinned descendant projects of that goal, flat, ordered by `pinned_at`. Goals are ordered by key number.
+- **pinned**: the pinned goals, by key number, with their progress. A pinned task belongs on the Board and isn't listed here.
 - **environments[].count**: the number of steps in Due ∪ Pinned (open, no env filter) with that environment. A step contributes once to each of its environments.
 
 ### Board
 
 - `pinned=true` (the default) includes only pinned tasks. `pinned=false` includes all tasks subject to the column and goal rules.
-- `goals` is a comma-separated list of goal keys, such as `G-1,G-4`. With a nonempty list, include tasks whose goal is in the list, including tasks nested under any number of projects. Omit `goals` or pass an empty value to include all goals and tasks without a goal.
+- `goals` is a comma-separated list of goal keys, such as `G-1,G-4`. With a nonempty list, include tasks whose goal is in the list, including tasks nested under any number of tasks. Omit `goals` or pass an empty value to include all goals and tasks without a goal.
 - Columns: `todo` ← backlog + todo (a pinned task is normally past backlog), `in_progress` ← in_progress, `paused_blocked` ← paused + blocked, and `done_cancelled` ← done + cancelled with `local_date(updated_at) >= today − 6` (the last 7 days, today included).
-- A task whose **direct** parent is a project goes into a `project` item for that project. A project shows up in every column where at least one of its tasks matches the filters. Its `breadcrumb` is the project's own breadcrumb. Every other task is a `task` item with the task's breadcrumb.
-- Ordering: tasks by `pinned_at` ascending (null first), then by key number. A project item sits where its first task would sit.
-- `task_count` counts tasks, not items.
+- Every matching task is its own `task` item with its breadcrumb, whether or not its parent is a task.
+- Ordering: tasks by `pinned_at` ascending (null first), then by key number.
+- `task_count` is the number of items in the column.
 - Dropping a card on a column is a client-side `PATCH /api/tickets/:key {status}` using the column's first status (`todo`, `in_progress`, `paused`, `done`).
 
 ### Backlog membership
 
-- Members are projects and tasks whose own status is `backlog` (any parent, or none). An item that leaves `backlog` keeps its `backlog_list_id` and `backlog_position`, so it returns to the same place if set back.
+- Members are tasks whose own status is `backlog` (any parent, or none), except a task whose parent is also a task in `backlog`. That task isn't listed, but it keeps its list and position and reappears there once its parent leaves the backlog. An item that leaves `backlog` keeps its `backlog_list_id` and `backlog_position`, so it returns to the same place if set back.
 - An item with `backlog_list_id = NULL` is in `general`. Otherwise it is in that list.
-- Order within a list: `backlog_position` ascending, with `NULL` last, then `created_at` ascending. Projects and tasks share one ordering.
-- Lists are ordered by `position`, then by id. A newly created project or task lands at the end of the general list (or of `backlog_list_id` for a project or task created from a list).
+- Order within a list: `backlog_position` ascending, with `NULL` last, then `created_at` ascending.
+- Lists are ordered by `position`, then by id. A newly created task lands at the end of the general list (or of `backlog_list_id` for a task created from a list). `BacklogMove.index` counts the rows the list shows, so hidden child tasks keep their place.
 
 ### Goals and routines pages
 
-- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, backlog, paused, blocked, done, cancelled`, with goals by key number inside each group. `GoalsPage.no_goal` lists projects without a parent by key number, with their progress; their subtrees count toward no goal.
+- `GoalsPage.groups` has only non-empty groups, in the order `in_progress, formalized, backlog, paused, blocked, done, cancelled`, with goals by key number inside each group. `GoalsPage.no_goal` lists the top-level tasks that have child tasks, by key number, with their progress.
 - `RoutinesPage.groups` has only non-empty groups, in the order `building, backlog, paused, accomplished, failed`, with routines by key number inside each group.
-- `TreeNode` children, as on the goal and project detail pages, are in their manual order. A goal's or project's direct children share one `position` space per parent (ties: key number); each level is ordered independently. A new child, and a ticket moved to a new parent, goes to the end (`max + 1`). Tasks without a parent ignore `position`. `position` is not part of any response. A project node includes its full subtree.
+- `TreeNode` children, as on the goal and task detail pages, are in their manual order. A goal's or task's direct children share one `position` space per parent (ties: goals, tasks, routines, then internal ID); each level is ordered independently. A new child, and a ticket moved to a new parent, goes to the end (`max + 1`). Tasks without a parent ignore `position`. `position` is not part of any response. A task node includes its full subtree of child tasks and routines; its steps stay on the task's own page. A child goal includes its progress and links to its own detail by key.
 
 ## MCP tools
 
@@ -495,7 +472,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 |---|---|---|
 | `get_version` | | `{version: string}` |
 | `get_focus` | `env_id?: Uuid, show_done?: boolean, compact?: boolean` | Compact Focus by default. Pass `compact: false` for full `Focus`. |
-| `get_backlog` | `space?: string` | `Backlog` (projects and tasks in `backlog` status), only rows in `space` when given |
+| `get_backlog` | `space?: string` | `Backlog` (tasks in `backlog` status), only rows in `space` when given |
 | `list_goals` | | `GoalsPage` |
 | `list_routines` | | `RoutinesPage` |
 | `list_environments` | | `{id: Uuid, name: string}[]` |
@@ -506,16 +483,17 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `get_outline` | `include_done?: boolean, steps?: boolean, root?: ItemKey, space?: string` | Text outline of the whole hierarchy or of `root`'s subtree. |
 | `get_hierarchy` | `key: ItemKey`, or `id: Uuid` of a step or comment | Text: the ancestor chain from the root down to the row. |
 | `create_goal` | `CreateGoal` | `Goal` |
-| `create_project` | `CreateProject` | `Project` |
 | `create_task` | `CreateTask` | `Task` |
+| `create_child` | `parent_key: ItemKey` + `CreateTask` without `parent` | `Task`, created under `parent_key` |
 | `create_routine` | `CreateRoutine` | `Routine` |
 | `add_step` | `task_key: ItemKey` + `CreateStep` | `Step` |
 | `add_steps` | `task_key: ItemKey, steps: CreateStep[]` | `Step[]` in input order. The batch is atomic. |
 | `update_goal` | `key: ItemKey` + `UpdateGoal` | `Goal` |
-| `update_project` | `key: ItemKey` + `UpdateProject` | `Project` |
 | `update_task` | `key: ItemKey` + `UpdateTask` | `Task` |
 | `update_routine` | `key: ItemKey` + `UpdateRoutine` | `Routine` |
 | `update_step` | `id: Uuid` + `UpdateStep` | `Step` |
+| `attach_child` | `key: ItemKey, parent_key: ItemKey` | The updated entity, moved under `parent_key` with the parent rules and cycle check |
+| `detach_parent` | `key: ItemKey` | The updated entity with no parent. Routines need a parent, so a routine is a tool error. |
 | `list_comments` | `key: ItemKey` | `Comment[]`, newest first |
 | `add_comment` | `key: ItemKey, body: string` | `Comment` |
 | `edit_comment` | `id: Uuid, body: string` | `Comment` |
@@ -527,9 +505,9 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 | `delete_link` | `id: Uuid` | `{id, deleted: true}` |
 | `tick_routine` | `key: ItemKey, date?: DateStr, value: SetTick["value"]` | `{date: DateStr, value: EffectiveTick, streak: number}` |
 
-On update, send fields directly alongside `key` or `id`. Each create and update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. `parent` is a goal's or project's key, or `null` for a parentless ticket. Use YYYY-MM-DD for dates. Sending `environment_ids`, `labels` or `spaces` replaces the whole set. Send `[]` to clear it. Every create and update tool accepts `labels` and `spaces` with the REST normalization, and `deadline`, since tickets share those columns.
+On update, send fields directly alongside `key` or `id`. Each create and update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. `parent` is a goal's or task's key, or `null` for a parentless ticket. Use YYYY-MM-DD for dates. Sending `environment_ids`, `labels` or `spaces` replaces the whole set. Send `[]` to clear it. Every create and update tool accepts `labels` and `spaces` with the REST normalization, and `deadline`, since tickets share those columns.
 
-**Keys in tool arguments.** Every argument that names a ticket takes its key (see Ticket keys). The prefix is not checked, but the found ticket's kind must fit, or the tool errors, e.g. `G-1 is a goal, but update_task needs a task` or `T-2 is a task, but parent needs a goal or project`. An unknown key errors with `T-99 not found`. The CLI mirrors the arguments as `--key`, `--task-key`, `--parent-key`, `--keys`, `--from` and `--to`.
+**Keys in tool arguments.** Every argument that names a ticket takes its key (see Ticket keys). The prefix is not checked, but the found ticket's kind must fit, or the tool errors, e.g. `G-1 is a goal, but update_task needs a task` or `R-2 is a routine, but parent needs a goal or task`. An unknown key errors with `T-99 not found`. The CLI mirrors the arguments as `--key`, `--task-key`, `--parent-key`, `--keys`, `--from` and `--to`.
 
 MCP and CLI environment objects contain only `id` and `name`.
 
@@ -545,21 +523,21 @@ Tick dates default to today. Use `success` or `fail` to store a result and `skip
 
 `get_outline` and `get_hierarchy` need no model; they read the main database. Lines are indented two spaces per level. A ticket line reads `<key> <name> [status]`, such as `T-19 Register for telc [todo]`. Routines add their schedule: `R-4 Lessons with the tutor (Tue, Thu) [building]`. Steps read `S <id> <text> [status]`.
 
-`get_outline` lists goals by key number, each followed by its children in their manual order (the order of `get_item` children), then a `No goal` line with the parentless projects (by key number, each with its subtree) and then the parentless tasks and routines (by position) indented under it. The line is left out when nothing is under it. `steps: true` adds each task's steps in their order. Unless `include_done` is true, closed tickets are hidden together with their subtrees. Closed means done, cancelled or accomplished, and for steps done or skip. `root` always shows the root line itself. A missing root is a tool error such as `T-9 not found`.
+`get_outline` lists goals by key number, each followed by its children in their manual order (the order of `get_item` children), then a `No goal` line with the parentless tasks (each with its subtree) and then the parentless routines, by position, indented under it. The line is left out when nothing is under it. `steps: true` adds each task's steps in their order. Unless `include_done` is true, closed tickets are hidden together with their subtrees. Closed means done, cancelled or accomplished, and for steps done or skip. `root` always shows the root line itself. A missing root is a tool error such as `T-9 not found`.
 
 `space` keeps only subtrees in that effective space. A ticket that sets the space keeps its whole subtree, since everything under it inherits the space. An ancestor outside the space stays as a context line ending in ` (outside space)` when something below it sets the space, and everything else is left out; so is the `No goal` line when nothing under it matches. With `root`, a root that already inherits the space shows its whole subtree. For example, `space: "android"`:
 
 ```
 G-3 Homelab [in_progress] (outside space)
-  P-9 Android launcher [todo]
+  T-9 Android launcher [todo]
     T-21 Icon pack [todo]
 ```
 
-`get_hierarchy` returns the chain from the root (a parentless ticket) down to the row, at increasing depth, so nested projects show at every level. A step's chain ends with its task, then the step line. For a comment the chain is its ticket's, followed by `C <id> comment: <first 80 characters of the body>`. An unknown key or id is a tool error such as `T-999 not found`.
+`get_hierarchy` returns the chain from the root (a parentless ticket) down to the row, at increasing depth, so nested tasks show at every level. A step's chain ends with its task, then the step line. For a comment the chain is its ticket's, followed by `C <id> comment: <first 80 characters of the body>`. An unknown key or id is a tool error such as `T-999 not found`.
 
 ### Semantic search
 
-`SearchKind` is `goal`, `project`, `task`, `routine`, `step` or `comment`.
+`SearchKind` is `goal`, `task`, `routine`, `step` or `comment`.
 
 ```ts
 type PathItem = { kind: TicketKind; key: ItemKey; name: string };
@@ -568,7 +546,7 @@ type SearchHit = {
   key?: ItemKey;     // tickets
   id?: Uuid;         // steps and comments
   exact?: true;      // the query named this item's key
-  name?: string;     // goals, projects, tasks, routines
+  name?: string;     // goals, tasks, routines
   text?: string;     // steps and comments; at most 160 characters, whitespace collapsed
   status?: string;   // everything except comments
   parent?: PathItem; // comments only: the ticket the comment belongs to
@@ -580,7 +558,7 @@ type SearchHit = {
 
 **Keys in the query.** Every key in the query (such as `T-3` in `"what's left on T-3?"`, any case, see Ticket keys) that names an existing ticket comes first, in query order, as a hit with `exact: true` and score 1. Exact hits ignore `kinds`, `space`, `include_done` and `min_score`, since the query names the item; semantic hits follow without repeating them. Keys resolve from the main database, so while semantic search is disabled or warming up a query with a known key returns only its exact hits instead of the error below.
 
-Ranking is pure semantic cosine similarity. There is no keyword fusion. The model is EmbeddingGemma 300M (fastembed `EmbeddingGemma300MQ4`, 4-bit ONNX, 768 dimensions, CPU). It is multilingual, so a German query finds English items. Documents use the prompt `title: none | text: …` and queries use `task: search result | query: …`. Inputs are truncated to 2048 tokens. Each goal, project, task, routine, step and comment is one document. Its text names the kind and includes the ancestor names, the labels, the effective spaces and the description, e.g. `Task: Register for the telc B1 exam. In: Get citizenship › Pass telc B1 test. Labels: paperwork. Spaces: paperwork. …`. A step's path ends with its task, and a comment's path ends with its ticket.
+Ranking is pure semantic cosine similarity. There is no keyword fusion. The model is EmbeddingGemma 300M (fastembed `EmbeddingGemma300MQ4`, 4-bit ONNX, 768 dimensions, CPU). It is multilingual, so a German query finds English items. Documents use the prompt `title: none | text: …` and queries use `task: search result | query: …`. Inputs are truncated to 2048 tokens. Each goal, task, routine, step and comment is one document. Its text names the kind and includes the ancestor names, the labels, the effective spaces and the description, e.g. `Task: Register for the telc B1 exam. In: Get citizenship › Pass telc B1 test. Labels: paperwork. Spaces: paperwork. …`. A step's path ends with its task, and a comment's path ends with its ticket.
 
 Search keeps hits whose unrounded cosine score is at least **0.35** by default. This cutoff was calibrated on English, German and paraphrased queries against the demo data. `min_score` overrides the cutoff and is clamped to 0–1. Use `min_score: 0` (CLI `--min-score 0`) to get raw ranked matches. `limit` caps the number of hits after filtering. An empty array is valid. Use `get_outline` to browse.
 

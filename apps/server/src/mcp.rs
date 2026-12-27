@@ -24,17 +24,12 @@ use crate::{
     writes::{self, PARENTS, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "Goals, projects, tasks and routines are tickets. The hierarchy is Goal > Project > Task > Step. Projects can nest, projects and tasks can have no parent, and routines belong to a goal or project. Pinning a step puts it in Focus. Pinning a task puts it on the Board and moves it from backlog to todo. New projects and tasks start in backlog status, and the Backlog lists only those still in it. Every ticket has a key such as G-1, P-2, T-3 or R-4, which people read in the app, and every tool names tickets by key: key, task_key, parent_key, parent, root, keys and link ends. Steps, comments, links, environments and backlog lists are named by their id, a UUID. Put a key in a search query to get that ticket first. Use search or get_outline first to find where things belong before creating. Tickets can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
+const INSTRUCTIONS: &str = "Goals, tasks and routines are tickets. The hierarchy is Goal > Task > Step, and tasks nest: a task can have child tasks at any depth as well as its own steps, and can stand without a goal. Goals can sit under goals. Routines belong to a goal or a task. Use create_child, attach_child and detach_parent to build and change the tree. Pinning a step puts it in Focus. Pinning a task puts it on the Board and moves it from backlog to todo. New tasks start in backlog status, and the Backlog lists only those still in it, leaving out a task whose parent task is also in backlog. Every ticket has a key such as G-1, T-2 or R-3, which people read in the app, and every tool names tickets by key: key, task_key, parent_key, parent, root, keys and link ends. Steps, comments, links, environments and backlog lists are named by their id, a UUID. Put a key in a search query to get that ticket first. Use search or get_outline first to find where things belong before creating. Tickets can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
 const UPDATES: &[(&str, Kind, &str)] = &[
     (
         "update_goal",
         Kind::Goal,
         "Patch a goal's name, description, status, sidebar pin, labels or spaces.",
-    ),
-    (
-        "update_project",
-        Kind::Project,
-        "Patch a project. Use a key for its parent (null for none) or backlog_list_id to append to a list (null for general).",
     ),
     (
         "update_task",
@@ -75,11 +70,13 @@ fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
         "get_version" | "get_focus" | "get_backlog" | "list_goals" | "list_routines"
         | "list_environments" | "get_item" | "search_tasks" | "list_comments" | "search"
         | "get_outline" | "get_hierarchy" | "list_spaces" => (true, false, true),
-        "create_goal" | "create_project" | "create_task" | "create_routine" | "add_step"
+        "create_goal" | "create_task" | "create_child" | "create_routine" | "add_step"
         | "add_steps" | "add_comment" => (false, false, false),
         "add_link" => (false, false, true),
-        "update_goal" | "update_project" | "update_task" | "update_routine" | "update_step"
-        | "edit_comment" | "tick_routine" | "reorder_children" => (false, false, true),
+        "update_goal" | "update_task" | "update_routine" | "update_step" | "edit_comment"
+        | "tick_routine" | "reorder_children" | "attach_child" | "detach_parent" => {
+            (false, false, true)
+        }
         "delete_item" | "delete_step" | "delete_comment" | "delete_link" => (false, true, true),
         _ => panic!("missing annotations for {name}"),
     };
@@ -118,6 +115,20 @@ fn with(mut schema: Value, field: &str, description: &str) -> Value {
     schema
 }
 
+/// create_task's schema with a required parent_key in place of parent.
+fn child_schema() -> Value {
+    let mut schema = entity_schema(Kind::Task, true);
+    schema["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("parent");
+    with(
+        schema,
+        "parent_key",
+        "The parent goal's or task's key, such as T-2.",
+    )
+}
+
 fn key_schema() -> Value {
     with(object_schema(json!({}), &[]), "key", KEY)
 }
@@ -149,7 +160,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_backlog",
-            "List projects and tasks in backlog status, in the general backlog and each named list, in display order.",
+            "List tasks in backlog status, in the general backlog and each named list, in display order. A task whose parent task is also in backlog is left out; its parent's row stands for it.",
             object_schema(json!({ "space": space }), &[]),
         ),
         tool(
@@ -174,7 +185,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_item",
-            "Get a goal, project, task or routine by key (such as T-3) with its details, including spaces (its own), effective_spaces (its own plus every ancestor's), breadcrumb, goal or project children (in their manual order), task steps or routine history. Tickets list their links as {id, type, label, item}, where type and label read from this ticket's side (blocked_by: \"is blocked by\" item). A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
+            "Get a goal, task or routine by key (such as T-3) with its details, including spaces (its own), effective_spaces (its own plus every ancestor's), breadcrumb, children of a goal or task (in their manual order, child tasks with their own children), task steps or routine history. A task's progress counts its own steps plus a unit per child task that isn't cancelled: a done child counts as complete, an empty one as one open unit; a goal's counts its child goals and tasks the same way. Tickets list their links as {id, type, label, item}, where type and label read from this ticket's side (blocked_by: \"is blocked by\" item). A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
             key_schema(),
         ),
         tool(
@@ -184,7 +195,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "search",
-            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, projects, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. A key such as T-3 in the query returns that ticket first, with exact: true and score 1, whatever the other filters; this works even while semantic search is disabled or warming up. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, key (tickets) or id (steps and comments), name (text for steps and comments), status, path ({kind, key, name} from the root goal, or the root project when there is no goal, down to the direct parent), spaces (effective: the hit's own plus every ancestor's) and score; comments also carry their parent ticket. Done, cancelled and accomplished tickets, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
+            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. A key such as T-3 in the query returns that ticket first, with exact: true and score 1, whatever the other filters; this works even while semantic search is disabled or warming up. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, key (tickets) or id (steps and comments), name (text for steps and comments), status, path ({kind, key, name} from the root ticket down to the direct parent), spaces (effective: the hit's own plus every ancestor's) and score; comments also carry their parent ticket. Done, cancelled and accomplished tickets, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
             object_schema(
                 json!({
                     "query": { "type": "string" },
@@ -199,7 +210,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "get_outline",
-            "Get the whole hierarchy, or the subtree under the ticket key root, as compact indented text with children in their manual order. Lines are indented two spaces per level. Tickets read <key> <name> [status], such as T-19 Register for telc [todo]; routines add their schedule, as in R-56 Stretch (every day) [building]; steps read S <id> <text> [status]. Projects (with their subtrees), then tasks and routines without a parent are listed under \"No goal\". steps adds steps under tasks. Done, cancelled and accomplished tickets and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: a ticket that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
+            "Get the whole hierarchy, or the subtree under the ticket key root, as compact indented text with children in their manual order. Lines are indented two spaces per level. Tickets read <key> <name> [status], such as T-19 Register for telc [todo]; routines add their schedule, as in R-56 Stretch (every day) [building]; steps read S <id> <text> [status]. Tasks (with their subtrees) and routines without a parent are listed under \"No goal\". steps adds steps under tasks, after their child tickets. Done, cancelled and accomplished tickets and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: a ticket that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
             object_schema(
                 json!({
                     "include_done": { "type": "boolean", "default": false },
@@ -224,18 +235,32 @@ fn tools() -> Vec<Tool> {
             entity_schema(Kind::Goal, true),
         ),
         tool(
-            "create_project",
-            "Create a project under a goal or another project given by its key in parent, or with parent null or omitted for a project without a goal. Status defaults to backlog. An optional backlog_list_id drops it into a backlog list.",
-            entity_schema(Kind::Project, true),
-        ),
-        tool(
             "create_task",
-            "Create a task with an optional deadline (YYYY-MM-DD) and backlog list. Status defaults to backlog, or todo when pinned. Set parent to a goal's or project's key, or null for a standalone task.",
+            "Create a task with an optional deadline (YYYY-MM-DD) and backlog list. Status defaults to backlog, or todo when pinned. Set parent to a goal's or task's key, or null for a standalone task.",
             entity_schema(Kind::Task, true),
         ),
         tool(
+            "create_child",
+            "Create a task under the goal or task parent_key names, at the end of its children. Takes the same fields as create_task except parent.",
+            child_schema(),
+        ),
+        tool(
+            "attach_child",
+            "Move the ticket key names under the ticket parent_key names, at the end of its children. A goal's parent must be a goal; a task's or routine's a goal or a task. A ticket can't move under itself or its own descendants.",
+            with(
+                key_schema(),
+                "parent_key",
+                "The new parent's key, such as T-2.",
+            ),
+        ),
+        tool(
+            "detach_parent",
+            "Make the ticket key names top-level, with no parent. Routines always need a parent, so move one with attach_child instead.",
+            key_schema(),
+        ),
+        tool(
             "create_routine",
-            "Create a routine under a goal or project given by its key in parent. Status defaults to building. An optional schedule uses ISO weekdays and a YYYY-MM-DD anchor date.",
+            "Create a routine under a goal or task given by its key in parent. Status defaults to building. An optional schedule uses ISO weekdays and a YYYY-MM-DD anchor date.",
             entity_schema(Kind::Routine, true),
         ),
         tool(
@@ -292,10 +317,10 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "reorder_children",
-            "Set the manual order of a goal's or project's direct children. Name the parent by parent_key and list the key of every child project, task and routine exactly once, in the new order.",
+            "Set the manual order of a goal's or task's direct children. Name the parent by parent_key and list each child of the kinds you want to reorder exactly once, in the new order. Children of omitted kinds keep their slots. A task's steps keep their own order.",
             object_schema(
                 json!({
-                    "parent_key": { "type": "string", "description": "The goal's or project's key, such as P-2." },
+                    "parent_key": { "type": "string", "description": "The goal's or task's key, such as T-2." },
                     "keys": { "type": "array", "items": { "type": "string" } },
                 }),
                 &["parent_key", "keys"],
@@ -494,9 +519,32 @@ impl Mcp {
                 (search::hierarchy(pool, Some(ticket.kind), &ticket.id).await).map(Value::String)
             }
             "create_goal" => writes::create(pool, Kind::Goal, args).await,
-            "create_project" => writes::create(pool, Kind::Project, args).await,
             "create_task" => writes::create(pool, Kind::Task, args).await,
             "create_routine" => writes::create(pool, Kind::Routine, args).await,
+            "create_child" => {
+                let parent = take(&mut args, "parent_key", "a key such as T-2")?;
+                if args.get("parent").is_some() {
+                    return Err(Error::invalid("Unknown field parent; use parent_key"));
+                }
+                args["parent"] = json!(parent);
+                writes::create(pool, Kind::Task, args).await
+            }
+            "attach_child" | "detach_parent" => {
+                let ticket = self.ticket(&mut args, "key", name, TICKETS).await?;
+                let parent = if name == "attach_child" {
+                    json!(take(&mut args, "parent_key", "a key such as T-2")?)
+                } else if ticket.kind == Kind::Routine {
+                    return Err(Error::invalid(
+                        "Routines need a parent; use attach_child to move one instead",
+                    ));
+                } else {
+                    Value::Null
+                };
+                if let Some(field) = args.as_object().and_then(|args| args.keys().next()) {
+                    return Err(Error::invalid(format!("Unknown field {field}")));
+                }
+                writes::update(pool, ticket.kind, &ticket.id, json!({ "parent": parent })).await
+            }
             "add_step" => {
                 let task = self
                     .ticket(&mut args, "task_key", name, &[Kind::Task])
@@ -700,8 +748,8 @@ mod tests {
         ];
         let additive = [
             "create_goal",
-            "create_project",
             "create_task",
+            "create_child",
             "create_routine",
             "add_step",
             "add_steps",
@@ -709,13 +757,14 @@ mod tests {
         ];
         let modifying = [
             "update_goal",
-            "update_project",
             "update_task",
             "update_routine",
             "update_step",
             "edit_comment",
             "tick_routine",
             "reorder_children",
+            "attach_child",
+            "detach_parent",
             "add_link",
         ];
         let destructive = [
@@ -724,7 +773,7 @@ mod tests {
             "delete_comment",
             "delete_link",
         ];
-        assert_eq!(tools.len(), 33);
+        assert_eq!(tools.len(), 34);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             let annotations = &tool["annotations"];
@@ -766,9 +815,10 @@ mod tests {
                 "{}",
                 tool.name
             );
-            let expected = ["goal", "project", "task", "routine"].iter().any(|kind| {
-                tool.name == format!("create_{kind}") || tool.name == format!("update_{kind}")
-            });
+            let expected = tool.name == "create_child"
+                || ["goal", "task", "routine"].iter().any(|kind| {
+                    tool.name == format!("create_{kind}") || tool.name == format!("update_{kind}")
+                });
             assert_eq!(has_labels, expected, "{}", tool.name);
         }
     }
@@ -890,11 +940,11 @@ mod tests {
         assert_eq!(goal["labels"], json!(["Health"]), "first-seen casing wins");
         assert!(goal.get("color").is_none());
         call(
-            "create_project",
+            "create_task",
             json!({ "name": "Project", "parent": "G-2", "labels": ["paperwork"] }),
         )
         .await
-        .unwrap(); // P-3
+        .unwrap(); // T-3
         let routine = call(
             "create_routine",
             json!({ "name": "R", "parent": "G-2", "labels": ["health"] }),
@@ -935,8 +985,8 @@ mod tests {
             .unwrap();
         assert_eq!(labels, ["Health", "paperwork"], "unused labels are dropped");
 
-        let deleted = call("delete_item", json!({ "key": "p-3" })).await.unwrap();
-        assert_eq!(deleted, json!({ "key": "P-3", "deleted": true }));
+        let deleted = call("delete_item", json!({ "key": "t-3" })).await.unwrap();
+        assert_eq!(deleted, json!({ "key": "T-3", "deleted": true }));
         assert_eq!(
             pages::search_labels(pool, "pap", None).await.unwrap(),
             json!([])
@@ -970,15 +1020,12 @@ mod tests {
         .await
         .unwrap(); // G-1
         assert_eq!(goal["spaces"], json!(["Home-lab"]));
-        call(
-            "create_project",
-            json!({ "name": "Proxy", "parent": "G-1" }),
-        )
-        .await
-        .unwrap(); // P-2
+        call("create_task", json!({ "name": "Proxy", "parent": "G-1" }))
+            .await
+            .unwrap(); // T-2
         let task = call(
-            "create_task",
-            json!({ "name": "Launcher icons", "parent": "P-2", "spaces": ["android", "HOME-LAB"] }),
+            "create_child",
+            json!({ "name": "Launcher icons", "parent_key": "T-2", "spaces": ["android", "HOME-LAB"] }),
         )
         .await
         .unwrap(); // T-3
@@ -1003,7 +1050,7 @@ mod tests {
 
         let item = call("get_item", json!({ "key": "T-3" })).await.unwrap();
         assert_eq!(item["effective_spaces"], json!(["android", "Home-lab"]));
-        let item = call("get_item", json!({ "key": "P-2" })).await.unwrap();
+        let item = call("get_item", json!({ "key": "T-2" })).await.unwrap();
         assert_eq!(item["spaces"], json!([]));
         assert_eq!(item["effective_spaces"], json!(["Home-lab"]));
         assert_eq!(item["inherited_spaces"][0]["from"]["key"], "G-1");
@@ -1028,13 +1075,16 @@ mod tests {
         let tasks = call("search_tasks", json!({ "q": "", "space": "home lab" }))
             .await
             .unwrap();
-        assert_eq!(names(tasks), ["Launcher icons"]);
+        let mut tasks = names(tasks);
+        tasks.sort();
+        assert_eq!(tasks, ["Launcher icons", "Proxy"]);
         let backlog = call("get_backlog", json!({ "space": "home-lab" }))
             .await
             .unwrap();
         assert_eq!(
             names(backlog["general"].clone()),
-            ["Proxy", "Launcher icons"]
+            ["Proxy"],
+            "the parent's row stands for its backlog child"
         );
 
         call("update_task", json!({ "key": "T-4", "spaces": [] }))
@@ -1060,9 +1110,9 @@ mod tests {
         let mcp = mcp().await;
         let call = async |name: &str, args: Value| mcp.call(name, args).await;
         call("create_goal", json!({ "name": "G" })).await.unwrap(); // G-1
-        call("create_project", json!({ "name": "P", "parent": "G-1" }))
+        call("create_task", json!({ "name": "P", "parent": "G-1" }))
             .await
-            .unwrap(); // P-2
+            .unwrap(); // T-2
         call("create_task", json!({ "name": "T", "parent": "G-1" }))
             .await
             .unwrap(); // T-3
@@ -1079,33 +1129,34 @@ mod tests {
         };
         assert_eq!(
             keys("G-1").await,
-            ["P-2", "T-3", "R-4"],
+            ["T-2", "T-3", "R-4"],
             "new tickets go at the end"
         );
 
-        let args = json!({ "parent_key": "g-1", "keys": ["R-4", "t-3", "P-2"] });
+        let args = json!({ "parent_key": "g-1", "keys": ["R-4", "t-3", "T-2"] });
         let result = call("reorder_children", args.clone()).await.unwrap();
         assert_eq!(
             result["children"][0],
             json!({ "kind": "routine", "key": "R-4", "name": "R" })
         );
         call("reorder_children", args).await.unwrap();
-        assert_eq!(keys("G-1").await, ["R-4", "T-3", "P-2"]);
+        assert_eq!(keys("G-1").await, ["R-4", "T-3", "T-2"]);
         call("create_task", json!({ "name": "Later", "parent": "G-1" }))
             .await
             .unwrap(); // T-5
-        assert_eq!(keys("G-1").await, ["R-4", "T-3", "P-2", "T-5"]);
+        assert_eq!(keys("G-1").await, ["R-4", "T-3", "T-2", "T-5"]);
 
-        // Moving a task into the project appends it there and drops it from the goal.
-        call("create_task", json!({ "name": "Sub", "parent": "P-2" }))
+        // Moving a task under another task appends it there and drops it from the goal.
+        call("create_task", json!({ "name": "Sub", "parent": "T-2" }))
             .await
             .unwrap(); // T-6
-        call("update_task", json!({ "key": "T-5", "parent": "P-2" }))
+        call("update_task", json!({ "key": "T-5", "parent": "T-2" }))
             .await
             .unwrap();
-        assert_eq!(keys("P-2").await, ["T-6", "T-5"]);
+        assert_eq!(keys("T-2").await, ["T-6", "T-5"]);
 
-        let every = "keys must contain every child of the goal exactly once";
+        let every =
+            "keys must contain every child of the goal for the submitted kinds exactly once";
         for (keys, message) in [
             (json!(["T-3"]), every),
             (json!(["R-4", "T-3", "T-3"]), every),
@@ -1121,15 +1172,22 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.1, message);
         }
+        call(
+            "reorder_children",
+            json!({ "parent_key": "t-2", "keys": ["T-5", "T-6"] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(keys("T-2").await, ["T-5", "T-6"]);
         let error = call(
             "reorder_children",
-            json!({ "parent_key": "T-3", "keys": [] }),
+            json!({ "parent_key": "R-4", "keys": [] }),
         )
         .await
         .unwrap_err();
         assert_eq!(
             error.1,
-            "T-3 is a task, but parent_key needs a goal or project"
+            "R-4 is a routine, but parent_key needs a goal or task"
         );
     }
 
@@ -1209,24 +1267,24 @@ mod tests {
             error.unwrap_err().1,
             "G-1 is a goal, but update_task needs a task"
         );
-        let project = call("create_project", json!({ "name": "P", "parent": "G-1" }))
+        let task = call("create_task", json!({ "name": "P", "parent": "G-1" }))
             .await
-            .unwrap();
-        assert_eq!(project["parent"], json!({ "kind": "goal", "key": "G-1" }));
-        let error = call("create_task", json!({ "name": "X", "parent": "T-3" })).await;
+            .unwrap(); // T-4
+        assert_eq!(task["parent"], json!({ "kind": "goal", "key": "G-1" }));
+        let error = call("create_task", json!({ "name": "X", "parent": "R-2" })).await;
         assert_eq!(
             error.unwrap_err().1,
-            "T-3 is a task, but parent needs a goal or project"
+            "R-2 is a routine, but parent needs a goal or task"
         );
 
         let step = call("add_step", json!({ "task_key": "t-3", "text": "S" }))
             .await
             .unwrap();
         assert_eq!(step["task_key"], "T-3");
-        let error = call("add_step", json!({ "task_key": "P-4", "text": "S" })).await;
+        let error = call("add_step", json!({ "task_key": "G-1", "text": "S" })).await;
         assert_eq!(
             error.unwrap_err().1,
-            "P-4 is a project, but add_step needs a task"
+            "G-1 is a goal, but add_step needs a task"
         );
         call("create_task", json!({ "name": "Other" }))
             .await
@@ -1258,7 +1316,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.1,
-            "G-1 has 1 project, 1 task, 1 routine; move or delete them first"
+            "G-1 has 2 tasks, 1 routine; move or delete them first"
         );
         let deleted = call("delete_item", json!({ "key": "R-2" })).await.unwrap();
         assert_eq!(deleted, json!({ "key": "R-2", "deleted": true }));
@@ -1267,65 +1325,175 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn projects_and_goals_can_move_in_and_out_of_parents() {
+    async fn hierarchy_tools_build_and_change_the_tree() {
         let mcp = mcp().await;
         let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let error = async |name: &str, args: Value| call(name, args).await.unwrap_err().1;
         call("create_goal", json!({ "name": "G" })).await.unwrap(); // G-1
-        let project = call("create_project", json!({ "name": "Spring cleaning" }))
+        let parent = call("create_task", json!({ "name": "Spring cleaning" }))
             .await
-            .unwrap(); // P-2
-        assert_eq!(project["parent"], Value::Null);
-        call(
-            "create_task",
-            json!({ "name": "Wash the windows", "parent": "P-2" }),
+            .unwrap(); // T-2
+        assert_eq!(parent["parent"], Value::Null);
+        let child = call(
+            "create_child",
+            json!({ "parent_key": "t-2", "name": "Wash the windows", "status": "todo" }),
         )
         .await
         .unwrap(); // T-3
+        assert_eq!(child["parent"], json!({ "kind": "task", "key": "T-2" }));
+        call(
+            "create_child",
+            json!({ "parent_key": "T-3", "name": "Buckets" }),
+        )
+        .await
+        .unwrap(); // T-4
         call("create_task", json!({ "name": "Loose" }))
             .await
-            .unwrap(); // T-4
-        let outline = call("get_outline", json!({})).await.unwrap();
+            .unwrap(); // T-5
+        call(
+            "create_routine",
+            json!({ "name": "Air out", "parent": "T-2" }),
+        )
+        .await
+        .unwrap(); // R-6
+        call(
+            "add_step",
+            json!({ "task_key": "T-3", "text": "Rinse", "status": "done" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            error("create_child", json!({ "parent_key": "R-6", "name": "X" })).await,
+            "R-6 is a routine, but parent needs a goal or task"
+        );
+        assert_eq!(
+            error(
+                "create_child",
+                json!({ "parent_key": "T-2", "parent": "G-1", "name": "X" })
+            )
+            .await,
+            "Unknown field parent; use parent_key"
+        );
+
+        let outline = call("get_outline", json!({ "steps": true })).await.unwrap();
+        let step = &call("get_item", json!({ "key": "T-3" })).await.unwrap()["steps"][0]["id"];
         assert_eq!(
             outline,
             json!(
-                "G-1 G [backlog]\nNo goal\n  P-2 Spring cleaning [backlog]\n    T-3 Wash the windows [backlog]\n  T-4 Loose [backlog]\n"
+                "G-1 G [backlog]\nNo goal\n  T-2 Spring cleaning [backlog]\n    T-3 Wash the windows [todo]\n      T-4 Buckets [backlog]\n    R-6 Air out (every day) [building]\n  T-5 Loose [backlog]\n"
             )
         );
-        let hierarchy = call("get_hierarchy", json!({ "key": "T-3" }))
+        let outline = call(
+            "get_outline",
+            json!({ "steps": true, "include_done": true, "root": "T-3" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outline,
+            json!(format!(
+                "T-3 Wash the windows [todo]\n  T-4 Buckets [backlog]\n  S {} Rinse [done]\n",
+                step.as_str().unwrap()
+            ))
+        );
+        let hierarchy = call("get_hierarchy", json!({ "key": "T-4" }))
             .await
             .unwrap();
         assert_eq!(
             hierarchy,
-            json!("P-2 Spring cleaning [backlog]\n  T-3 Wash the windows [backlog]")
+            json!(
+                "T-2 Spring cleaning [backlog]\n  T-3 Wash the windows [todo]\n    T-4 Buckets [backlog]"
+            )
         );
-        let subtree = call("get_outline", json!({ "root": "P-2" })).await.unwrap();
-        assert_eq!(
-            subtree,
-            json!("P-2 Spring cleaning [backlog]\n  T-3 Wash the windows [backlog]\n")
-        );
+        // T-3: its done step plus T-4, empty, as one open unit. T-2 counts T-3's roll-up.
+        let item = call("get_item", json!({ "key": "T-2" })).await.unwrap();
+        assert_eq!(item["progress"], json!({ "done": 1, "total": 2 }));
+        assert_eq!(item["children"][0]["children"][0]["key"], "T-4");
+        let goals = call("list_goals", json!({})).await.unwrap();
+        assert_eq!(goals["no_goal"].as_array().unwrap().len(), 1);
+        assert_eq!(goals["no_goal"][0]["key"], "T-2");
+        // T-3 is todo, so its backlog child shows; T-2's own backlog child T-3 isn't in backlog.
+        let backlog = call("get_backlog", json!({})).await.unwrap();
+        let keys = (backlog["general"].as_array().unwrap().iter())
+            .map(|row| row["key"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["T-2", "T-4", "T-5"]);
 
-        let moved = call("update_project", json!({ "key": "P-2", "parent": "G-1" }))
+        // attach_child applies the parent rules and refuses cycles, direct and indirect.
+        let cycle = "A ticket cannot be its own ancestor";
+        for (key, parent) in [
+            ("T-2", "T-2"),
+            ("T-2", "T-3"),
+            ("T-2", "T-4"),
+            ("T-3", "T-4"),
+        ] {
+            let args = json!({ "key": key, "parent_key": parent });
+            assert_eq!(
+                error("attach_child", args).await,
+                cycle,
+                "{key} under {parent}"
+            );
+        }
+        assert_eq!(
+            error("attach_child", json!({ "key": "G-1", "parent_key": "T-2" })).await,
+            "T-2 is a task, but parent needs a goal"
+        );
+        assert_eq!(
+            error("attach_child", json!({ "key": "T-5", "parent_key": "R-6" })).await,
+            "R-6 is a routine, but parent needs a goal or task"
+        );
+        assert_eq!(
+            error("attach_child", json!({ "key": "T-5" })).await,
+            "parent_key is required"
+        );
+        let moved = call("attach_child", json!({ "key": "t-2", "parent_key": "G-1" }))
             .await
             .unwrap();
         assert_eq!(moved["parent"], json!({ "kind": "goal", "key": "G-1" }));
-        let moved = call("update_project", json!({ "key": "P-2", "parent": null }))
+        let moved = call("attach_child", json!({ "key": "R-6", "parent_key": "T-5" }))
             .await
             .unwrap();
-        assert_eq!(moved["parent"], Value::Null);
-        let item = call("get_item", json!({ "key": "P-2" })).await.unwrap();
-        assert_eq!(item["breadcrumb"], json!([]));
-        assert_eq!(item["progress"], json!({ "done": 0, "total": 1 }));
-        let goals = call("list_goals", json!({})).await.unwrap();
-        assert_eq!(goals["no_goal"][0]["name"], "Spring cleaning");
-        let error = call("update_project", json!({ "key": "P-2", "parent": "P-2" }))
+        assert_eq!(moved["parent"], json!({ "kind": "task", "key": "T-5" }));
+        call("create_goal", json!({ "name": "Sub", "parent": "G-1" }))
             .await
-            .unwrap_err();
-        assert_eq!(error.1, "A ticket cannot be its own ancestor");
-        // Goals may have a parent in the API; only the web app keeps them at the top.
-        let goal = call("create_goal", json!({ "name": "Sub", "parent": "G-1" }))
+            .unwrap(); // G-7
+        assert_eq!(
+            error("attach_child", json!({ "key": "G-1", "parent_key": "G-7" })).await,
+            cycle
+        );
+        let item = call("get_item", json!({ "key": "T-4" })).await.unwrap();
+        assert_eq!(
+            (item["breadcrumb"].as_array().unwrap().iter())
+                .map(|c| c["key"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["G-1", "T-2", "T-3"]
+        );
+
+        // detach_parent makes a ticket top-level; routines always keep a parent.
+        let detached = call("detach_parent", json!({ "key": "T-3" }))
             .await
             .unwrap();
-        assert_eq!(goal["parent"], json!({ "kind": "goal", "key": "G-1" }));
+        assert_eq!(detached["parent"], Value::Null);
+        let detached = call("detach_parent", json!({ "key": "G-7" }))
+            .await
+            .unwrap();
+        assert_eq!(detached["parent"], Value::Null);
+        assert_eq!(
+            error("detach_parent", json!({ "key": "R-6" })).await,
+            "Routines need a parent; use attach_child to move one instead"
+        );
+        assert_eq!(
+            error(
+                "detach_parent",
+                json!({ "key": "T-3", "parent_key": "G-1" })
+            )
+            .await,
+            "Unknown field parent_key"
+        );
+        assert_eq!(
+            error("delete_item", json!({ "key": "T-3" })).await,
+            "T-3 has 1 task; move or delete them first"
+        );
     }
 
     #[test]

@@ -9,7 +9,6 @@ import {
   KindIcon,
   LabelChips,
   SpaceChips,
-  StatusBadge,
   StatusSelect,
   StepSegments,
 } from "@/components"
@@ -85,80 +84,21 @@ export function BoardColumn({
         {columnLabels[column.id]}
         <ColumnCount count={column.task_count} />
       </h2>
-      {column.items.map((item) =>
-        item.kind === "task" ? (
-          <TaskCard
-            key={`task-${item.task.key}`}
-            task={item.task}
-            crumbs={item.breadcrumb}
-            today={today}
-            statuses={statuses}
-            changeStatus={changeStatus}
-            hidden={item.task.key === hiddenTask}
-          />
-        ) : (
-          <ProjectCard
-            key={`project-${item.project.key}`}
-            item={item}
-            today={today}
-            statuses={statuses}
-            changeStatus={changeStatus}
-            hiddenTask={hiddenTask}
-          />
-        )
-      )}
+      {column.items.map((item) => (
+        <TaskCard
+          key={`task-${item.task.key}`}
+          task={item.task}
+          crumbs={item.breadcrumb}
+          today={today}
+          statuses={statuses}
+          changeStatus={changeStatus}
+          hidden={item.task.key === hiddenTask}
+        />
+      ))}
       {!column.items.length && (
         <p className="px-2 py-4 text-sm text-muted-foreground">No tasks</p>
       )}
     </section>
-  )
-}
-
-function ProjectCard({
-  item,
-  today,
-  statuses,
-  changeStatus,
-  hiddenTask,
-}: {
-  item: Extract<Board["columns"][number]["items"][number], { kind: "project" }>
-  today: DateStr
-  statuses: readonly TaskStatus[]
-  changeStatus: (status: TaskStatus, taskKey: string) => void
-  hiddenTask?: string
-}) {
-  const [tasks] = useListMotion()
-  return (
-    <div
-      ref={tasks}
-      className="space-y-2 rounded-xl border border-primary/25 bg-primary/7 p-2"
-    >
-      <div className="space-y-0.5 px-0.5">
-        <div className="flex flex-wrap items-center justify-between gap-1">
-          <Link
-            to="/projects/$projectId"
-            params={{ projectId: item.project.key }}
-            className="flex min-w-0 items-center gap-1.5 text-sm font-semibold wrap-anywhere hover:underline"
-          >
-            <KindIcon kind="project" />
-            <ItemKey value={item.project.key} />
-            {item.project.name}
-          </Link>
-          <StatusBadge status={item.project.status} />
-        </div>
-        <Breadcrumb items={item.breadcrumb} />
-      </div>
-      {item.tasks.map((task) => (
-        <TaskCard
-          key={task.key}
-          task={task}
-          today={today}
-          statuses={statuses}
-          changeStatus={changeStatus}
-          hidden={task.key === hiddenTask}
-        />
-      ))}
-    </div>
   )
 }
 
@@ -210,7 +150,7 @@ function TaskCard({
         (crumbs.length ? (
           <Breadcrumb items={crumbs} />
         ) : (
-          <p className="text-xs text-muted-foreground">No goal or project</p>
+          <p className="text-xs text-muted-foreground">No parent</p>
         ))}
       <div className="flex items-start gap-1.5">
         <KindIcon kind="task" className="mt-0.5 shrink-0" />
@@ -260,7 +200,7 @@ function TaskCard({
           />
         </span>
         <StepSegments statuses={task.step_statuses} />
-        <span title="Steps complete">
+        <span title="Steps and subtasks complete">
           {task.progress.done}/{task.progress.total}
         </span>
         <span className="inline-flex items-center gap-0.5" title="Comments">

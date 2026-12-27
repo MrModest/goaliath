@@ -19,14 +19,14 @@ import { ItemKey } from "./item-key"
 import { KindIcon } from "./kind-icon"
 
 /** What the trigger shows: a breadcrumb crumb or a picked option. */
-export interface ParentChoice<K extends TicketKind = "goal" | "project"> {
+export interface ParentChoice<K extends TicketKind = "goal" | "task"> {
   kind: K
   key: Key
   name: string
 }
 
-const plurals = { goal: "Goals", project: "Projects", task: "Tasks", routine: "Routines" }
-/** "goals, projects and tasks" */
+const plurals = { goal: "Goals", task: "Tasks", routine: "Routines" }
+/** "goals, tasks and routines" */
 const kindList = (kinds: readonly TicketKind[]) =>
   kinds
     .map((kind) => plurals[kind].toLowerCase())
@@ -38,16 +38,17 @@ const none = { kind: "none", key: "", name: "No parent", path: "" } as const
 
 const same = (a: { key: Key } | null, b: { key: Key } | null) => a?.key === b?.key
 
-/** Searchable ticket picker grouped by kind (Goals / Projects by default). */
-export function ParentPicker<K extends TicketKind = "goal" | "project">({
+/** Searchable ticket picker grouped by kind (Goals / Tasks by default). */
+export function ParentPicker<K extends TicketKind = "goal" | "task">({
   value,
   onChange,
-  kinds = ["goal", "project"] as K[],
+  kinds = ["goal", "task"] as K[],
   allowNone = false,
   linkTargets = false,
   exclude,
   disabled,
   label = "Parent",
+  placeholder,
   className,
 }: {
   value: ParentChoice<K> | null
@@ -60,6 +61,8 @@ export function ParentPicker<K extends TicketKind = "goal" | "project">({
   exclude?: Key
   disabled?: boolean
   label?: string
+  /** What the trigger shows with nothing picked. */
+  placeholder?: string
   className?: string
 }) {
   // Show the pick at once; the server's breadcrumb takes over when it changes.
@@ -131,12 +134,12 @@ export function ParentPicker<K extends TicketKind = "goal" | "project">({
           </>
         ) : (
           <span data-placeholder className="truncate">
-            {allowNone ? "No parent" : `Choose from ${names}`}
+            {placeholder ?? (allowNone ? "No parent" : `Choose from ${names}`)}
           </span>
         )}
       </ComboboxTrigger>
       <ComboboxContent className="w-[min(22rem,var(--available-width))]" aria-label={label}>
-        <ComboboxSearch placeholder={`Search ${names}, or a key like P-2…`} aria-label={`Search ${names}`} />
+        <ComboboxSearch placeholder={`Search ${names}, or a key like T-2…`} aria-label={`Search ${names}`} />
         <ComboboxEmpty>
           {results.isFetching || search.trim() !== query
             ? "Searching…"

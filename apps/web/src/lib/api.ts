@@ -61,15 +61,13 @@ function useRead<T, Wire = T>(
 
 // ---------- optimistic cache patching ----------
 
-type EntityKind = "goal" | "project" | "task" | "step" | "routine"
+type EntityKind = "goal" | "task" | "step" | "routine"
 type Json = Record<string, unknown>
 
 // Which entity an object under this key is. Objects with their own `kind` field (every ticket) override it.
 const keyKinds: Record<string, EntityKind> = {
   goal: "goal",
   goals: "goal",
-  project: "project",
-  projects: "project",
   task: "task",
   tasks: "task",
   routines: "routine",
@@ -150,54 +148,29 @@ const boardColumn: Record<Api.TaskStatus, Api.BoardColumnId> = {
   cancelled: "done_cancelled",
 }
 
-/** Move a task card to the column of its new status, keeping its project wrapper. */
+/** Move a task card to the column of its new status. */
 function moveOnBoard(board: Api.Board, taskKey: Api.ItemKey, status: Api.TaskStatus): Api.Board {
-  let card: Api.TaskSummary | undefined
-  let wrapper: Extract<Api.BoardItem, { kind: "project" }> | undefined
-  let crumbs: Api.Breadcrumb = []
+  let card: Api.BoardItem | undefined
   const target = boardColumn[status]
   const columns = board.columns.map((column) => {
-    const items = column.items.flatMap((item): Api.BoardItem[] => {
-      if (item.kind === "task") {
-        if (item.task.key !== taskKey) return [item]
-        card = item.task
-        crumbs = item.breadcrumb
-        return []
-      }
-      const task = item.tasks.find(({ key }) => key === taskKey)
-      if (!task) return [item]
-      card = task
-      wrapper = item
-      const tasks = item.tasks.filter(({ key }) => key !== taskKey)
-      return tasks.length ? [{ ...item, tasks }] : []
+    const items = column.items.filter((item) => {
+      if (item.task.key !== taskKey) return true
+      card = item
+      return false
     })
     return items.length === column.items.length
       ? column
       : { ...column, items, task_count: column.task_count - 1 }
   })
   if (!card) return board
-  const moved = { ...card, status }
+  const moved = { ...card, task: { ...card.task, status } }
   return {
     ...board,
-    columns: columns.map((column) => {
-      if (column.id !== target) return column
-      const host = wrapper
-      const existing =
-        host &&
-        column.items.find(
-          (item) => item.kind === "project" && item.project.key === host.project.key
-        )
-      const items: Api.BoardItem[] = !host
-        ? [...column.items, { kind: "task", task: moved, breadcrumb: crumbs }]
-        : existing
-          ? column.items.map((item) =>
-              item === existing && item.kind === "project"
-                ? { ...item, tasks: [...item.tasks, moved] }
-                : item
-            )
-          : [...column.items, { ...host, tasks: [moved] }]
-      return { ...column, items, task_count: column.task_count + 1 }
-    }),
+    columns: columns.map((column) =>
+      column.id !== target
+        ? column
+        : { ...column, items: [...column.items, moved], task_count: column.task_count + 1 }
+    ),
   }
 }
 
@@ -303,12 +276,6 @@ export function useGoals(enabled = true) {
 export function useGoal(key: Api.ItemKey) {
   return useRead<Api.GoalDetail>(ticketPath(key))
 }
-export function useProjects() {
-  return useRead<Api.ProjectOption[]>("/projects")
-}
-export function useProject(key: Api.ItemKey) {
-  return useRead<Api.ProjectDetail>(ticketPath(key))
-}
 export function useTaskSearch(q = "", enabled = true) {
   return useRead<Api.TaskOption[]>(withSearch("/tasks/search", { q }), enabled)
 }
@@ -328,14 +295,6 @@ export function useCreateGoal() {
 export function useUpdateGoal(key: Api.ItemKey) {
   return useWrite<Api.UpdateGoal, Api.Goal>("PATCH", ticketPath(key), {
     optimistic: optimisticUpdate("goal", key),
-  })
-}
-export function useCreateProject() {
-  return useCreateTicket<Api.CreateProject, Api.Project>("project")
-}
-export function useUpdateProject(key: Api.ItemKey) {
-  return useWrite<Api.UpdateProject, Api.Project>("PATCH", ticketPath(key), {
-    optimistic: optimisticUpdate("project", key),
   })
 }
 export function useCreateTask() {
@@ -373,6 +332,14 @@ export function useUpdateTaskStatus() {
     }
   )
 }
+/** Move the ticket `key` names under `parent`. */
+export function useAttachChild() {
+  return useWrite<{ key: Api.ItemKey; parent: Api.ItemKey }, Api.Task>(
+    "PATCH",
+    ({ key }) => ticketPath(key),
+    { body: ({ parent }) => ({ parent }) }
+  )
+}
 export function useCreateStep(taskKey: Api.ItemKey) {
   return useWrite<Api.CreateStep, Api.Step>("POST", `${ticketPath(taskKey)}/steps`)
 }
@@ -396,7 +363,7 @@ export function useReorderChildren() {
         // The parent's children can sit at the root of its own page or nested in an ancestor's tree.
         const walk = (nodes: Api.TreeNode[]): Api.TreeNode[] =>
           nodes.map((node) =>
-            node.kind !== "project"
+            node.kind !== "task"
               ? node
               : { ...node, children: node.key === parent ? order(node.children) : walk(node.children) }
           )
@@ -545,7 +512,7 @@ export function useParents(
 ) {
   const path = withSearch("/parents", {
     q,
-    kinds: options.kinds ?? "goal,project",
+    kinds: options.kinds ?? "goal,task",
     exclude: options.exclude,
     limit: 20,
   })

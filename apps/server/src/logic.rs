@@ -121,7 +121,7 @@ impl Calendar<'_> {
     }
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Progress {
     pub done: usize,
     pub total: usize,

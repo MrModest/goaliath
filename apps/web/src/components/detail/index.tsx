@@ -4,8 +4,9 @@ import { closestCenter, type CollisionDetection, DndContext, DragOverlay, type D
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Button } from "@workspace/ui/components/button"
 import { Breadcrumb, Comments, ItemKey, KindIcon, MarkdownEditor, PinButton, ProgressBar, StatusSelect, TicketLink, useTicketRoute } from "@/components"
+import { ParentPicker } from "@/components/parent-picker"
 import { OptionSelect } from "@/components/pickers"
-import { useCreateProject, useCreateRoutine, useCreateTask, useReorderChildren, useUpdateProject, useUpdateRoutine, useUpdateTask } from "@/lib/api"
+import { useAttachChild, useCreateRoutine, useCreateTask, useReorderChildren, useUpdateGoal, useUpdateRoutine, useUpdateTask } from "@/lib/api"
 import { DropLine, finalIndex, sortableEdge, type Edge } from "@/components/drag"
 import type { Breadcrumb as Crumbs, ItemKey as Key, TreeNode } from "@/lib/api-types"
 import { PanelEdge } from "@/components/panel-edge"
@@ -81,8 +82,8 @@ const siblingKeyboardCoordinates: KeyboardCoordinateGetter = (event, args) => {
   return sortableKeyboardCoordinates(event, { ...args, context: { ...args.context, droppableRects: siblingRects } })
 }
 
-/** `parent` is the key of the goal or project whose children these are. */
-export function Contents({ parent, nodes, folded = false }: { parent: Key; nodes: TreeNode[]; folded?: boolean }) {
+/** `parent` is the key of the goal or task whose children these are. */
+export function Contents({ parent, nodes, folded = false, empty = "Nothing here yet. Add a task or routine below." }: { parent: Key; nodes: TreeNode[]; folded?: boolean; empty?: string }) {
   const reorder = useReorderChildren()
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -93,7 +94,7 @@ export function Contents({ parent, nodes, folded = false }: { parent: Key; nodes
   const levels = new Map<string, { parent: Key; nodes: TreeNode[] }>()
   const index = (parent: Key, nodes: TreeNode[]) => {
     levels.set(parent, { parent, nodes })
-    for (const node of nodes) if (node.kind === "project") index(node.key, node.children)
+    for (const node of nodes) if (node.kind === "task") index(node.key, node.children)
   }
   index(parent, nodes)
 
@@ -145,7 +146,7 @@ export function Contents({ parent, nodes, folded = false }: { parent: Key; nodes
       </DragOverlay>
     </DndContext>
     {reorder.error && <p className="field-error" role="alert">{reorder.error.message}</p>}
-    {!nodes.length && <p className="empty-state">Nothing here yet. Add a task, project or routine below.</p>}
+    {!nodes.length && <p className="empty-state">{empty}</p>}
   </div>
 }
 
@@ -159,14 +160,15 @@ function Level({ nodes, ...props }: LevelProps) {
 
 function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nodes"> & { node: TreeNode }) {
   const [open, setOpen] = useState(!folded)
-  const project = useUpdateProject(node.key), task = useUpdateTask(node.key), routine = useUpdateRoutine(node.key)
+  const goal = useUpdateGoal(node.key), task = useUpdateTask(node.key), routine = useUpdateRoutine(node.key)
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } =
     useSortable({
       id: node.key,
       data: { parent, node },
       disabled: busy,
     })
-  const update = (patch: { pinned: boolean }) => node.kind === "project" ? project.mutate(patch) : node.kind === "task" ? task.mutate(patch) : routine.mutate(patch)
+  const update = { goal, task, routine }[node.kind]
+  const nested = node.kind === "task" && node.children.length > 0
   const done = node.status === "done" || node.status === "cancelled" || node.status === "accomplished"
   return <div ref={setNodeRef} className={`relative ${isDragging ? "drag-source" : ""}`}>
     <DropLine edge={drop?.id === node.key && drop.edge} />
@@ -182,8 +184,8 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
         >
           <GripVertical size={15} aria-hidden="true" />
         </button>
-        {node.kind === "project"
-          ? <button type="button" className="tree-toggle" aria-label={open ? "Collapse project" : "Expand project"} onClick={() => setOpen(!open)}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
+        {nested
+          ? <button type="button" className="tree-toggle" aria-label={open ? "Collapse task" : "Expand task"} onClick={() => setOpen(!open)}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button>
           : <span className="w-5 shrink-0" />}
         <KindIcon kind={node.kind} />
         <ItemKey value={node.key} />
@@ -194,27 +196,44 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
           {node.kind === "routine" && node.schedule_text && <span className="text-xs text-muted-foreground"> · {node.schedule_text}</span>}
         </span>
       </div>
-      <div>{node.kind === "project" ? <StatusSelect kind="project" status={node.status} onChange={status => project.mutate({ status })} /> : node.kind === "task" ? <StatusSelect kind="task" status={node.status} onChange={status => task.mutate({ status })} /> : <StatusSelect kind="routine" status={node.status} onChange={status => routine.mutate({ status })} />}</div>
+      <div>
+        {node.kind === "goal" && <StatusSelect kind="goal" status={node.status} onChange={status => goal.mutate({ status })} />}
+        {node.kind === "task" && <StatusSelect kind="task" status={node.status} onChange={status => task.mutate({ status })} />}
+        {node.kind === "routine" && <StatusSelect kind="routine" status={node.status} onChange={status => routine.mutate({ status })} />}
+      </div>
       <div className="max-md:hidden">{node.kind === "routine" ? <span className="text-xs text-muted-foreground">{node.streak} in a row</span> : <ProgressBar progress={node.progress} />}</div>
-      <div className="flex justify-center"><PinButton pinned={node.pinned} onChange={pinned => update({ pinned })} /></div>
+      <div className="flex justify-center"><PinButton pinned={node.pinned} onChange={pinned => update.mutate({ pinned })} /></div>
     </div>
-    {node.kind === "project" && open && <Level parent={node.key} nodes={node.children} depth={depth + 1} folded={folded} drop={drop} busy={busy} />}
+    {nested && open && <Level parent={node.key} nodes={node.children} depth={depth + 1} folded={folded} drop={drop} busy={busy} />}
   </div>
 }
 
-export function AddChild({ parent, allowRoutine = false }: { parent: Key; allowRoutine?: boolean }) {
+/** Adds a child task or routine under `parent`, or moves an existing task there. */
+export function AddChild({ parent }: { parent: Key }) {
   const [open, setOpen] = useState(false), [kind, setKind] = useState("task"), [name, setName] = useState(""), [error, setError] = useState("")
-  const task = useCreateTask(), project = useCreateProject(), routine = useCreateRoutine()
-  const busy = task.isPending || project.isPending || routine.isPending
+  const task = useCreateTask(), routine = useCreateRoutine(), attach = useAttachChild()
+  const busy = task.isPending || routine.isPending || attach.isPending
   const kinds = [
     { value: "task", label: "Task", icon: <KindIcon kind="task" size={14} /> },
-    { value: "project", label: "Project", icon: <KindIcon kind="project" size={14} /> },
-    ...(allowRoutine ? [{ value: "routine", label: "Routine", icon: <KindIcon kind="routine" size={14} /> }] : []),
+    { value: "routine", label: "Routine", icon: <KindIcon kind="routine" size={14} /> },
   ]
-  if (!open) return <button type="button" className="add-row" onClick={() => setOpen(true)}><Plus size={14} /> Add task, project{allowRoutine ? " or routine" : ""}</button>
+  if (!open) return <div className="flex flex-wrap items-center gap-3">
+    <button type="button" className="add-row" onClick={() => setOpen(true)}><Plus size={14} /> Add task or routine</button>
+    <ParentPicker
+      kinds={["task"]}
+      value={null}
+      exclude={parent}
+      label="Move a task here"
+      placeholder="Move a task here…"
+      disabled={busy}
+      className="w-56"
+      onChange={key => { if (key) attach.mutate({ key, parent }, { onSuccess: () => setError(""), onError: e => setError(e.message) }) }}
+    />
+    {error && <span className="field-error w-full" role="alert">{error}</span>}
+  </div>
   return <form className="flex flex-wrap items-center gap-2 py-3" onSubmit={async e => {
     e.preventDefault(); if (!name.trim() || busy) return
-    try { const body = { name: name.trim(), parent }; if (kind === "task") await task.mutateAsync(body); else if (kind === "project") await project.mutateAsync(body); else await routine.mutateAsync(body); setName(""); setError("") } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
+    try { const body = { name: name.trim(), parent }; if (kind === "task") await task.mutateAsync(body); else await routine.mutateAsync(body); setName(""); setError("") } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }}>
     <OptionSelect label="Kind" value={kind} options={kinds} onChange={setKind} className="w-32" />
     <input className="field-control min-w-48 flex-1" aria-label="Name" placeholder={`${kinds.find(k => k.value === kind)?.label} name`} value={name} onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === "Escape") setOpen(false) }} autoFocus required />

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use axum::http::StatusCode;
 use chrono::{NaiveDate, NaiveTime, SecondsFormat, Utc};
@@ -32,15 +32,6 @@ const GOAL_STATUSES: &[&str] = &[
     "done",
     "cancelled",
 ];
-const PROJECT_STATUSES: &[&str] = &[
-    "backlog",
-    "todo",
-    "in_progress",
-    "paused",
-    "blocked",
-    "done",
-    "cancelled",
-];
 const ROUTINE_STATUSES: &[&str] = &["backlog", "building", "paused", "accomplished", "failed"];
 const STEP_STATUSES: &[&str] = &["todo", "wip", "done", "skip"];
 const ENVIRONMENT_COLORS: &[&str] = &[
@@ -48,8 +39,18 @@ const ENVIRONMENT_COLORS: &[&str] = &[
 ];
 const ICON_PATTERN: &str = "^[A-Z][A-Za-z0-9]{1,40}$";
 pub const TICK_VALUES: &[&str] = &["success", "fail", "skip"];
-/// Kinds that can be a parent until parent rules change.
-pub const PARENTS: &[Kind] = &[Kind::Goal, Kind::Project];
+/// Kinds that can be a parent of some ticket.
+pub const PARENTS: &[Kind] = &[Kind::Goal, Kind::Task];
+
+/// The kinds a ticket of `kind` may have as its parent: a goal's parent is a goal, and a task's
+/// or routine's is a goal or a task.
+pub fn parents(kind: Kind) -> &'static [Kind] {
+    if kind == Kind::Goal {
+        &[Kind::Goal]
+    } else {
+        PARENTS
+    }
+}
 /// Columns stored in `routine_schedules` rather than `tickets`.
 const SCHEDULE: &[&str] = &["weekdays", "every_n_weeks", "anchor_date", "time"];
 
@@ -63,7 +64,7 @@ enum Input {
     Positive,
     Date,
     Time,
-    /// A goal's or project's key; stored as `parent_id`.
+    /// A goal's or task's key; stored as `parent_id`.
     Parent,
     /// A task's key; stored as the step's `ticket_id`.
     TaskKey,
@@ -82,7 +83,7 @@ impl Input {
             Self::Flag => "a boolean",
             Self::Integer => "an integer",
             Self::Positive => "a positive integer",
-            Self::Parent => "a key such as P-2",
+            Self::Parent => "a key such as T-2",
             Self::TaskKey => "a key such as T-3",
             Self::BacklogList => "a UUID",
             Self::Weekdays => "an array of integers from 1 to 7",
@@ -121,10 +122,6 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
     };
     let mut fields = match kind {
         Kind::Goal => vec![field("status", Choice(GOAL_STATUSES))],
-        Kind::Project => vec![
-            field("status", Choice(PROJECT_STATUSES)),
-            nullable("backlog_list_id", BacklogList),
-        ],
         Kind::Task => vec![
             field("status", Choice(ACTIVE_STATUSES)),
             nullable("backlog_list_id", BacklogList),
@@ -212,10 +209,13 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
             }
         };
         if let Some(description) = match field.name {
-            "parent" if field.nullable => Some(
-                "The parent goal's or project's key, such as P-2, or null to remove the parent.",
-            ),
-            "parent" => Some("The parent goal's or project's key, such as P-2."),
+            "parent" if field.nullable && kind == Kind::Goal => {
+                Some("The parent goal's key, such as G-1, or null to remove the parent.")
+            }
+            "parent" if field.nullable => {
+                Some("The parent goal's or task's key, such as T-2, or null to remove the parent.")
+            }
+            "parent" => Some("The parent goal's or task's key, such as T-2."),
             "due" | "deadline" | "anchor_date" => Some("Date in YYYY-MM-DD format."),
             "environment_ids" => {
                 Some("Replaces the whole set of environment ids. Send [] to clear it.")
@@ -474,7 +474,7 @@ async fn columns(
                 }
                 Input::Parent => {
                     let key = value.as_str().ok_or_else(invalid)?;
-                    let parent = resolve(conn, key, "parent", PARENTS).await?;
+                    let parent = resolve(conn, key, "parent", parents(kind)).await?;
                     if let Some(id) = id {
                         check_cycle(conn, &parent.id, id).await?;
                     }
@@ -747,7 +747,7 @@ pub async fn insert(
             let parent = parent.clone();
             columns.push(("position", json!(next_child_position(conn, &parent).await?)));
         }
-        if matches!(kind, Kind::Project | Kind::Task) {
+        if kind == Kind::Task {
             let list = list.and_then(|(_, list)| list.as_str().map(str::to_owned));
             let position = append_backlog(conn, list.as_deref()).await?;
             backlog = Some((list, position));
@@ -979,30 +979,42 @@ pub async fn reorder_steps(pool: &SqlitePool, task: &TicketRef, data: Value) -> 
     Ok(())
 }
 
-/// Sets the manual order of a ticket's direct children. `keys` must list every child exactly
-/// once.
+/// Reorders direct children of the submitted kinds within their existing slots.
 pub async fn reorder_children(pool: &SqlitePool, parent: &TicketRef, data: &Value) -> Result<()> {
     let keys: Vec<String> = argument(data, "keys", "an array of keys")?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let mut given = Vec::with_capacity(keys.len());
+    let mut kinds = HashSet::new();
     for key in &keys {
-        given.push(find_key(&mut tx, key).await?.id);
+        let child = find_key(&mut tx, key).await?;
+        kinds.insert(child.kind);
+        given.push(child.id);
     }
-    let mut existing: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM tickets WHERE parent_id = ?")
-            .bind(&parent.id)
-            .fetch_all(&mut *tx)
-            .await?;
-    existing.sort_unstable();
-    let mut sorted = given.clone();
-    sorted.sort_unstable();
-    if sorted != existing {
+    let existing: Vec<(String, Kind)> = sqlx::query_as(
+        "SELECT id, type FROM tickets WHERE parent_id = ? ORDER BY position, CASE type WHEN 'goal' THEN 0 WHEN 'task' THEN 1 ELSE 2 END, id",
+    )
+    .bind(&parent.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let slots = existing
+        .iter()
+        .filter(|(_, kind)| kinds.contains(kind))
+        .map(|(id, _)| id)
+        .collect::<HashSet<_>>();
+    let submitted = given.iter().collect::<HashSet<_>>();
+    if submitted.len() != given.len() || submitted != slots {
         return Err(Error::invalid(format!(
-            "keys must contain every child of the {} exactly once",
+            "keys must contain every child of the {} for the submitted kinds exactly once",
             parent.kind.name()
         )));
     }
-    for (position, id) in given.into_iter().enumerate() {
+    let mut given = given.into_iter();
+    for (position, (id, kind)) in existing.into_iter().enumerate() {
+        let id = if kinds.contains(&kind) {
+            given.next().unwrap()
+        } else {
+            id
+        };
         sqlx::query("UPDATE tickets SET position = ? WHERE id = ?")
             .bind(position as i64)
             .bind(id)
@@ -1050,24 +1062,56 @@ pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
     if let Some(id) = &list_id {
         exists(&mut tx, Kind::BacklogList, id).await?;
     }
-    let members = backlog_members(&mut tx).await?;
-    if !members.iter().any(|item| item.id == ticket.id) {
-        return Err(Error::invalid(
-            "Only projects and tasks in backlog status belong to the backlog",
-        ));
+    let mut members = backlog_members(&mut tx).await?;
+    let source = members
+        .iter()
+        .position(|item| item.id == ticket.id)
+        .ok_or_else(|| Error::invalid("Only tasks in backlog status belong to the backlog"))?;
+    let mut moved = members.remove(source);
+    if moved.list_id == list_id && !moved.nested {
+        members.insert(source, moved);
+        let mut target = members
+            .into_iter()
+            .filter(|item| item.list_id == list_id)
+            .collect::<Vec<_>>();
+        let slots = target
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| (!item.nested).then_some(i))
+            .collect::<Vec<_>>();
+        let from = slots
+            .iter()
+            .position(|&i| target[i].id == ticket.id)
+            .unwrap();
+        let to = index.clamp(0, slots.len() as i64 - 1) as usize;
+        let mut at = from;
+        while at != to {
+            let next = if at < to { at + 1 } else { at - 1 };
+            target.swap(slots[at], slots[next]);
+            at = next;
+        }
+        set_backlog_positions(&mut tx, &target).await?;
+        tx.commit().await?;
+        return Ok(());
     }
+
     let mut target = members
         .into_iter()
-        .filter(|item| item.list_id == list_id && item.id != ticket.id)
+        .filter(|item| item.list_id == list_id)
         .collect::<Vec<_>>();
-    target.insert(
-        index.clamp(0, target.len() as i64) as usize,
-        BacklogMember {
-            kind: ticket.kind,
-            id: ticket.id,
-            list_id,
-        },
-    );
+    // `index` counts the rows the Backlog shows, which leave out nested tasks.
+    let shown = (target.iter().enumerate())
+        .filter(|(_, item)| !item.nested)
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    let index = index.clamp(0, shown.len() as i64) as usize;
+    let at = match (shown.get(index), shown.last()) {
+        (Some(&at), _) => at,
+        (None, Some(&last)) => last + 1,
+        (None, None) => target.len(),
+    };
+    moved.list_id = list_id;
+    target.insert(at, moved);
     set_backlog_positions(&mut tx, &target).await?;
     tx.commit().await?;
     Ok(())
@@ -1283,53 +1327,35 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(status(&created_pinned), "todo");
-        let project = create(
-            &pool,
-            Kind::Project,
-            json!({ "name": "Project", "pinned": true }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            status(&project),
-            "backlog",
-            "the Board pin rule is for tasks"
-        );
-        assert_eq!(backlog().await, 1);
+        let goal = create(&pool, Kind::Goal, json!({ "name": "Goal", "pinned": true }))
+            .await
+            .unwrap();
+        assert_eq!(status(&goal), "backlog", "the Board pin rule is for tasks");
+        assert_eq!(backlog().await, 0);
     }
 
     #[tokio::test]
     async fn delete_refuses_any_ticket_with_children_and_cascades_what_it_owns() {
         let pool = pool().await;
         let goal = ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // G-1
-        let project = ticket(
-            &pool,
-            Kind::Project,
-            json!({ "name": "P", "parent": "G-1" }),
-        )
-        .await; // P-2
+        let parent = ticket(&pool, Kind::Task, json!({ "name": "P", "parent": "G-1" })).await; // T-2
         let a = ticket(&pool, Kind::Task, json!({ "name": "A", "parent": "G-1" })).await; // T-3
         let b = ticket(&pool, Kind::Task, json!({ "name": "B", "parent": "G-1" })).await; // T-4
         let routine = ticket(
             &pool,
             Kind::Routine,
-            json!({ "name": "R", "parent": "P-2" }),
+            json!({ "name": "R", "parent": "T-2" }),
         )
         .await; // R-5
-        // Only goals and projects take children through the API; raw SQL can still nest others.
-        let child = ticket(&pool, Kind::Task, json!({ "name": "Child" })).await; // T-6
-        sqlx::query("UPDATE tickets SET parent_id = ? WHERE id = ?")
-            .bind(&a.id)
-            .bind(&child.id)
-            .execute(&pool)
-            .await
-            .unwrap();
+        let child = ticket(
+            &pool,
+            Kind::Task,
+            json!({ "name": "Child", "parent": "T-3" }),
+        )
+        .await; // T-6
         for (ticket, message) in [
-            (
-                &goal,
-                "G-1 has 1 project, 2 tasks; move or delete them first",
-            ),
-            (&project, "P-2 has 1 routine; move or delete them first"),
+            (&goal, "G-1 has 3 tasks; move or delete them first"),
+            (&parent, "T-2 has 1 routine; move or delete them first"),
             (&a, "T-3 has 1 task; move or delete them first"),
         ] {
             let error = delete(&pool, ticket.kind, &ticket.id).await.unwrap_err();
@@ -1378,7 +1404,7 @@ mod tests {
         for table in ["ticket_comments", "routine_ticks", "routine_schedules"] {
             assert_eq!(count(&pool, table).await, 0, "{table}");
         }
-        for ticket in [&child, &a, &project, &goal] {
+        for ticket in [&child, &a, &parent, &goal] {
             delete(&pool, ticket.kind, &ticket.id).await.unwrap();
         }
         assert_eq!(count(&pool, "tickets").await, 0);
@@ -1390,52 +1416,80 @@ mod tests {
     #[tokio::test]
     async fn parents_follow_the_rules_and_refuse_cycles() {
         let pool = pool().await;
-        ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // G-1
+        let top = ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // G-1
         let goal = ticket(&pool, Kind::Goal, json!({ "name": "Sub", "parent": "G-1" })).await; // G-2
-        let project = ticket(
+        let outer = ticket(&pool, Kind::Task, json!({ "name": "A", "parent": "G-2" })).await; // T-3
+        let middle = ticket(&pool, Kind::Task, json!({ "name": "B", "parent": "T-3" })).await; // T-4
+        let inner = ticket(&pool, Kind::Task, json!({ "name": "C", "parent": "T-4" })).await; // T-5
+        ticket(
             &pool,
-            Kind::Project,
-            json!({ "name": "P", "parent": "G-2" }),
+            Kind::Routine,
+            json!({ "name": "R", "parent": "T-5" }),
         )
-        .await; // P-3
-        ticket(&pool, Kind::Task, json!({ "name": "T", "parent": "P-3" })).await; // T-4
+        .await; // R-6
         let error = |result: Result<Value>| result.unwrap_err().1;
+        let cycle = "A ticket cannot be its own ancestor";
+        for (ticket, parent) in [
+            (&outer, "T-3"),  // itself
+            (&outer, "T-4"),  // its child
+            (&outer, "t-5"),  // a deeper task
+            (&top, "G-2"),    // goal under its own subgoal
+            (&middle, "T-5"), // a task under its child
+        ] {
+            let result = update(&pool, ticket.kind, &ticket.id, json!({ "parent": parent }));
+            assert_eq!(error(result.await), cycle, "{parent}");
+        }
         assert_eq!(
-            error(update(&pool, Kind::Goal, &goal.id, json!({ "parent": "P-3" })).await),
-            "A ticket cannot be its own ancestor"
+            error(update(&pool, Kind::Goal, &goal.id, json!({ "parent": "T-3" })).await),
+            "T-3 is a task, but parent needs a goal"
         );
         assert_eq!(
-            error(
-                update(
-                    &pool,
-                    Kind::Project,
-                    &project.id,
-                    json!({ "parent": "P-3" })
-                )
-                .await
-            ),
-            "A ticket cannot be its own ancestor"
+            error(create(&pool, Kind::Goal, json!({ "name": "x", "parent": "T-5" })).await),
+            "T-5 is a task, but parent needs a goal"
         );
         assert_eq!(
-            error(create(&pool, Kind::Task, json!({ "name": "x", "parent": "T-4" })).await),
-            "T-4 is a task, but parent needs a goal or project"
+            error(create(&pool, Kind::Task, json!({ "name": "x", "parent": "R-6" })).await),
+            "R-6 is a routine, but parent needs a goal or task"
         );
         assert!(
             error(create(&pool, Kind::Routine, json!({ "name": "x" })).await).contains("parent")
         );
+
+        // Unlimited depth, and steps and child tasks on one task.
+        let deep = create(&pool, Kind::Task, json!({ "name": "D", "parent": "T-5" }))
+            .await
+            .unwrap();
+        assert_eq!(deep["parent"], json!({ "kind": "task", "key": "T-5" }));
+        add_step(&pool, &middle, json!({ "text": "Own step" }))
+            .await
+            .unwrap();
+        let routine = create(
+            &pool,
+            Kind::Routine,
+            json!({ "name": "R2", "parent": "T-4" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(routine["parent"], json!({ "kind": "task", "key": "T-4" }));
+
+        // Moving a subtree elsewhere is fine; the moved task goes last under its new parent.
+        let moved = update(&pool, Kind::Task, &inner.id, json!({ "parent": "g-1" }))
+            .await
+            .unwrap();
+        assert_eq!(moved["parent"], json!({ "kind": "goal", "key": "G-1" }));
+        assert_eq!(moved["position"], 1);
+        let moved = update(&pool, Kind::Task, &middle.id, json!({ "parent": "T-5" }))
+            .await
+            .unwrap();
+        assert_eq!(moved["parent"], json!({ "kind": "task", "key": "T-5" }));
         let moved = update(&pool, Kind::Goal, &goal.id, json!({ "parent": null }))
             .await
             .unwrap();
         assert_eq!(moved["parent"], Value::Null);
-        let moved = update(
-            &pool,
-            Kind::Project,
-            &project.id,
-            json!({ "parent": "g-1" }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(moved["parent"], json!({ "kind": "goal", "key": "G-1" }));
+        let moved = update(&pool, Kind::Task, &outer.id, json!({ "parent": null }))
+            .await
+            .unwrap();
+        assert_eq!(moved["parent"], Value::Null);
     }
 
     #[tokio::test]

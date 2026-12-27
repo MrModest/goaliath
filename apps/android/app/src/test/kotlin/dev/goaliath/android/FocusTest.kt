@@ -30,7 +30,7 @@ class FocusTest {
             ]
           }],
           "routines": [{
-            "parent": {"kind": "project", "key": "P-2", "name": "Mobility", "status": "in_progress"},
+            "parent": {"kind": "task", "key": "T-2", "name": "Mobility", "status": "in_progress"},
             "breadcrumb": [{"kind": "goal", "key": "G-3", "name": "Wellbeing"}],
             "routines": [{"kind": "routine", "key": "R-7", "name": "Stretch", "labels": [], "spaces": [], "effective_spaces": [], "status": "building", "pinned": true, "schedule_text": "every day",
                           "time": "08:00", "scheduled_today": true, "streak": 5}]

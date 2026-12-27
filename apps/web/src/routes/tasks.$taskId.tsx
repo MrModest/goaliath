@@ -3,12 +3,15 @@ import { Button } from "@workspace/ui/components/button"
 import { Pin } from "lucide-react"
 import { DatePicker, ItemKey, LabelPicker, ParentPicker } from "@/components"
 import {
+  AddChild,
   Breadcrumb,
   Comments,
+  Contents,
   DetailLayout,
   KindIcon,
   Links,
   MarkdownEditor,
+  ProgressBar,
   PropertiesPanel,
   PropRow,
   StatusSelect,
@@ -107,6 +110,7 @@ function TaskPage() {
           <PropRow label="Parent">
             <ParentPicker
               allowNone
+              exclude={key}
               value={task.parent && (task.breadcrumb.at(-1) ?? null)}
               onChange={(parent) => update.mutate({ parent })}
               className="w-full"
@@ -141,6 +145,14 @@ function TaskPage() {
       }
       comments={<Comments key={key} ticket={key} />}
     >
+      {task.children.length > 0 && (
+        <div className="mb-6 max-w-sm">
+          <ProgressBar progress={task.progress} />
+          <p className="mt-1 text-xs text-muted-foreground">
+            {task.progress.done} of {task.progress.total} done, counting subtasks
+          </p>
+        </div>
+      )}
       {environments.data && sidebar.data ? (
         <StepChecklist
           key={key}
@@ -155,7 +167,18 @@ function TaskPage() {
             "Loading steps…"}
         </p>
       )}
-      <Links key={key} owner={key} links={task.links} />
+      <section aria-labelledby="task-subtasks" className="mt-8">
+        <h2 className="mb-1 font-semibold" id="task-subtasks">
+          Subtasks
+        </h2>
+        <Contents
+          parent={key}
+          nodes={task.children}
+          empty="No subtasks yet. Add one below, or move an existing task here."
+        />
+        <AddChild parent={key} />
+      </section>
+      <Links key={`links:${key}`} owner={key} links={task.links} />
     </DetailLayout>
   )
 }

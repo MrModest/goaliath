@@ -90,66 +90,27 @@ function SidebarSections({
           <Pin size={13} /> Pinned
         </h2>
         <ul className="sidebar-list">
-          {data?.pinned.map(({ goal, projects }) => (
+          {data?.pinned.map((goal) => (
             <li key={goal.key}>
               <Link
                 onClick={onNavigate}
                 to="/goals/$goalId"
                 params={{ goalId: goal.key }}
-                className={goal.pinned ? undefined : "muted"}
               >
                 <KindIcon kind="goal" />
                 <span className="sidebar-name">{goal.name}</span>
-                {goal.pinned && (
-                  <span className="sidebar-count">
-                    {Math.round(
-                      (100 * goal.progress.done) / (goal.progress.total || 1)
-                    )}
-                    %
-                  </span>
-                )}
-              </Link>
-              {!!projects.length && (
-                <ul className="sidebar-projects">
-                  {projects.map((project) => (
-                    <li key={project.key}>
-                      <Link
-                        onClick={onNavigate}
-                        to="/projects/$projectId"
-                        params={{ projectId: project.key }}
-                      >
-                        <KindIcon kind="project" />
-                        <span className="sidebar-name">{project.name}</span>
-                        <span className="sidebar-count">
-                          {project.progress.done}/{project.progress.total}
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          ))}
-          {data?.pinned_projects.map((project) => (
-            <li key={project.key}>
-              <Link
-                onClick={onNavigate}
-                to="/projects/$projectId"
-                params={{ projectId: project.key }}
-              >
-                <KindIcon kind="project" />
-                <span className="sidebar-name">{project.name}</span>
                 <span className="sidebar-count">
-                  {project.progress.done}/{project.progress.total}
+                  {Math.round(
+                    (100 * goal.progress.done) / (goal.progress.total || 1)
+                  )}
+                  %
                 </span>
               </Link>
             </li>
           ))}
         </ul>
         {isPending && <p role="status">Loading sidebar…</p>}
-        {data?.pinned.length === 0 && data.pinned_projects.length === 0 && (
-          <p>No pinned items yet</p>
-        )}
+        {data?.pinned.length === 0 && <p>No pinned goals yet</p>}
         <Link className="sidebar-all-goals" to="/goals" onClick={onNavigate}>
           All goals →
         </Link>

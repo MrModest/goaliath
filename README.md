@@ -36,7 +36,7 @@ Check it with `/mcp` in Claude Code, or ask the client to call `get_focus`.
 
 ## Semantic search
 
-The MCP tool `search` finds goals, projects, tasks, routines, steps and comments by meaning, in any language, using Google's EmbeddingGemma on the CPU. `get_outline` and `get_hierarchy` work without it. Search is off until you accept the [Gemma terms](https://ai.google.dev/gemma/terms):
+The MCP tool `search` finds goals, tasks, routines, steps and comments by meaning, in any language, using Google's EmbeddingGemma on the CPU. `get_outline` and `get_hierarchy` work without it. Search is off until you accept the [Gemma terms](https://ai.google.dev/gemma/terms):
 
 | Variable | Default | Meaning |
 |---|---|---|

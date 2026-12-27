@@ -68,7 +68,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         let body = json!({ "name": name, "status": status, "pinned": pinned });
         goals.push(new_ticket(&mut tx, Kind::Goal, body).await?);
     }
-    let mut projects = Vec::new();
+    let mut parents = Vec::new();
     for (name, parent, status, pinned) in [
         ("Pass telc B1 test", &goals[0], "in_progress", true),
         ("Documents", &goals[0], "blocked", false),
@@ -79,15 +79,15 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     ] {
         let body =
             json!({ "name": name, "parent": parent.key, "status": status, "pinned": pinned });
-        projects.push(new_ticket(&mut tx, Kind::Project, body).await?);
+        parents.push(new_ticket(&mut tx, Kind::Task, body).await?);
     }
     let body = json!({
-        "name": "Develop German enough", "parent": projects[0].key, "status": "in_progress",
+        "name": "Develop German enough", "parent": parents[0].key, "status": "in_progress",
     });
-    projects.push(new_ticket(&mut tx, Kind::Project, body).await?);
+    parents.push(new_ticket(&mut tx, Kind::Task, body).await?);
     let body =
         json!({ "name": "Spring cleaning", "parent": null, "status": "backlog", "pinned": true });
-    projects.push(new_ticket(&mut tx, Kind::Project, body).await?);
+    parents.push(new_ticket(&mut tx, Kind::Task, body).await?);
 
     let mut tasks = Vec::new();
     for (name, parent, status, pinned, christmas) in [
@@ -100,61 +100,55 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ),
         (
             "Find a German tutor",
-            Some(&projects[6]),
+            Some(&parents[6]),
             "in_progress",
             true,
             false,
         ),
         (
             "Register for the telc B1 exam",
-            Some(&projects[0]),
+            Some(&parents[0]),
             "todo",
             true,
             true,
         ),
         (
             "Book a mock exam at the VHS",
-            Some(&projects[0]),
+            Some(&parents[0]),
             "paused",
             true,
             false,
         ),
         (
             "Translate the marriage certificate",
-            Some(&projects[1]),
+            Some(&parents[1]),
             "blocked",
             true,
             false,
         ),
-        ("Hang the mirror", Some(&projects[2]), "todo", true, true),
+        ("Hang the mirror", Some(&parents[2]), "todo", true, true),
         (
             "Assemble the hall cabinet",
-            Some(&projects[2]),
+            Some(&parents[2]),
             "done",
             true,
             false,
         ),
         (
             "Configure Caddy + WireGuard on the VPS",
-            Some(&projects[3]),
+            Some(&parents[3]),
             "in_progress",
             true,
             false,
         ),
         (
             "Get X-ray done",
-            Some(&projects[4]),
+            Some(&parents[4]),
             "in_progress",
             true,
             false,
         ),
-        (
-            "See the surgeon",
-            Some(&projects[4]),
-            "backlog",
-            false,
-            true,
-        ),
+        ("See the surgeon", Some(&parents[4]), "backlog", false, true),
         ("Chores", None, "in_progress", true, true),
         (
             "Plan a zoo day over the holidays",
@@ -170,7 +164,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
             false,
             false,
         ),
-        ("Wash the windows", Some(&projects[7]), "todo", true, false),
+        ("Wash the windows", Some(&parents[7]), "todo", true, false),
     ] {
         let body = json!({
             "name": name, "parent": parent.map(|p| &p.key), "status": status, "pinned": pinned,
@@ -312,7 +306,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ),
         (
             "Learn new words with Anki",
-            &projects[6],
+            &parents[6],
             (1..=7).collect(),
             1,
             Some("13:00"),
@@ -320,7 +314,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ),
         (
             "Lessons with the tutor",
-            &projects[6],
+            &parents[6],
             vec![2, 4],
             1,
             Some("17:30"),
@@ -373,7 +367,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
             "Lena can do **Tuesdays or Thursdays** after work.",
         ),
         (
-            &projects[0],
+            &parents[0],
             "Use the official model test to get a baseline.",
         ),
     ] {
@@ -388,7 +382,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     for (item, labels) in [
         (&goals[0], &["paperwork"][..]),
         (&goals[3], &["health"]),
-        (&projects[4], &["health"]),
+        (&parents[4], &["health"]),
         (&tasks[0], &["paperwork", "deep-work"]),
         (&tasks[2], &["paperwork", "quick-win"]),
         (&tasks[4], &["paperwork"]),
@@ -412,12 +406,12 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     // Stored as links::create would: directed types from-to, relates_to smaller UUID first.
     for (link_type, from, to) in [
         ("blocks", &tasks[8], &tasks[9]),
-        ("blocks", &projects[1], &tasks[0]),
+        ("blocks", &parents[1], &tasks[0]),
         ("blocks", &tasks[4], &goals[0]),
-        ("depends_on", &tasks[0], &projects[0]),
+        ("depends_on", &tasks[0], &parents[0]),
         ("depends_on", &tasks[3], &tasks[1]),
-        ("relates_to", &projects[7], &tasks[5]),
-        ("relates_to", &goals[1], &projects[7]),
+        ("relates_to", &parents[7], &tasks[5]),
+        ("relates_to", &goals[1], &parents[7]),
     ] {
         let (mut from, mut to) = (&from.ticket.id, &to.ticket.id);
         if link_type == "relates_to" && to < from {
@@ -433,8 +427,8 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     }
     // Preparation before the exam.
     for children in [
-        [&tasks[0], &projects[1], &projects[0]],
-        [&projects[6], &tasks[3], &tasks[2]],
+        [&tasks[0], &parents[1], &parents[0]],
+        [&parents[6], &tasks[3], &tasks[2]],
     ] {
         for (position, child) in children.into_iter().enumerate() {
             sqlx::query("UPDATE tickets SET position = ? WHERE id = ?")

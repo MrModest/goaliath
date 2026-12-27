@@ -1,11 +1,10 @@
 import { toast } from "sonner"
 import { Breadcrumb, ItemKey, KindIcon, LabelChips, PinButton, SpaceChips, StatusSelect, TicketLink } from "@/components"
-import { useUpdateProject, useUpdateTask } from "@/lib/api"
-import type { BacklogItem, TaskStatus } from "@/lib/api-types"
+import { useUpdateTask } from "@/lib/api"
+import type { BacklogItem } from "@/lib/api-types"
 
 export function ItemRowContent({ item, disabled }: { item: BacklogItem; disabled?: boolean }) {
   const task = useUpdateTask(item.key)
-  const project = useUpdateProject(item.key)
 
   return (
     <>
@@ -23,50 +22,34 @@ export function ItemRowContent({ item, disabled }: { item: BacklogItem; disabled
           <Breadcrumb items={item.breadcrumb} />
         ) : (
           <span className="text-xs text-muted-foreground">
-            No goal or project
+            No parent
           </span>
         )}
       </div>
       <div className="col-start-2 row-start-1 md:col-auto md:row-auto">
-        {item.kind === "task" ? (
-          <StatusSelect
-            kind="task"
-            status={item.status as TaskStatus}
-            disabled={disabled}
-            onChange={(status) =>
-              task.mutate(
-                { status },
-                { onError: (error) => toast.error(error.message) }
-              )
-            }
-          />
-        ) : (
-          <StatusSelect
-            kind="project"
-            status={item.status}
-            disabled={disabled}
-            onChange={(status) =>
-              project.mutate(
-                { status },
-                { onError: (error) => toast.error(error.message) }
-              )
-            }
-          />
-        )}
+        <StatusSelect
+          kind="task"
+          status={item.status}
+          disabled={disabled}
+          onChange={(status) =>
+            task.mutate(
+              { status },
+              { onError: (error) => toast.error(error.message) }
+            )
+          }
+        />
       </div>
-      {item.kind === "task" && (
-        <div className="col-start-3 row-start-1 md:col-auto md:row-auto">
-          <PinButton
-            pinned={item.pinned}
-            onChange={(pinned) =>
-              task.mutate(
-                { pinned },
-                { onError: (error) => toast.error(error.message) }
-              )
-            }
-          />
-        </div>
-      )}
+      <div className="col-start-3 row-start-1 md:col-auto md:row-auto">
+        <PinButton
+          pinned={item.pinned}
+          onChange={(pinned) =>
+            task.mutate(
+              { pinned },
+              { onError: (error) => toast.error(error.message) }
+            )
+          }
+        />
+      </div>
     </>
   )
 }
