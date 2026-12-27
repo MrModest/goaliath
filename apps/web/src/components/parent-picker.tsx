@@ -13,7 +13,7 @@ import {
   ComboboxTrigger,
 } from "@workspace/ui/components/combobox"
 import { cn } from "@workspace/ui/lib/utils"
-import { useParents } from "@/lib/api"
+import { useLinkTargets, useParents } from "@/lib/api"
 import type { ItemKey as Key, ParentOption, TicketKind } from "@/lib/api-types"
 import { ItemKey } from "./item-key"
 import { KindIcon } from "./kind-icon"
@@ -38,12 +38,13 @@ const none = { kind: "none", key: "", name: "No parent", path: "" } as const
 
 const same = (a: { key: Key } | null, b: { key: Key } | null) => a?.key === b?.key
 
-/** Searchable async picker over GET /api/parents, grouped by kind (Goals / Projects by default). */
+/** Searchable ticket picker grouped by kind (Goals / Projects by default). */
 export function ParentPicker<K extends TicketKind = "goal" | "project">({
   value,
   onChange,
   kinds = ["goal", "project"] as K[],
   allowNone = false,
+  linkTargets = false,
   exclude,
   disabled,
   label = "Parent",
@@ -54,6 +55,7 @@ export function ParentPicker<K extends TicketKind = "goal" | "project">({
   onChange: (key: Key | null, choice: ParentChoice<K> | null) => void
   kinds?: readonly K[]
   allowNone?: boolean
+  linkTargets?: boolean
   /** Leave out this ticket and everything under it. */
   exclude?: Key
   disabled?: boolean
@@ -70,11 +72,13 @@ export function ParentPicker<K extends TicketKind = "goal" | "project">({
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
   const [query] = useDebouncedValue(search.trim(), { wait: 150 })
-  const parents = useParents(query, { kinds: kinds.join(","), exclude, enabled: open })
+  const parents = useParents(query, { kinds: kinds.join(","), exclude, enabled: open && !linkTargets })
+  const targets = useLinkTargets(query, open && linkTargets)
+  const results = linkTargets ? targets : parents
   const names = kindList(kinds)
 
   const groups = useMemo(() => {
-    const items = parents.data?.items ?? []
+    const items = results.data?.items ?? []
     return [
       { value: "", items: allowNone ? [none] : [] },
       ...kinds.map((kind) => ({
@@ -82,7 +86,7 @@ export function ParentPicker<K extends TicketKind = "goal" | "project">({
         items: items.filter((item) => item.kind === kind) as Item[],
       })),
     ].filter((group) => group.items.length)
-  }, [parents.data, allowNone, kinds])
+  }, [results.data, allowNone, kinds])
 
   const selected: Item | null = shown
     ? { ...shown, path: "" }
@@ -134,10 +138,10 @@ export function ParentPicker<K extends TicketKind = "goal" | "project">({
       <ComboboxContent className="w-[min(22rem,var(--available-width))]" aria-label={label}>
         <ComboboxSearch placeholder={`Search ${names}, or a key like P-2…`} aria-label={`Search ${names}`} />
         <ComboboxEmpty>
-          {parents.isFetching || search.trim() !== query
+          {results.isFetching || search.trim() !== query
             ? "Searching…"
-            : parents.error
-              ? parents.error.message
+            : results.error
+              ? results.error.message
               : `No matching ${names}`}
         </ComboboxEmpty>
         <ComboboxList>

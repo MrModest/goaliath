@@ -456,29 +456,49 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
         ),
         None => None,
     };
+    search_ticket_options(pool, &search.q, &kinds, exclude, search.limit).await
+}
+
+pub async fn search_link_targets(
+    pool: &SqlitePool,
+    q: &str,
+    limit: Option<usize>,
+) -> Result<Value> {
+    search_ticket_options(
+        pool,
+        q,
+        &["goal", "project", "task", "routine"],
+        None,
+        limit,
+    )
+    .await
+}
+
+async fn search_ticket_options(
+    pool: &SqlitePool,
+    q: &str,
+    kinds: &[&str],
+    exclude: Option<String>,
+    limit: Option<usize>,
+) -> Result<Value> {
     let (key, ckey) = (key_sql("t"), key_sql("c"));
     let path = "CASE WHEN a.path = '' THEN a.name ELSE a.path || ' › ' || a.name END";
     let parents = sqlx::query_as::<_, ParentOption>(&format!(
         "WITH RECURSIVE parents(kind, id, key, name, path) AS (
             SELECT t.type, t.id, {key}, t.name, '' FROM tickets t
-            WHERE t.type IN ('goal', 'project') AND t.parent_id IS NULL AND t.id IS NOT ?1
+            WHERE t.parent_id IS NULL AND (t.type = 'task' OR t.id IS NOT ?1)
             UNION ALL
             SELECT c.type, c.id, {ckey}, c.name, {path}
             FROM parents a JOIN tickets c ON c.parent_id = a.id
-            WHERE c.type IN ('goal', 'project') AND c.id IS NOT ?1
+            WHERE a.kind != 'routine' AND (c.type IN ('task', 'routine') OR c.id IS NOT ?1)
         )
-        SELECT * FROM parents
-        UNION ALL
-        SELECT 'task', c.id, {ckey}, c.name, {path}
-        FROM tickets c JOIN parents a ON c.parent_id = a.id WHERE c.type = 'task'
-        UNION ALL
-        SELECT 'task', t.id, {key}, t.name, '' FROM tickets t WHERE t.type = 'task' AND t.parent_id IS NULL"
+        SELECT * FROM parents"
     ))
     .bind(exclude)
     .fetch_all(pool)
     .await?;
 
-    let q = search.q.to_lowercase();
+    let q = q.to_lowercase();
     let number = key_number(q.trim()).map(|n| format!("-{n}"));
     let mut matches = parents
         .into_iter()
@@ -491,7 +511,7 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
             let prefix = name.starts_with(&q);
             (exact || prefix || name.contains(&q) || parent.path.to_lowercase().contains(&q)).then(
                 || {
-                    let kind = ["goal", "project", "task"]
+                    let kind = ["goal", "project", "task", "routine"]
                         .iter()
                         .position(|k| *k == parent.kind);
                     let rank = (!exact, !prefix, kind, name, parent.id.clone());
@@ -503,7 +523,7 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
     matches.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     let items = matches
         .into_iter()
-        .take(search.limit.unwrap_or(20))
+        .take(limit.unwrap_or(20))
         .map(|(_, parent)| parent)
         .collect::<Vec<_>>();
     Ok(json!({ "items": items }))

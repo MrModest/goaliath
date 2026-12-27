@@ -16,8 +16,7 @@ export const linkTypes = [
   { value: "relates_to", label: "relates to" },
 ]
 
-/** What the link picker offers (the server's /parents kinds). */
-const linkable = ["goal", "project", "task"] as const
+const linkable = ["goal", "project", "task", "routine"] as const
 
 /** The Links section of a ticket's page: links grouped by how the ticket `owner` (a key) reads them. */
 export function Links({ owner, links }: { owner: Key; links: Link[] }) {
@@ -101,6 +100,7 @@ function AddLink({ owner }: { owner: Key }) {
       <OptionSelect label="Link type" value={type} options={linkTypes} onChange={setType} className="w-40" />
       <ParentPicker
         kinds={linkable}
+        linkTargets
         label="Linked item"
         value={target}
         onChange={(_, choice) => setTarget(choice)}

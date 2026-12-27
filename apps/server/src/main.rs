@@ -210,6 +210,15 @@ fn api() -> Router<SqlitePool> {
             get(async |State(pool): State<SqlitePool>| pages::goals(&pool).await.map(Json)),
         )
         .route(
+            "/links/targets",
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                let params = query(params)?;
+                let q = params.get("q").map_or("", String::as_str);
+                let limit = query_field(&params, "limit", "a non-negative integer")?;
+                pages::search_link_targets(&pool, q, limit).await.map(Json)
+            }),
+        )
+        .route(
             "/parents",
             get(async |State(pool): State<SqlitePool>, params: Params| {
                 let mut params = query(params)?;
