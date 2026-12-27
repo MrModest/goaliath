@@ -1,9 +1,8 @@
 -- 0011: goals, projects, tasks and routines become one tickets table; every primary key becomes a
 -- UUIDv7 stored as lowercase text. Rebuild with foreign keys off, like 0005 and 0009.
--- Needs uuid7_at(ms), which db::migrate registers on its connection from the uuid crate
--- (Uuid::new_v7). Without it the migration fails with "no such function" and changes nothing.
+-- db::migrate supplies the UUIDs in a temporary id map before running this migration.
 -- No column has an id default: after this migration the server generates ids with Uuid::now_v7().
-CREATE TEMP TABLE migration_check (ok INTEGER NOT NULL CHECK (ok));
+CREATE TEMP TABLE migration_check (ok INTEGER NOT NULL CONSTRAINT "0011 requires foreign keys off and a complete Rust id map, with data preserved" CHECK (ok));
 INSERT INTO migration_check SELECT NOT foreign_keys FROM pragma_foreign_keys;
 
 CREATE TEMP TABLE before_counts AS
@@ -26,32 +25,34 @@ UNION ALL SELECT 'backlog_entries', count(*) FROM (
     SELECT id FROM projects WHERE backlog_list_id IS NOT NULL OR backlog_position IS NOT NULL
     UNION ALL SELECT id FROM tasks WHERE backlog_list_id IS NOT NULL OR backlog_position IS NOT NULL);
 
--- 1. Old id -> new UUIDv7, for every table that gets one. The timestamp starts from the row's
--- created_at (ticked_at for ticks, the migration time for tables without either) and is made
--- strictly increasing in old-id order within each table: ms = r + running max(created_ms - r),
--- which is the smallest strictly increasing sequence >= created_ms. So within a table, UUID order
--- equals old id order, whatever the random bits. Ticks had no id; their order is
--- (ticked_at, routine, date), and old_id is their rowid, used only for the joins below.
--- Materialized, so uuid7_at runs once per row.
-CREATE TEMP TABLE id_src AS
-SELECT 'goal' AS tbl, id AS old_id, id AS ord, unixepoch(created_at) * 1000 AS ms FROM goals
-UNION ALL SELECT 'project', id, id, unixepoch(created_at) * 1000 FROM projects
-UNION ALL SELECT 'task', id, id, unixepoch(created_at) * 1000 FROM tasks
-UNION ALL SELECT 'routine', id, id, unixepoch(created_at) * 1000 FROM routines
-UNION ALL SELECT 'step', id, id, unixepoch(created_at) * 1000 FROM steps
-UNION ALL SELECT 'comment', id, id, unixepoch(created_at) * 1000 FROM comments
-UNION ALL SELECT 'link', id, id, unixepoch(created_at) * 1000 FROM links
-UNION ALL SELECT 'backlog_list', id, id, unixepoch(created_at) * 1000 FROM backlog_lists
-UNION ALL SELECT 'environment', id, id, unixepoch() * 1000 FROM environments
-UNION ALL SELECT 'label', id, id, unixepoch() * 1000 FROM labels
-UNION ALL SELECT 'space', id, id, unixepoch() * 1000 FROM spaces
-UNION ALL SELECT 'tick', rowid, row_number() OVER (ORDER BY ticked_at, routine_id, date), unixepoch(ticked_at) * 1000 FROM routine_ticks;
-CREATE TEMP TABLE id_map AS
-SELECT tbl, old_id, uuid7_at(r + max(ms - r) OVER (PARTITION BY tbl ORDER BY ord ROWS UNBOUNDED PRECEDING)) AS id
-FROM (SELECT tbl, old_id, ord, ms, row_number() OVER (PARTITION BY tbl ORDER BY ord) AS r FROM id_src);
-CREATE UNIQUE INDEX temp.id_map_old ON id_map (tbl, old_id);
-CREATE UNIQUE INDEX temp.id_map_new ON id_map (id);
-INSERT INTO migration_check SELECT count(*) = (SELECT count(*) FROM id_src) FROM id_map WHERE id GLOB '????????-????-7???-[89ab]???-????????????';
+-- 1. Check that the Rust pre-step supplied an id for every source row.
+CREATE TEMP TABLE IF NOT EXISTS id_map (
+    tbl TEXT NOT NULL,
+    old_id INTEGER NOT NULL,
+    id TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (tbl, old_id)
+);
+INSERT INTO migration_check
+SELECT EXISTS (SELECT 1 FROM id_map WHERE tbl = '' AND old_id = 0);
+WITH id_src AS (
+SELECT 'goal' AS tbl, id AS old_id FROM goals
+UNION ALL SELECT 'project', id FROM projects
+UNION ALL SELECT 'task', id FROM tasks
+UNION ALL SELECT 'routine', id FROM routines
+UNION ALL SELECT 'step', id FROM steps
+UNION ALL SELECT 'comment', id FROM comments
+UNION ALL SELECT 'link', id FROM links
+UNION ALL SELECT 'backlog_list', id FROM backlog_lists
+UNION ALL SELECT 'environment', id FROM environments
+UNION ALL SELECT 'label', id FROM labels
+UNION ALL SELECT 'space', id FROM spaces
+UNION ALL SELECT 'tick', rowid FROM routine_ticks
+)
+INSERT INTO migration_check
+SELECT NOT EXISTS (
+    SELECT 1 FROM id_src s LEFT JOIN id_map m ON m.tbl = s.tbl AND m.old_id = s.old_id
+    WHERE m.id IS NULL OR m.id NOT GLOB '????????-????-7???-[89ab]???-????????????'
+);
 
 -- 2. Key sequence. One row per realm; '' is the single implicit realm until realms exist.
 CREATE TABLE key_sequences (
@@ -326,6 +327,5 @@ INSERT INTO migration_check SELECT count(*) = 0 FROM pragma_foreign_key_check;
 
 DROP TABLE migration_check;
 DROP TABLE before_counts;
-DROP TABLE id_src;
 DROP TABLE id_map;
 DROP TABLE routine_numbers;

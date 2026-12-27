@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    ffi::c_int,
     ops::Deref,
     sync::LazyLock,
 };
@@ -13,7 +12,8 @@ use axum::{
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use sqlx::migrate::{Migrate, MigrateError, Migrator};
+use sqlx::{Connection, FromRow, SqliteConnection, SqlitePool};
 use uuid::{NoContext, Timestamp, Uuid};
 
 use crate::logic::{Calendar, DayTick, Schedule, today};
@@ -397,83 +397,120 @@ pub struct Comment {
     updated_at: String,
 }
 
-/// `uuid7_at(ms)` for migration 0011: a UUIDv7 whose timestamp is `ms` (Unix milliseconds) and
-/// whose other bits come from the uuid crate.
-unsafe extern "C" fn uuid7_at(
-    ctx: *mut libsqlite3_sys::sqlite3_context,
-    argc: c_int,
-    argv: *mut *mut libsqlite3_sys::sqlite3_value,
-) {
-    use libsqlite3_sys as ffi;
-    // SAFETY: SQLite passes `argc` valid values in `argv` and a live context.
-    unsafe {
-        if argc != 1 || ffi::sqlite3_value_type(*argv) != ffi::SQLITE_INTEGER {
-            ffi::sqlite3_result_error(ctx, c"uuid7_at needs an integer".as_ptr(), -1);
-            return;
+async fn prepare_ticket_ids(conn: &mut SqliteConnection) -> std::result::Result<(), sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    // The map stays on this connection, which also runs 0011 and drops it on success.
+    sqlx::query(
+        "CREATE TEMP TABLE id_map (
+    tbl TEXT NOT NULL,
+    old_id INTEGER NOT NULL,
+    id TEXT NOT NULL UNIQUE,
+    PRIMARY KEY (tbl, old_id)
+)",
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    // Keep SQLite's timestamp parsing and second-level precision. Ticks have no old id,
+    // so use rowid for the join and order by (ticked_at, routine_id, date).
+    let rows = sqlx::query_as::<_, (String, i64, Option<i64>)>(
+        "SELECT tbl, old_id, ms FROM (
+SELECT 'goal' AS tbl, id AS old_id, id AS ord, unixepoch(created_at) * 1000 AS ms FROM goals
+UNION ALL SELECT 'project', id, id, unixepoch(created_at) * 1000 FROM projects
+UNION ALL SELECT 'task', id, id, unixepoch(created_at) * 1000 FROM tasks
+UNION ALL SELECT 'routine', id, id, unixepoch(created_at) * 1000 FROM routines
+UNION ALL SELECT 'step', id, id, unixepoch(created_at) * 1000 FROM steps
+UNION ALL SELECT 'comment', id, id, unixepoch(created_at) * 1000 FROM comments
+UNION ALL SELECT 'link', id, id, unixepoch(created_at) * 1000 FROM links
+UNION ALL SELECT 'backlog_list', id, id, unixepoch(created_at) * 1000 FROM backlog_lists
+UNION ALL SELECT 'environment', id, id, unixepoch() * 1000 FROM environments
+UNION ALL SELECT 'label', id, id, unixepoch() * 1000 FROM labels
+UNION ALL SELECT 'space', id, id, unixepoch() * 1000 FROM spaces
+UNION ALL SELECT 'tick', rowid, row_number() OVER (ORDER BY ticked_at, routine_id, date), unixepoch(ticked_at) * 1000 FROM routine_ticks
+         ) ORDER BY tbl, ord",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut previous_table = String::new();
+    let mut previous_ms = None;
+    for (table, old_id, created_ms) in rows {
+        if table != previous_table {
+            previous_ms = None;
         }
-        let ms = ffi::sqlite3_value_int64(*argv);
+        // The smallest strictly increasing sequence at or after the source timestamps.
+        let ms = match (previous_ms, created_ms) {
+            (Some(previous), Some(created)) => created.max(previous + 1),
+            (Some(previous), None) => previous + 1,
+            (None, Some(created)) => created,
+            (None, None) => {
+                return Err(sqlx::Error::Protocol(format!(
+                    "0011 cannot read the timestamp for {table} {old_id}"
+                )));
+            }
+        };
         if !(0..1 << 48).contains(&ms) {
-            ffi::sqlite3_result_error(ctx, c"uuid7_at: ms out of range".as_ptr(), -1);
-            return;
+            return Err(sqlx::Error::Protocol(format!(
+                "0011 timestamp out of range for {table} {old_id}"
+            )));
         }
+        previous_ms = Some(ms);
         let ms = ms as u64;
         let timestamp = Timestamp::from_unix(NoContext, ms / 1000, (ms % 1000) as u32 * 1_000_000);
-        let text = Uuid::new_v7(timestamp).to_string();
-        ffi::sqlite3_result_text(
-            ctx,
-            text.as_ptr().cast(),
-            text.len() as c_int,
-            ffi::SQLITE_TRANSIENT(),
-        );
+        sqlx::query("INSERT INTO temp.id_map (tbl, old_id, id) VALUES (?, ?, ?)")
+            .bind(&table)
+            .bind(old_id)
+            .bind(Uuid::new_v7(timestamp).to_string())
+            .execute(&mut *tx)
+            .await?;
+        previous_table = table;
     }
+    // Mark a prepared map even when the source database is empty.
+    sqlx::query("INSERT INTO temp.id_map VALUES ('', 0, '')")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
-/// Registers `uuid7_at` on `conn`. Only migrations call it; no table default, trigger or view
-/// does, so other tools can still write the database.
-async fn register_uuid7_at(conn: &mut SqliteConnection) -> std::result::Result<(), sqlx::Error> {
-    let mut handle = conn.lock_handle().await?;
-    // SAFETY: the handle is locked away from sqlx's worker; uuid7_at matches xFunc's signature.
-    let rc = unsafe {
-        libsqlite3_sys::sqlite3_create_function_v2(
-            handle.as_raw_handle().as_ptr(),
-            c"uuid7_at".as_ptr(),
-            1,
-            libsqlite3_sys::SQLITE_UTF8, // not DETERMINISTIC: every call returns a new UUID
-            std::ptr::null_mut(),
-            Some(uuid7_at),
-            None,
-            None,
-            None,
-        )
-    };
-    if rc != libsqlite3_sys::SQLITE_OK {
-        return Err(sqlx::Error::Protocol(format!(
-            "could not register uuid7_at: {rc}"
-        )));
-    }
-    Ok(())
-}
-
-/// Runs `migrator` on one connection with foreign keys off, as SQLite's table rebuild needs
-/// (0005). sqlx wraps each migration in a transaction, where the pragma is a no-op, so it is set
-/// here. The connection also gets `uuid7_at` for 0011.
 async fn run_migrations(
     pool: &SqlitePool,
-    migrator: &sqlx::migrate::Migrator,
-) -> std::result::Result<(), sqlx::migrate::MigrateError> {
+    migrator: &Migrator,
+) -> std::result::Result<(), MigrateError> {
     let mut conn = pool.acquire().await?;
-    register_uuid7_at(&mut conn).await?;
+    // SQLite ignores changes to foreign_keys inside the migrator's transactions.
     sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&mut *conn)
         .await?;
-    let result = migrator.run(&mut *conn).await;
+    let result = async {
+        if migrator.version_exists(11) {
+            conn.ensure_migrations_table().await?;
+            let applied = conn.list_applied_migrations().await?;
+            if !applied.iter().any(|migration| migration.version == 11) {
+                let before_tickets = Migrator {
+                    migrations: migrator
+                        .iter()
+                        .filter(|m| m.version < 11)
+                        .cloned()
+                        .collect(),
+                    ..Migrator::DEFAULT
+                };
+                before_tickets.run(&mut *conn).await?;
+                prepare_ticket_ids(&mut conn).await?;
+            }
+        }
+        migrator.run(&mut *conn).await
+    }
+    .await;
+    sqlx::query("DROP TABLE IF EXISTS temp.id_map")
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("PRAGMA foreign_keys = ON")
         .execute(&mut *conn)
         .await?;
     result
 }
 
-pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), sqlx::migrate::MigrateError> {
+pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), MigrateError> {
     run_migrations(pool, &sqlx::migrate!()).await
 }
 
@@ -1217,21 +1254,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uuid7_at_carries_the_millisecond_and_rejects_bad_input() {
-        let pool = pool_at(0).await;
-        let id: String = sqlx::query_scalar("SELECT uuid7_at(1767225600123)")
-            .fetch_one(&pool)
+    async fn migration_requires_prepared_ids() {
+        let pool = pool_at(10).await;
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
             .await
             .unwrap();
-        let uuid = Uuid::parse_str(&id).unwrap();
-        assert_eq!(uuid.get_version_num(), 7);
-        let (secs, nanos) = uuid.get_timestamp().unwrap().to_unix();
-        assert_eq!((secs, nanos / 1_000_000), (1767225600, 123));
-        for bad in ["-1", "281474976710656", "1.5", "'x'", "NULL"] {
-            let result = sqlx::query_scalar::<_, String>(&format!("SELECT uuid7_at({bad})"))
-                .fetch_one(&pool)
-                .await;
-            assert!(result.is_err(), "{bad}");
-        }
+        let err = sqlx::migrate!().run(&mut *conn).await.unwrap_err();
+        assert!(err.to_string().contains("complete Rust id map"), "{err}");
+        let version: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(version, 10);
+        let tickets: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE name = 'tickets'")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(tickets, 0);
     }
 }
