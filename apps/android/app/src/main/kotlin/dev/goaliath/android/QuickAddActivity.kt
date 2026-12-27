@@ -77,7 +77,7 @@ class QuickAddActivity : ComponentActivity() {
         var task by remember { mutableStateOf<TaskOption?>(null) }
         var focusTasks by remember { mutableStateOf(emptyList<TaskOption>()) }
         var environments by remember { mutableStateOf(emptyList<Environment>()) }
-        var selectedEnvironments by remember { mutableStateOf(emptyList<Long>()) }
+        var selectedEnvironments by remember { mutableStateOf(emptyList<String>()) }
         var due by rememberSaveable { mutableStateOf<String?>(null) }
         var pinned by rememberSaveable { mutableStateOf(false) }
         var dialog by remember { mutableStateOf<String?>(null) }
@@ -95,13 +95,13 @@ class QuickAddActivity : ComponentActivity() {
                 val current = matchingPrefs?.get(WidgetKeys.focus)?.let(::parseFocus)
                 focusTasks = (current?.due.orEmpty() + current?.pinned.orEmpty())
                     .filter { it.steps.isNotEmpty() }
-                    .map { TaskOption(it.task.id, it.task.key, it.task.name) }
-                    .distinctBy { it.id }
-                val lastId = loadQuickTask(this@QuickAddActivity, url)
-                val lastTask = focusTasks.firstOrNull { it.id == lastId } ?: lastId?.let {
+                    .map { TaskOption(it.task.key, it.task.name) }
+                    .distinctBy { it.key }
+                val lastKey = loadQuickTask(this@QuickAddActivity, url)
+                val lastTask = focusTasks.firstOrNull { it.key == lastKey } ?: lastKey?.let {
                     try {
-                        val detail = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tasks/$it"))
-                        TaskOption(detail.id, detail.key, detail.name, detail.breadcrumb)
+                        val detail = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tickets/$it"))
+                        TaskOption(detail.key, detail.name, detail.breadcrumb)
                     } catch (_: ApiException) {
                         null
                     }
@@ -140,10 +140,10 @@ class QuickAddActivity : ComponentActivity() {
             error = null
             scope.launch {
                 try {
-                    request(url, "POST", "/api/tasks/${parent.id}/steps", body.toString())
+                    request(url, "POST", "/api/tickets/${parent.key}/steps", body.toString())
                     name = ""
                     scheduleRefresh(this@QuickAddActivity, now = true)
-                    saveQuickTask(this@QuickAddActivity, url, parent.id)
+                    saveQuickTask(this@QuickAddActivity, url, parent.key)
                     focus.requestFocus()
                     keyboard?.show()
                 } catch (e: CancellationException) {

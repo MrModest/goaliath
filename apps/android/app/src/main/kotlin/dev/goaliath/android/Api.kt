@@ -35,17 +35,19 @@ suspend fun saveBaseUrl(context: Context, url: String) {
     context.settings.edit { it[BaseUrlKey] = url }
 }
 
-private val QuickTaskId = longPreferencesKey("quick_task_id")
+// New names: DataStore throws when a key is read as another type, so the old Long keys
+// ("quick_task_id", "env") are left unread.
+private val QuickTaskKey = stringPreferencesKey("quick_task_key")
 private val QuickTaskServer = stringPreferencesKey("quick_task_server")
 
-suspend fun loadQuickTask(context: Context, base: String): Long? {
+suspend fun loadQuickTask(context: Context, base: String): String? {
     val prefs = context.settings.data.first()
-    return prefs[QuickTaskId].takeIf { prefs[QuickTaskServer] == base }
+    return prefs[QuickTaskKey].takeIf { prefs[QuickTaskServer] == base }
 }
 
-suspend fun saveQuickTask(context: Context, base: String, taskId: Long) {
+suspend fun saveQuickTask(context: Context, base: String, taskKey: String) {
     context.settings.edit {
-        it[QuickTaskId] = taskId
+        it[QuickTaskKey] = taskKey
         it[QuickTaskServer] = base
     }
 }
@@ -53,7 +55,7 @@ suspend fun saveQuickTask(context: Context, base: String, taskId: Long) {
 /** Per widget instance, in Glance's own state store. */
 object WidgetKeys {
     val baseUrl = stringPreferencesKey("base_url")
-    val env = longPreferencesKey("env")
+    val env = stringPreferencesKey("env_id")
     val focus = stringPreferencesKey("focus")
     val environments = stringPreferencesKey("environments")
     val updatedAt = longPreferencesKey("updated_at")
@@ -88,7 +90,7 @@ suspend fun request(base: String, method: String, path: String, body: String? = 
         }
     }
 
-fun focusPath(env: Long?) = if (env == null) "/api/focus" else "/api/focus?env=$env"
+fun focusPath(env: String?) = if (env == null) "/api/focus" else "/api/focus?env=$env"
 
 /** Fetches Focus for one widget instance and stores it; keeps the last data and marks it offline on failure. */
 suspend fun refresh(context: Context, id: GlanceId) {
@@ -125,7 +127,9 @@ suspend fun refreshAll(context: Context) {
 suspend fun optimistic(context: Context, id: GlanceId, change: (Focus) -> Focus) {
     updateAppWidgetState(context, id) { prefs ->
         val text = prefs[WidgetKeys.focus] ?: return@updateAppWidgetState
-        prefs[WidgetKeys.focus] = json.encodeToString(Focus.serializer(), change(parseFocus(text)))
+        // A Focus cached by an older version may not parse; the refresh after the action replaces it.
+        val focus = runCatching { parseFocus(text) }.getOrNull() ?: return@updateAppWidgetState
+        prefs[WidgetKeys.focus] = json.encodeToString(Focus.serializer(), change(focus))
     }
     FocusWidget().update(context, id)
 }

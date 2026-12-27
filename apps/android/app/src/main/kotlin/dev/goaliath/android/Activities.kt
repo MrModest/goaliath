@@ -204,7 +204,7 @@ class EnvironmentActivity : ComponentActivity() {
     private fun Picker(appWidgetId: Int) {
         val scope = rememberCoroutineScope()
         var environments by remember { mutableStateOf<List<Environment>>(emptyList()) }
-        var selected by remember { mutableStateOf<Long?>(null) }
+        var selected by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(Unit) {
             val id = runCatching { GlanceAppWidgetManager(this@EnvironmentActivity).getGlanceIdBy(appWidgetId) }.getOrNull()
                 ?: return@LaunchedEffect finish()
@@ -215,7 +215,7 @@ class EnvironmentActivity : ComponentActivity() {
                 .orEmpty()
         }
 
-        fun choose(env: Long?) = scope.launch {
+        fun choose(env: String?) = scope.launch {
             val id = GlanceAppWidgetManager(this@EnvironmentActivity).getGlanceIdBy(appWidgetId)
             updateAppWidgetState(this@EnvironmentActivity, id) {
                 if (env == null) it.remove(WidgetKeys.env) else it[WidgetKeys.env] = env

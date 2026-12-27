@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNamingStrategy
 
 // The parts of `GET /api/focus` (docs/API.md) that the widget shows. Unknown keys are ignored.
+// Tickets (tasks, routines) are named by key such as T-3; steps and environments by UUID.
 
 @Serializable
 data class Focus(
@@ -26,28 +27,27 @@ data class Focus(
 data class TaskGroup(val task: TaskSummary, val steps: List<Step>)
 
 @Serializable
-data class TaskSummary(val id: Long, val key: String, val name: String, val progress: Progress)
+data class TaskSummary(val key: String, val name: String, val progress: Progress)
 
 @Serializable
 data class Progress(val done: Int, val total: Int)
 
 @Serializable
 data class Step(
-    val id: Long,
-    val taskId: Long,
+    val id: String,
+    val taskKey: String,
     val text: String,
     val status: String,
     val due: String? = null,
-    val environmentIds: List<Long> = emptyList(),
+    val environmentIds: List<String> = emptyList(),
     val pinned: Boolean = false,
     val pinnedAt: String? = null,
     val pinAgeDays: Int? = null,
 )
 
-/** `GET /api/tasks/:id`, for the step sheet. */
+/** `GET /api/tickets/:key` for a task, for the step sheet. */
 @Serializable
 data class TaskDetail(
-    val id: Long,
     val key: String,
     val name: String,
     val breadcrumb: List<Crumb> = emptyList(),
@@ -56,28 +56,29 @@ data class TaskDetail(
 
 /** `GET /api/tasks/search`, for moving a step. */
 @Serializable
-data class TaskOption(val id: Long, val key: String, val name: String, val breadcrumb: List<Crumb> = emptyList())
+data class TaskOption(val key: String, val name: String, val breadcrumb: List<Crumb> = emptyList())
 
+/** [parent] is null for routines whose parent was removed outside the API. */
 @Serializable
-data class RoutineGroup(val parent: Crumb, val breadcrumb: List<Crumb> = emptyList(), val routines: List<Routine>)
+data class RoutineGroup(val parent: Crumb? = null, val breadcrumb: List<Crumb> = emptyList(), val routines: List<Routine>)
 
 @Serializable
 data class Crumb(val name: String)
 
 @Serializable
-data class Routine(val id: Long, val name: String, val scheduleText: String, val streak: Int)
+data class Routine(val key: String, val name: String, val scheduleText: String, val streak: Int)
 
 @Serializable
 data class Rail(val routines: List<RailRoutine> = emptyList())
 
 @Serializable
-data class RailRoutine(val id: Long, val week: List<Tick> = emptyList())
+data class RailRoutine(val key: String, val week: List<Tick> = emptyList())
 
 @Serializable
 data class Tick(val date: String, val value: String, val tickedAt: String)
 
 @Serializable
-data class Environment(val id: Long, val name: String, val icon: String? = null, val color: String? = null)
+data class Environment(val id: String, val name: String, val icon: String? = null, val color: String? = null)
 
 @OptIn(ExperimentalSerializationApi::class)
 val json = Json {
@@ -121,11 +122,11 @@ fun headerDate(today: String): String =
 fun localTime(timestamp: String, zone: ZoneId = ZoneId.systemDefault()): String =
     Instant.parse(timestamp).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))
 
-fun todayTick(focus: Focus, routineId: Long): Tick? =
-    focus.rail.routines.firstOrNull { it.id == routineId }?.week?.firstOrNull { it.date == focus.today }
+fun todayTick(focus: Focus, routineKey: String): Tick? =
+    focus.rail.routines.firstOrNull { it.key == routineKey }?.week?.firstOrNull { it.date == focus.today }
 
 /** Optimistic copy with one step's status changed. */
-fun Focus.withStepStatus(stepId: Long, status: String): Focus {
+fun Focus.withStepStatus(stepId: String, status: String): Focus {
     fun List<TaskGroup>.patch() = map { group ->
         group.copy(steps = group.steps.map { if (it.id == stepId) it.copy(status = status) else it })
     }
@@ -133,11 +134,11 @@ fun Focus.withStepStatus(stepId: Long, status: String): Focus {
 }
 
 /** Optimistic copy with today's tick of one routine set, or cleared when [value] is null. */
-fun Focus.withTodayTick(routineId: Long, value: String?, now: Instant = Instant.now()): Focus {
-    val rest = rail.routines.filter { it.id != routineId }
-    val week = rail.routines.firstOrNull { it.id == routineId }?.week.orEmpty().filter { it.date != today }
+fun Focus.withTodayTick(routineKey: String, value: String?, now: Instant = Instant.now()): Focus {
+    val rest = rail.routines.filter { it.key != routineKey }
+    val week = rail.routines.firstOrNull { it.key == routineKey }?.week.orEmpty().filter { it.date != today }
     val tick = value?.let { listOf(Tick(today, it, now.truncatedTo(ChronoUnit.SECONDS).toString())) }.orEmpty()
-    return copy(rail = Rail(rest + RailRoutine(routineId, week + tick)))
+    return copy(rail = Rail(rest + RailRoutine(routineKey, week + tick)))
 }
 
 /**
@@ -157,7 +158,7 @@ fun normalizeBaseUrl(input: String): String? {
 /** Steps done or skipped over all steps, like task progress on the server. */
 fun progressOf(steps: List<Step>) = Progress(steps.count { it.status == "done" || it.status == "skip" }, steps.size)
 
-fun TaskDetail.withStep(id: Long, change: (Step) -> Step) = copy(steps = steps.map { if (it.id == id) change(it) else it })
+fun TaskDetail.withStep(id: String, change: (Step) -> Step) = copy(steps = steps.map { if (it.id == id) change(it) else it })
 
 /** Due text in the sheet: the overdue and today chips, otherwise a short date such as "Tue 22 Dec". */
 fun dueText(due: String, today: String): String =
@@ -168,7 +169,7 @@ fun pinAgeDays(pinnedAt: String, today: String, zone: ZoneId = ZoneId.systemDefa
     ChronoUnit.DAYS.between(Instant.parse(pinnedAt).atZone(zone).toLocalDate(), LocalDate.parse(today)).toInt()
 
 /** The step the sheet shows after [removed] leaves the task: the next one, else the previous one, else none. */
-fun selectionAfterRemoval(steps: List<Step>, removed: Long): Long? {
+fun selectionAfterRemoval(steps: List<Step>, removed: String): String? {
     val index = steps.indexOfFirst { it.id == removed }
     if (index < 0) return steps.firstOrNull()?.id
     return (steps.getOrNull(index + 1) ?: steps.getOrNull(index - 1))?.id

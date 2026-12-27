@@ -78,9 +78,10 @@ private fun color(c: Color): ColorProvider = ColorProvider(day = c, night = c)
 private fun style(c: Color, size: TextUnit, bold: Boolean = false) =
     TextStyle(color = color(c), fontSize = size, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
 
-private val StepKey = ActionParameters.Key<Long>("step")
+// Not the old Long keys ("step", "routine"): actions still on screen from an older version are ignored.
+private val StepKey = ActionParameters.Key<String>("step_id")
 private val StatusKey = ActionParameters.Key<String>("status")
-private val RoutineKey = ActionParameters.Key<Long>("routine")
+private val RoutineKey = ActionParameters.Key<String>("routine_key")
 private val TickKey = ActionParameters.Key<String>("tick")
 
 internal fun stepIcon(status: String) = when (status) {
@@ -229,7 +230,7 @@ private fun TaskCard(group: TaskGroup, today: String, base: String, environments
     val task = group.task
     Card {
         Row(
-            GlanceModifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp).clickable(openUrl("$base/tasks/${task.id}")),
+            GlanceModifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp).clickable(openUrl("$base/tasks/${task.key}")),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(task.key, style = style(Lavender, 11.sp, bold = true))
@@ -249,7 +250,7 @@ private fun StepRow(step: Step, today: String, environments: List<Environment>, 
     val sheet = actionStartActivity(
         Intent().setClassName(PACKAGE, "$PACKAGE.StepSheetActivity")
             .putExtra(StepSheetActivity.STEP, step.id)
-            .putExtra(StepSheetActivity.TASK, step.taskId)
+            .putExtra(StepSheetActivity.TASK, step.taskKey)
             .putExtra(StepSheetActivity.TODAY, today)
             .setData("goaliath://step/${step.id}".toUri()),
     )
@@ -294,20 +295,20 @@ private fun StepRow(step: Step, today: String, environments: List<Environment>, 
 private fun RoutineCard(group: RoutineGroup, focus: Focus) {
     Card {
         Text(
-            (group.breadcrumb + group.parent).joinToString(" › ") { it.name },
+            (group.breadcrumb + listOfNotNull(group.parent)).joinToString(" › ") { it.name }.ifEmpty { "No parent" },
             style = style(Muted, 11.sp),
             maxLines = 1,
             modifier = GlanceModifier.padding(top = 2.dp, bottom = 4.dp),
         )
         group.routines.forEachIndexed { index, routine ->
             if (index > 0) RuleLine()
-            RoutineRow(routine, todayTick(focus, routine.id))
+            RoutineRow(routine, todayTick(focus, routine.key))
         }
     }
 }
 
 private fun tickAction(routine: Routine, value: String) =
-    actionRunCallback<TickAction>(actionParametersOf(RoutineKey to routine.id, TickKey to value))
+    actionRunCallback<TickAction>(actionParametersOf(RoutineKey to routine.key, TickKey to value))
 
 @Composable
 private fun RoutineRow(routine: Routine, tick: Tick?) {
@@ -408,7 +409,7 @@ class TickAction : ActionCallback {
         val date = today ?: return refresh(context, glanceId)
         runCatching {
             val base = loadBaseUrl(context) ?: return@runCatching
-            val path = "/api/routines/$routine/ticks/$date"
+            val path = "/api/tickets/$routine/ticks/$date"
             if (value == null) request(base, "DELETE", path) else request(base, "PUT", path, """{"value":"$value"}""")
         }
         refresh(context, glanceId)
