@@ -1457,6 +1457,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn projects_migration_allocates_above_tickets_ahead_of_the_sequence() {
+        let pool = pool_at(11).await;
+        sqlx::raw_sql(include_str!("../tests/fixtures/0011_projects.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        run(
+            &pool,
+            &[
+                "UPDATE tickets SET number = 25 WHERE id = 'task-loose'",
+                "UPDATE tickets SET status = 'done' WHERE id = 'project-proxy'",
+            ],
+        )
+        .await;
+        migrate(&pool).await.unwrap();
+
+        let board = crate::pages::board(&pool, true, &Default::default(), None)
+            .await
+            .unwrap();
+        assert_eq!(board["columns"][3]["items"][0]["task"]["key"], "T-26");
+        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
+            .await
+            .unwrap();
+        assert_eq!(task["key"], "T-30");
+    }
+
+    #[tokio::test]
     async fn migration_requires_prepared_ids() {
         let pool = pool_at(10).await;
         let mut conn = pool.acquire().await.unwrap();

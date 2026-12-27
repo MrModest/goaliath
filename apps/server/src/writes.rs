@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use axum::http::StatusCode;
 use chrono::{NaiveDate, NaiveTime, SecondsFormat, Utc};
@@ -979,30 +979,42 @@ pub async fn reorder_steps(pool: &SqlitePool, task: &TicketRef, data: Value) -> 
     Ok(())
 }
 
-/// Sets the manual order of a ticket's direct children. `keys` must list every child exactly
-/// once.
+/// Reorders direct children of the submitted kinds within their existing slots.
 pub async fn reorder_children(pool: &SqlitePool, parent: &TicketRef, data: &Value) -> Result<()> {
     let keys: Vec<String> = argument(data, "keys", "an array of keys")?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let mut given = Vec::with_capacity(keys.len());
+    let mut kinds = HashSet::new();
     for key in &keys {
-        given.push(find_key(&mut tx, key).await?.id);
+        let child = find_key(&mut tx, key).await?;
+        kinds.insert(child.kind);
+        given.push(child.id);
     }
-    let mut existing: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM tickets WHERE parent_id = ?")
-            .bind(&parent.id)
-            .fetch_all(&mut *tx)
-            .await?;
-    existing.sort_unstable();
-    let mut sorted = given.clone();
-    sorted.sort_unstable();
-    if sorted != existing {
+    let existing: Vec<(String, Kind)> = sqlx::query_as(
+        "SELECT id, type FROM tickets WHERE parent_id = ? ORDER BY position, CASE type WHEN 'goal' THEN 0 WHEN 'task' THEN 1 ELSE 2 END, id",
+    )
+    .bind(&parent.id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let slots = existing
+        .iter()
+        .filter(|(_, kind)| kinds.contains(kind))
+        .map(|(id, _)| id)
+        .collect::<HashSet<_>>();
+    let submitted = given.iter().collect::<HashSet<_>>();
+    if submitted.len() != given.len() || submitted != slots {
         return Err(Error::invalid(format!(
-            "keys must contain every child of the {} exactly once",
+            "keys must contain every child of the {} for the submitted kinds exactly once",
             parent.kind.name()
         )));
     }
-    for (position, id) in given.into_iter().enumerate() {
+    let mut given = given.into_iter();
+    for (position, (id, kind)) in existing.into_iter().enumerate() {
+        let id = if kinds.contains(&kind) {
+            given.next().unwrap()
+        } else {
+            id
+        };
         sqlx::query("UPDATE tickets SET position = ? WHERE id = ?")
             .bind(position as i64)
             .bind(id)
@@ -1050,18 +1062,42 @@ pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
     if let Some(id) = &list_id {
         exists(&mut tx, Kind::BacklogList, id).await?;
     }
-    let members = backlog_members(&mut tx).await?;
-    if !members.iter().any(|item| item.id == ticket.id) {
-        return Err(Error::invalid(
-            "Only tasks in backlog status belong to the backlog",
-        ));
-    }
-    let nested = members
+    let mut members = backlog_members(&mut tx).await?;
+    let source = members
         .iter()
-        .any(|item| item.id == ticket.id && item.nested);
+        .position(|item| item.id == ticket.id)
+        .ok_or_else(|| Error::invalid("Only tasks in backlog status belong to the backlog"))?;
+    let mut moved = members.remove(source);
+    if moved.list_id == list_id && !moved.nested {
+        members.insert(source, moved);
+        let mut target = members
+            .into_iter()
+            .filter(|item| item.list_id == list_id)
+            .collect::<Vec<_>>();
+        let slots = target
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| (!item.nested).then_some(i))
+            .collect::<Vec<_>>();
+        let from = slots
+            .iter()
+            .position(|&i| target[i].id == ticket.id)
+            .unwrap();
+        let to = index.clamp(0, slots.len() as i64 - 1) as usize;
+        let mut at = from;
+        while at != to {
+            let next = if at < to { at + 1 } else { at - 1 };
+            target.swap(slots[at], slots[next]);
+            at = next;
+        }
+        set_backlog_positions(&mut tx, &target).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
+
     let mut target = members
         .into_iter()
-        .filter(|item| item.list_id == list_id && item.id != ticket.id)
+        .filter(|item| item.list_id == list_id)
         .collect::<Vec<_>>();
     // `index` counts the rows the Backlog shows, which leave out nested tasks.
     let shown = (target.iter().enumerate())
@@ -1074,15 +1110,8 @@ pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
         (None, Some(&last)) => last + 1,
         (None, None) => target.len(),
     };
-    target.insert(
-        at,
-        BacklogMember {
-            kind: ticket.kind,
-            id: ticket.id,
-            list_id,
-            nested,
-        },
-    );
+    moved.list_id = list_id;
+    target.insert(at, moved);
     set_backlog_positions(&mut tx, &target).await?;
     tx.commit().await?;
     Ok(())

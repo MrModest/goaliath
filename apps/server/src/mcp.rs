@@ -317,7 +317,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "reorder_children",
-            "Set the manual order of a goal's or task's direct children. Name the parent by parent_key and list the key of every child goal, task and routine exactly once, in the new order. A task's steps keep their own order.",
+            "Set the manual order of a goal's or task's direct children. Name the parent by parent_key and list each child of the kinds you want to reorder exactly once, in the new order. Children of omitted kinds keep their slots. A task's steps keep their own order.",
             object_schema(
                 json!({
                     "parent_key": { "type": "string", "description": "The goal's or task's key, such as T-2." },
@@ -1155,7 +1155,8 @@ mod tests {
             .unwrap();
         assert_eq!(keys("T-2").await, ["T-6", "T-5"]);
 
-        let every = "keys must contain every child of the goal exactly once";
+        let every =
+            "keys must contain every child of the goal for the submitted kinds exactly once";
         for (keys, message) in [
             (json!(["T-3"]), every),
             (json!(["R-4", "T-3", "T-3"]), every),

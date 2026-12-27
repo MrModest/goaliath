@@ -15,10 +15,10 @@ use crate::{
 
 fn extend(base: impl Serialize, extra: Value) -> Value {
     let mut value = json!(base);
-    value
-        .as_object_mut()
-        .unwrap()
-        .extend(extra.as_object().unwrap().clone());
+    let Value::Object(extra) = extra else {
+        unreachable!("extension must be an object");
+    };
+    value.as_object_mut().unwrap().extend(extra);
     value
 }
 
@@ -163,33 +163,43 @@ impl Data {
     /// Direct children in their shared manual order (ties: tasks, then routines, then id). A
     /// task carries its own children, at any depth.
     fn children(&self, parent: &str) -> Vec<Value> {
-        self.children_below(parent, &mut vec![parent])
+        let mut by_parent = HashMap::<&str, Vec<&Ticket>>::new();
+        for ticket in self
+            .tasks
+            .values()
+            .chain(self.routines.values().map(|r| &**r))
+        {
+            if let Some(parent) = ticket.parent.parent_id.as_deref() {
+                by_parent.entry(parent).or_default().push(ticket);
+            }
+        }
+        for children in by_parent.values_mut() {
+            children
+                .sort_by_key(|ticket| (ticket.position, ticket.kind == Kind::Routine, &ticket.id));
+        }
+        self.children_below(parent, &mut by_parent)
     }
 
-    fn children_below<'a>(&'a self, parent: &str, path: &mut Vec<&'a str>) -> Vec<Value> {
-        let is_child = |t: &Ticket| t.parent.parent_id.as_deref() == Some(parent);
-        let mut children = Vec::new();
-        for task in self.tasks.values().filter(|t| is_child(t)) {
-            // The server refuses cycles; this only guards against raw SQL.
-            let below = if path.contains(&task.id.as_str()) {
-                Vec::new()
-            } else {
-                path.push(&task.id);
-                let below = self.children_below(&task.id, path);
-                path.pop();
-                below
-            };
-            let summary = extend(self.task_summary(task), json!({ "children": below }));
-            children.push(((task.position, 1, &task.id), summary));
-        }
-        for routine in self.routines.values().filter(|r| is_child(r)) {
-            children.push((
-                (routine.position, 2, &routine.id),
-                self.routine_summary(routine),
-            ));
-        }
-        children.sort_by_key(|(key, _)| *key);
-        children.into_iter().map(|(_, child)| child).collect()
+    fn children_below<'a>(
+        &'a self,
+        parent: &str,
+        by_parent: &mut HashMap<&'a str, Vec<&'a Ticket>>,
+    ) -> Vec<Value> {
+        by_parent
+            .remove(parent)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|ticket| {
+                if let Some(routine) = self.routines.get(&ticket.id) {
+                    return self.routine_summary(routine);
+                }
+                // Removing each parent's entry also bounds cycles introduced by raw SQL.
+                let below = self.children_below(&ticket.id, by_parent);
+                let mut summary = self.task_summary(ticket);
+                summary["children"] = Value::Array(below);
+                summary
+            })
+            .collect()
     }
 
     fn focus_routines(&self) -> Vec<&Routine> {
@@ -238,19 +248,19 @@ pub async fn detail(pool: &SqlitePool, ticket: &TicketRef) -> Result<Value> {
             "breadcrumb": data.breadcrumb(own.parent.get()), "links": links,
         })
     };
-    Ok(match ticket.kind {
+    let mut detail = match ticket.kind {
         Kind::Goal => {
             let goal = data.goals.get(id).ok_or_else(missing)?;
             extend(
                 extend(goal, spaces(goal)),
-                json!({ "progress": data.progress(id), "children": data.children(id) }),
+                json!({ "progress": data.progress(id) }),
             )
         }
         Kind::Task => {
             let task = data.tasks.get(id).ok_or_else(missing)?;
             extend(
                 extend(extend(task, data.task_properties(task)), spaces(task)),
-                json!({ "steps": data.steps(id), "children": data.children(id) }),
+                json!({ "steps": data.steps(id) }),
             )
         }
         Kind::Routine => {
@@ -268,7 +278,11 @@ pub async fn detail(pool: &SqlitePool, ticket: &TicketRef) -> Result<Value> {
             )
         }
         _ => unreachable!("only tickets have details"),
-    })
+    };
+    if matches!(ticket.kind, Kind::Goal | Kind::Task) {
+        detail["children"] = Value::Array(data.children(id));
+    }
+    Ok(detail)
 }
 
 async fn snapshot(pool: &SqlitePool) -> Result<Data> {
@@ -802,7 +816,9 @@ pub async fn board(
                         .filter_map(|crumb| data.goals.get(crumb.id))
                         .any(|goal| goals.contains(&goal.number)))
                 && data.in_space(task, space)
-                && (open(&task.status) || local_date(&task.updated_at) >= data.today - Days::new(6))
+                && (task.pin.pinned
+                    || open(&task.status)
+                    || local_date(&task.updated_at) >= data.today - Days::new(6))
         })
         .collect::<Vec<_>>();
     tasks.sort_by_key(|task| (&task.pin.pinned_at, &task.id));
@@ -1001,6 +1017,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn detail_rolls_up_a_deep_task_chain() {
+        let pool = pool().await;
+        let root = create(&pool, Kind::Goal, json!({ "name": "Root" })).await;
+        let mut leaf = root.clone();
+        for _ in 0..200 {
+            leaf = create(
+                &pool,
+                Kind::Task,
+                json!({ "name": "Nested", "parent": leaf }),
+            )
+            .await;
+        }
+        let step = crate::writes::add_step(
+            &pool,
+            &reference(&pool, &leaf).await,
+            json!({ "text": "Leaf step", "pinned": true }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(step["pinned"], true);
+
+        let page = detail(&pool, &reference(&pool, &root).await).await.unwrap();
+        assert_eq!(page["progress"], json!({ "done": 0, "total": 1 }));
+        let mut node = &page;
+        for _ in 0..200 {
+            node = &node["children"][0];
+            assert_eq!(node["progress"], json!({ "done": 0, "total": 1 }));
+            assert_eq!(node["pinned_step_count"], 1);
+        }
+        assert_eq!(node["key"], leaf);
+        assert_eq!(node["children"], json!([]));
+        assert!(serde_json::to_string(&page).unwrap().contains(&leaf));
+    }
+
+    #[tokio::test]
+    async fn reorder_children_keeps_omitted_kinds_in_their_slots() {
+        let pool = pool().await;
+        let goal = create(&pool, Kind::Goal, json!({ "name": "Root" })).await;
+        let task = create(&pool, Kind::Task, json!({ "name": "Task", "parent": goal })).await;
+        let child = create(
+            &pool,
+            Kind::Goal,
+            json!({ "name": "Child goal", "parent": goal }),
+        )
+        .await;
+        let routine = create(
+            &pool,
+            Kind::Routine,
+            json!({ "name": "Routine", "parent": goal }),
+        )
+        .await;
+        let parent = reference(&pool, &goal).await;
+        crate::writes::reorder_children(&pool, &parent, &json!({ "keys": [routine, task] }))
+            .await
+            .unwrap();
+        let numbers: Vec<i64> =
+            sqlx::query_scalar("SELECT number FROM tickets WHERE parent_id = ? ORDER BY position")
+                .bind(&parent.id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(numbers, [4, 3, 2]);
+        assert_eq!(child, "G-3");
+    }
+
+    #[tokio::test]
     async fn backlog_hides_children_of_backlog_tasks_and_keeps_their_place() {
         let pool = pool().await;
         let parent = create(&pool, Kind::Task, json!({ "name": "Parent" })).await; // T-1
@@ -1019,7 +1101,7 @@ mod tests {
         };
         assert_eq!(rows().await, ["T-1", "T-3"]);
         assert_eq!(sidebar(&pool).await.unwrap()["counts"]["backlog"], 2);
-        // The index counts shown rows: moving T-1 after T-3 keeps T-2 right behind T-1.
+        // The index counts shown rows. Moving T-1 leaves T-2 in the middle slot.
         crate::writes::move_backlog(&pool, json!({ "key": "T-1", "index": 1, "list_id": null }))
             .await
             .unwrap();
@@ -1031,16 +1113,12 @@ mod tests {
         crate::writes::update(
             &pool,
             Kind::Task,
-            &reference(&pool, "T-1").await.id,
-            json!({ "status": "todo" }),
+            &reference(&pool, "T-2").await.id,
+            json!({ "parent": null }),
         )
         .await
         .unwrap();
-        assert_eq!(
-            rows().await,
-            ["T-2", "T-3"],
-            "the child shows once its parent leaves backlog"
-        );
+        assert_eq!(rows().await, ["T-1", "T-2", "T-3"]);
     }
 
     #[tokio::test]

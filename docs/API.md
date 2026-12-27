@@ -111,7 +111,7 @@ export interface CreateStep { text: string; status?: StepStatus; due?: DateStr |
 /** `task_key` moves the step to another task. */
 export type UpdateStep = Partial<CreateStep & { task_key: ItemKey }>;
 export interface ReorderSteps { step_ids: Uuid[] }   // every step of the task, in the new order
-export interface ReorderChildren { keys: ItemKey[] }   // every direct child of the goal or task, in the new order
+export interface ReorderChildren { keys: ItemKey[] }   // every direct child of the submitted kinds, in the new order
 
 export interface CreateRoutine {
   name: string; parent: ItemKey; description?: string; status?: RoutineStatus; pinned?: boolean; labels?: string[]; spaces?: string[];
@@ -295,7 +295,7 @@ export interface RoutineDetail extends Routine, SpacesDetail {
 | DELETE | `/api/tickets/:key` | | 204 or 409 (see below) |
 | POST | `/api/tickets/:key/steps` | `CreateStep` | `Step` (appended: `position = max + 1`; 400 unless the ticket is a task) |
 | PUT | `/api/tickets/:key/steps/order` | `ReorderSteps` | 204 (sets `position` 0..n-1; 400 unless the ids are exactly the task's steps) |
-| PUT | `/api/tickets/:key/children/order` | `ReorderChildren` | 204 (sets the children's `position` 0..n-1; 400 unless the keys are exactly the goal's or task's direct children) |
+| PUT | `/api/tickets/:key/children/order` | `ReorderChildren` | 204 (sets the children's `position` 0..n-1; 400 unless the keys list every direct child of the submitted kinds exactly once. Omitted kinds keep their slots) |
 | PATCH | `/api/steps/:id` | `UpdateStep` | `Step` |
 | DELETE | `/api/steps/:id` | | 204 |
 | PUT | `/api/tickets/:key/ticks/:date` | `SetTick` | `DayTick` (see below) |
