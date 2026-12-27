@@ -10,7 +10,7 @@ try:
 except subprocess.CalledProcessError:
     span = "HEAD"  # The first release covers the whole history.
 subjects = git("log", "--first-parent", "--format=%s", span).splitlines()
-for kind, heading in [("minor", "New"), ("patch", "Fixes")]:
+for kind, heading in [("minor", "New"), ("patch", "Fixes and refactoring")]:
     lines = [re.sub(r"^[^:]+: ", "", s, count=1) for s in subjects if classify(s) == kind]
     if lines:
         print(f"## {heading}")

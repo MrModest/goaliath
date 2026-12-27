@@ -1,12 +1,12 @@
 import re
 import sys
 
-TITLE = re.compile(r"^(fix|feat|chore)(\([a-z0-9-]+\))?: .+")
+TITLE = re.compile(r"^(fix|feat|chore|refactor)(\([a-z0-9-]+\))?: .+")
 KINDS = ["none", "patch", "minor"]
 
 def classify(subject):
     match = TITLE.fullmatch(subject.replace("!:", ":", 1))
-    return {"fix": "patch", "feat": "minor"}.get(match[1], "none") if match else "none"
+    return {"fix": "patch", "refactor": "patch", "feat": "minor"}.get(match[1], "none") if match else "none"
 
 def bump(version, kind):
     major, minor, patch = map(int, version.split("."))
