@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::{
-    db::{Kind, ParentRef, Result},
+    db::{Kind, Result, TicketRef},
     logic::{Schedule, monday, today},
     writes::{insert, replace_labels},
 };
@@ -12,18 +12,31 @@ async fn new_id(
     conn: &mut SqliteConnection,
     kind: Kind,
     body: Value,
-    owner: Option<ParentRef>,
-) -> Result<i64> {
-    Ok(insert(conn, kind, body, owner).await?["id"]
-        .as_i64()
-        .unwrap())
+    owner: Option<&TicketRef>,
+) -> Result<String> {
+    Ok(insert(conn, kind, body, owner).await?.0)
+}
+
+/// A seeded ticket: its key for parents in later bodies, and its reference for direct writes.
+struct Seeded {
+    key: Value,
+    ticket: TicketRef,
+}
+
+async fn new_ticket(conn: &mut SqliteConnection, kind: Kind, body: Value) -> Result<Seeded> {
+    let (id, entity) = insert(conn, kind, body, None).await?;
+    Ok(Seeded {
+        key: entity["key"].clone(),
+        ticket: TicketRef { kind, id },
+    })
 }
 
 pub async fn demo(pool: &SqlitePool) -> Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let has_goals: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM goals)")
-        .fetch_one(&mut *tx)
-        .await?;
+    let has_goals: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tickets WHERE type = 'goal')")
+            .fetch_one(&mut *tx)
+            .await?;
     if has_goals {
         return Ok(());
     }
@@ -40,167 +53,136 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     .await?;
 
     let mut goals = Vec::new();
-    for (name, status, color, pinned) in [
-        ("Get citizenship", "in_progress", "violet", false),
-        ("Settle into the flat", "in_progress", "green", true),
-        ("Homelab", "in_progress", "teal", false),
-        ("Health & sleep", "in_progress", "red", true),
-        ("Family time", "in_progress", "orange", false),
-        ("Learn to cook", "in_progress", "yellow", false),
-        ("Trip to Japan with the family", "formalized", "pink", false),
-        ("Learn to swim properly", "backlog", "blue", false),
-        ("Fix up the balcony", "backlog", "green", false),
-        ("Piano basics", "paused", "pink", false),
+    for (name, status, pinned) in [
+        ("Get citizenship", "in_progress", false),
+        ("Settle into the flat", "in_progress", true),
+        ("Homelab", "in_progress", false),
+        ("Health & sleep", "in_progress", true),
+        ("Family time", "in_progress", false),
+        ("Learn to cook", "in_progress", false),
+        ("Trip to Japan with the family", "formalized", false),
+        ("Learn to swim properly", "backlog", false),
+        ("Fix up the balcony", "backlog", false),
+        ("Piano basics", "paused", false),
     ] {
-        let id = new_id(
-            &mut tx,
-            Kind::Goal,
-            json!({ "name": name, "status": status, "color": color, "pinned": pinned }),
-            None,
-        )
-        .await?;
-        goals.push(ParentRef {
-            kind: Kind::Goal,
-            id,
-        });
+        let body = json!({ "name": name, "status": status, "pinned": pinned });
+        goals.push(new_ticket(&mut tx, Kind::Goal, body).await?);
     }
     let mut projects = Vec::new();
     for (name, parent, status, pinned) in [
-        ("Pass telc B1 test", goals[0], "in_progress", true),
-        ("Documents", goals[0], "blocked", false),
-        ("Furnish the hall", goals[1], "in_progress", false),
-        ("Public proxy", goals[2], "in_progress", true),
-        ("Remove wisdom teeth", goals[3], "in_progress", false),
-        ("Plant boxes", goals[8], "backlog", false),
+        ("Pass telc B1 test", &goals[0], "in_progress", true),
+        ("Documents", &goals[0], "blocked", false),
+        ("Furnish the hall", &goals[1], "in_progress", false),
+        ("Public proxy", &goals[2], "in_progress", true),
+        ("Remove wisdom teeth", &goals[3], "in_progress", false),
+        ("Plant boxes", &goals[8], "backlog", false),
     ] {
-        let id = new_id(
-            &mut tx,
-            Kind::Project,
-            json!({ "name": name, "parent": parent, "status": status, "pinned": pinned }),
-            None,
-        )
-        .await?;
-        projects.push(ParentRef {
-            kind: Kind::Project,
-            id,
-        });
+        let body =
+            json!({ "name": name, "parent": parent.key, "status": status, "pinned": pinned });
+        projects.push(new_ticket(&mut tx, Kind::Project, body).await?);
     }
-    let german = new_id(
-        &mut tx,
-        Kind::Project,
-        json!({
-            "name": "Develop German enough", "parent": projects[0], "status": "in_progress",
-        }),
-        None,
-    )
-    .await?;
-    projects.push(ParentRef {
-        kind: Kind::Project,
-        id: german,
+    let body = json!({
+        "name": "Develop German enough", "parent": projects[0].key, "status": "in_progress",
     });
-    let spring = new_id(
-        &mut tx,
-        Kind::Project,
-        json!({ "name": "Spring cleaning", "parent": null, "status": "backlog", "pinned": true }),
-        None,
-    )
-    .await?;
-    projects.push(ParentRef {
-        kind: Kind::Project,
-        id: spring,
-    });
+    projects.push(new_ticket(&mut tx, Kind::Project, body).await?);
+    let body =
+        json!({ "name": "Spring cleaning", "parent": null, "status": "backlog", "pinned": true });
+    projects.push(new_ticket(&mut tx, Kind::Project, body).await?);
 
     let mut tasks = Vec::new();
     for (name, parent, status, pinned, christmas) in [
         (
             "Collect all the requirements",
-            Some(goals[0]),
+            Some(&goals[0]),
             "in_progress",
             true,
             false,
         ),
         (
             "Find a German tutor",
-            Some(projects[6]),
+            Some(&projects[6]),
             "in_progress",
             true,
             false,
         ),
         (
             "Register for the telc B1 exam",
-            Some(projects[0]),
+            Some(&projects[0]),
             "todo",
             true,
             true,
         ),
         (
             "Book a mock exam at the VHS",
-            Some(projects[0]),
+            Some(&projects[0]),
             "paused",
             true,
             false,
         ),
         (
             "Translate the marriage certificate",
-            Some(projects[1]),
+            Some(&projects[1]),
             "blocked",
             true,
             false,
         ),
-        ("Hang the mirror", Some(projects[2]), "todo", true, true),
+        ("Hang the mirror", Some(&projects[2]), "todo", true, true),
         (
             "Assemble the hall cabinet",
-            Some(projects[2]),
+            Some(&projects[2]),
             "done",
             true,
             false,
         ),
         (
             "Configure Caddy + WireGuard on the VPS",
-            Some(projects[3]),
+            Some(&projects[3]),
             "in_progress",
             true,
             false,
         ),
         (
             "Get X-ray done",
-            Some(projects[4]),
+            Some(&projects[4]),
             "in_progress",
             true,
             false,
         ),
-        ("See the surgeon", Some(projects[4]), "backlog", false, true),
+        (
+            "See the surgeon",
+            Some(&projects[4]),
+            "backlog",
+            false,
+            true,
+        ),
         ("Chores", None, "in_progress", true, true),
         (
             "Plan a zoo day over the holidays",
-            Some(goals[4]),
+            Some(&goals[4]),
             "backlog",
             false,
             true,
         ),
         (
             "Try a new soup recipe",
-            Some(goals[5]),
+            Some(&goals[5]),
             "done",
             false,
             false,
         ),
-        ("Wash the windows", Some(projects[7]), "todo", true, false),
+        ("Wash the windows", Some(&projects[7]), "todo", true, false),
     ] {
-        let id = new_id(&mut tx, Kind::Task, json!({
-            "name": name, "parent": parent, "status": status, "pinned": pinned,
+        let body = json!({
+            "name": name, "parent": parent.map(|p| &p.key), "status": status, "pinned": pinned,
             "deadline": (name == "Register for the telc B1 exam").then(|| today + Days::new(10)),
-            "backlog_list_id": christmas.then_some(list_id),
-        }), None).await?;
-        tasks.push(ParentRef {
-            kind: Kind::Task,
-            id,
+            "backlog_list_id": christmas.then_some(&list_id),
         });
+        tasks.push(new_ticket(&mut tx, Kind::Task, body).await?);
     }
 
     let mut environments = Vec::new();
     for name in ["Home", "Computer", "Phone", "Town"] {
-        let existing: Option<i64> =
+        let existing: Option<String> =
             sqlx::query_scalar("SELECT id FROM environments WHERE name = ? ORDER BY id LIMIT 1")
                 .bind(name)
                 .fetch_optional(&mut *tx)
@@ -301,11 +283,11 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         let due = due.map(|offset| today + TimeDelta::days(offset));
         let id = new_id(&mut tx, Kind::Step, json!({
             "text": text, "status": status, "environment_ids": [environments[env]], "due": due, "pinned": pin_age.is_some(),
-        }), Some(tasks[task])).await?;
+        }), Some(&tasks[task].ticket)).await?;
         if let Some(age) = pin_age {
             sqlx::query("UPDATE steps SET pinned_at = ? WHERE id = ?")
                 .bind(stamp(age))
-                .bind(id)
+                .bind(&id)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -314,7 +296,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     for (i, (name, parent, days, every, time, pinned)) in [
         (
             "Workout 20 min",
-            goals[3],
+            &goals[3],
             vec![1, 3, 6],
             1,
             Some("09:00"),
@@ -322,7 +304,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ),
         (
             "In bed by 23:30",
-            goals[3],
+            &goals[3],
             (1..=7).collect::<Vec<_>>(),
             1,
             Some("23:30"),
@@ -330,7 +312,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ),
         (
             "Learn new words with Anki",
-            projects[6],
+            &projects[6],
             (1..=7).collect(),
             1,
             Some("13:00"),
@@ -338,32 +320,27 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ),
         (
             "Lessons with the tutor",
-            projects[6],
+            &projects[6],
             vec![2, 4],
             1,
             Some("17:30"),
             true,
         ),
-        ("Date night, just us", goals[4], vec![6], 2, None, true),
-        ("Cook something new", goals[5], vec![7], 1, None, false),
+        ("Date night, just us", &goals[4], vec![6], 2, None, true),
+        ("Cook something new", &goals[5], vec![7], 1, None, false),
     ]
     .into_iter()
     .enumerate()
     {
         let anchor = monday(today);
-        let id = new_id(
-            &mut tx,
-            Kind::Routine,
-            json!({
-                "name": name, "parent": parent, "weekdays": days, "every_n_weeks": every,
-                "anchor_date": anchor, "time": time, "pinned": pinned,
-            }),
-            None,
-        )
-        .await?;
-        sqlx::query("UPDATE routines SET created_at = ? WHERE id = ?")
+        let body = json!({
+            "name": name, "parent": parent.key, "weekdays": days, "every_n_weeks": every,
+            "anchor_date": anchor, "time": time, "pinned": pinned,
+        });
+        let id = new_ticket(&mut tx, Kind::Routine, body).await?.ticket.id;
+        sqlx::query("UPDATE tickets SET created_at = ? WHERE id = ?")
             .bind(stamp(42))
-            .bind(id)
+            .bind(&id)
             .execute(&mut *tx)
             .await?;
         let schedule = Schedule {
@@ -381,86 +358,90 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
                 7 | 9 => continue,
                 _ => "success",
             };
-            sqlx::query("INSERT INTO routine_ticks (routine_id, date, value, ticked_at) VALUES (?, ?, ?, ?)")
-                .bind(id).bind(day).bind(value).bind(stamp(age as i64))
+            sqlx::query("INSERT INTO routine_ticks (id, ticket_id, date, value, ticked_at) VALUES (?, ?, ?, ?, ?)")
+                .bind(crate::db::new_id()).bind(&id).bind(day).bind(value).bind(stamp(age as i64))
                 .execute(&mut *tx).await?;
         }
     }
     for (owner, body) in [
         (
-            tasks[0],
+            &tasks[0],
             "Double-check the requirements when the office sends the appointment letter.",
         ),
         (
-            tasks[1],
+            &tasks[1],
             "Lena can do **Tuesdays or Thursdays** after work.",
         ),
         (
-            projects[0],
+            &projects[0],
             "Use the official model test to get a baseline.",
         ),
     ] {
-        insert(&mut tx, Kind::Comment, json!({ "body": body }), Some(owner)).await?;
+        insert(
+            &mut tx,
+            Kind::Comment,
+            json!({ "body": body }),
+            Some(&owner.ticket),
+        )
+        .await?;
     }
     for (item, labels) in [
-        (goals[0], &["paperwork"][..]),
-        (goals[3], &["health"]),
-        (projects[4], &["health"]),
-        (tasks[0], &["paperwork", "deep-work"]),
-        (tasks[2], &["paperwork", "quick-win"]),
-        (tasks[4], &["paperwork"]),
-        (tasks[5], &["quick-win"]),
-        (tasks[7], &["deep-work"]),
-        (tasks[8], &["health"]),
+        (&goals[0], &["paperwork"][..]),
+        (&goals[3], &["health"]),
+        (&projects[4], &["health"]),
+        (&tasks[0], &["paperwork", "deep-work"]),
+        (&tasks[2], &["paperwork", "quick-win"]),
+        (&tasks[4], &["paperwork"]),
+        (&tasks[5], &["quick-win"]),
+        (&tasks[7], &["deep-work"]),
+        (&tasks[8], &["health"]),
     ] {
         let labels = labels.iter().map(|label| label.to_string()).collect();
-        replace_labels(&mut tx, item.kind, item.id, "labels", labels).await?;
+        replace_labels(&mut tx, &item.ticket.id, "labels", labels).await?;
     }
     // Goals scope everything under them; tasks add their own.
     for (item, space) in [
-        (goals[0], "paperwork"),
-        (goals[2], "homelab"),
-        (goals[3], "health"),
-        (tasks[7], "networking"),
-        (tasks[10], "household"),
+        (&goals[0], "paperwork"),
+        (&goals[2], "homelab"),
+        (&goals[3], "health"),
+        (&tasks[7], "networking"),
+        (&tasks[10], "household"),
     ] {
-        replace_labels(&mut tx, item.kind, item.id, "spaces", vec![space.into()]).await?;
+        replace_labels(&mut tx, &item.ticket.id, "spaces", vec![space.into()]).await?;
     }
-    // Stored as links::create would: directed types from-to, relates_to smaller (kind, id) first.
+    // Stored as links::create would: directed types from-to, relates_to smaller UUID first.
     for (link_type, from, to) in [
-        ("blocks", tasks[8], tasks[9]),
-        ("blocks", projects[1], tasks[0]),
-        ("blocks", tasks[4], goals[0]),
-        ("depends_on", tasks[0], projects[0]),
-        ("depends_on", tasks[3], tasks[1]),
-        ("relates_to", projects[7], tasks[5]),
-        ("relates_to", goals[1], projects[7]),
+        ("blocks", &tasks[8], &tasks[9]),
+        ("blocks", &projects[1], &tasks[0]),
+        ("blocks", &tasks[4], &goals[0]),
+        ("depends_on", &tasks[0], &projects[0]),
+        ("depends_on", &tasks[3], &tasks[1]),
+        ("relates_to", &projects[7], &tasks[5]),
+        ("relates_to", &goals[1], &projects[7]),
     ] {
-        sqlx::query(
-            "INSERT INTO links (type, from_kind, from_id, to_kind, to_id) VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(link_type)
-        .bind(from.kind.name())
-        .bind(from.id)
-        .bind(to.kind.name())
-        .bind(to.id)
-        .execute(&mut *tx)
-        .await?;
+        let (mut from, mut to) = (&from.ticket.id, &to.ticket.id);
+        if link_type == "relates_to" && to < from {
+            (from, to) = (to, from);
+        }
+        sqlx::query("INSERT INTO ticket_links (id, type, from_id, to_id) VALUES (?, ?, ?, ?)")
+            .bind(crate::db::new_id())
+            .bind(link_type)
+            .bind(from)
+            .bind(to)
+            .execute(&mut *tx)
+            .await?;
     }
     // Preparation before the exam.
     for children in [
-        [tasks[0], projects[1], projects[0]],
-        [projects[6], tasks[3], tasks[2]],
+        [&tasks[0], &projects[1], &projects[0]],
+        [&projects[6], &tasks[3], &tasks[2]],
     ] {
         for (position, child) in children.into_iter().enumerate() {
-            sqlx::query(&format!(
-                "UPDATE {} SET position = ? WHERE id = ?",
-                child.kind.table()
-            ))
-            .bind(position as i64)
-            .bind(child.id)
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query("UPDATE tickets SET position = ? WHERE id = ?")
+                .bind(position as i64)
+                .bind(&child.ticket.id)
+                .execute(&mut *tx)
+                .await?;
         }
     }
     tx.commit().await?;

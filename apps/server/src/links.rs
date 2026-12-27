@@ -1,18 +1,15 @@
-//! Links between goals, projects and tasks (migration 0010), such as "T-3 blocks P-2".
+//! Links between tickets (`ticket_links`), such as "T-3 blocks P-2".
 
 use serde_json::{Value, json};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 use crate::{
-    db::{Error, Key, Kind, ParentRef, Result, exists},
+    db::{Error, Kind, Result, TicketRef, find_key, key_sql, new_id},
     writes::argument,
 };
 
-/// The kinds a link can join, in any combination. The table doesn't check them (0010).
-pub const KINDS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task];
-
 pub struct LinkType {
-    /// Stored in `links.type`, read from the `from` side.
+    /// Stored in `ticket_links.type`, read from the `from` side.
     pub name: &'static str,
     pub label: &'static str,
     /// The same link read from the `to` side; equal to `name` for a symmetric type.
@@ -20,7 +17,7 @@ pub struct LinkType {
     pub inverse_label: &'static str,
 }
 
-/// Every link type. The table doesn't check `type` (0010), so adding a type is one entry here and
+/// Every link type. The table doesn't check `type`, so adding a type is one entry here and
 /// one in the web's `linkTypes`.
 pub const TYPES: &[LinkType] = &[
     LinkType {
@@ -67,41 +64,41 @@ fn parse(name: &str) -> Result<(&'static LinkType, bool)> {
         .ok_or_else(|| Error::choice("type", name, " for links", &names()))
 }
 
-fn end(data: &Value, field: &str) -> Result<ParentRef> {
-    let item: ParentRef = argument(data, field, "an object with kind and id")?;
-    Kind::parse(item.kind.name(), &format!(" for link {field}"), KINDS)?;
-    Ok(item)
+/// One end of a new link: a ticket's key.
+async fn end(conn: &mut SqliteConnection, data: &Value, field: &str) -> Result<TicketRef> {
+    let key: String = argument(data, field, "a key such as T-3")?;
+    find_key(conn, &key).await
 }
 
-/// Links `from` to `to` with `type`, any name from `names()`. An inverse name is stored the
-/// other way round; a symmetric link with the smaller (kind, id) first. Linking again is a no-op.
-/// Returns the link as `from` reads it.
+/// Links `from` to `to` with `type`, any name from `names()`; both ends are keys. An inverse name
+/// is stored the other way round; a symmetric link with the smaller UUID first. Linking again is
+/// a no-op. Returns the link as `from` reads it.
 pub async fn create(pool: &SqlitePool, data: Value) -> Result<Value> {
     let name: String = argument(&data, "type", "a string")?;
     let (link, swap) = parse(&name)?;
-    let (from, to) = (end(&data, "from")?, end(&data, "to")?);
-    if from == to {
-        return Err(Error::invalid("An item cannot link to itself"));
-    }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    exists(&mut tx, from.kind, from.id).await?;
-    exists(&mut tx, to.kind, to.id).await?;
-    let (mut a, mut b) = if swap { (to, from) } else { (from, to) };
-    if link.inverse == link.name && (b.kind.name(), b.id) < (a.kind.name(), a.id) {
+    let (from, to) = (
+        end(&mut tx, &data, "from").await?,
+        end(&mut tx, &data, "to").await?,
+    );
+    if from == to {
+        return Err(Error::invalid("A ticket cannot link to itself"));
+    }
+    let (mut a, mut b) = if swap { (&to, &from) } else { (&from, &to) };
+    if link.inverse == link.name && b.id < a.id {
         (a, b) = (b, a);
     }
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO links (type, from_kind, from_id, to_kind, to_id) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT DO UPDATE SET id = id RETURNING id",
+    let id: String = sqlx::query_scalar(
+        "INSERT INTO ticket_links (id, type, from_id, to_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT (type, from_id, to_id) DO UPDATE SET id = id RETURNING id",
     )
+    .bind(new_id())
     .bind(link.name)
-    .bind(a.kind.name())
-    .bind(a.id)
-    .bind(b.kind.name())
-    .bind(b.id)
+    .bind(&a.id)
+    .bind(&b.id)
     .fetch_one(&mut *tx)
     .await?;
-    let created = of(&mut tx, from)
+    let created = of(&mut tx, &from.id)
         .await?
         .into_iter()
         .find(|row| row["id"] == id)
@@ -110,8 +107,8 @@ pub async fn create(pool: &SqlitePool, data: Value) -> Result<Value> {
     Ok(created)
 }
 
-pub async fn delete(pool: &SqlitePool, id: i64) -> Result<()> {
-    let deleted = sqlx::query("DELETE FROM links WHERE id = ?")
+pub async fn delete(pool: &SqlitePool, id: &str) -> Result<()> {
+    let deleted = sqlx::query("DELETE FROM ticket_links WHERE id = ?")
         .bind(id)
         .execute(pool)
         .await?
@@ -124,44 +121,30 @@ pub async fn delete(pool: &SqlitePool, id: i64) -> Result<()> {
 
 #[derive(FromRow)]
 struct Row {
-    id: i64,
+    id: String,
     #[sqlx(rename = "type")]
     link_type: String,
     reverse: bool,
-    kind: String,
-    item_id: i64,
-    number: i64,
+    kind: Kind,
+    key: String,
     name: String,
     status: String,
 }
 
-/// `item`'s links as it reads them, ordered by type (as in `names()`) and then creation:
-/// `{id, type, label, item: {kind, id, key, name, status}}`, where `type` is the stored one
-/// or its inverse.
-pub async fn of(conn: &mut SqliteConnection, item: ParentRef) -> Result<Vec<Value>> {
-    let items = KINDS
-        .iter()
-        .map(|kind| {
-            format!(
-                "SELECT '{}' AS kind, id, number, name, status FROM {}",
-                kind.name(),
-                kind.table()
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
+/// The links of the ticket with UUID `ticket` as it reads them, ordered by type (as in
+/// `names()`) and then creation: `{id, type, label, item: {kind, key, name, status}}`, where
+/// `type` is the stored one or its inverse.
+pub async fn of(conn: &mut SqliteConnection, ticket: &str) -> Result<Vec<Value>> {
     let sql = format!(
-        "WITH items AS ({items})
-         SELECT l.id, l.type, l.reverse, i.kind, i.id AS item_id, i.number, i.name, i.status FROM (
-             SELECT id, type, 0 AS reverse, to_kind AS kind, to_id AS item_id FROM links
-             WHERE from_kind = ?1 AND from_id = ?2
+        "SELECT l.id, l.type, l.reverse, t.type AS kind, {} AS key, t.name, t.status FROM (
+             SELECT id, type, 0 AS reverse, to_id AS other FROM ticket_links WHERE from_id = ?1
              UNION ALL
-             SELECT id, type, 1, from_kind, from_id FROM links WHERE to_kind = ?1 AND to_id = ?2
-         ) l JOIN items i ON i.kind = l.kind AND i.id = l.item_id ORDER BY l.id"
+             SELECT id, type, 1, from_id FROM ticket_links WHERE to_id = ?1
+         ) l JOIN tickets t ON t.id = l.other ORDER BY l.id",
+        key_sql("t")
     );
     let rows = sqlx::query_as::<_, Row>(&sql)
-        .bind(item.kind.name())
-        .bind(item.id)
+        .bind(ticket)
         .fetch_all(conn)
         .await?;
     let order = names();
@@ -175,20 +158,17 @@ pub async fn of(conn: &mut SqliteConnection, item: ParentRef) -> Result<Vec<Valu
             } else {
                 (link.name, link.label)
             };
-            let kind = Kind::parse(&row.kind, "", KINDS).ok()?;
             let rank = order.iter().position(|n| *n == name);
             Some((
-                (rank, row.id),
+                rank,
                 json!({
                     "id": row.id, "type": name, "label": label,
-                    "item": {
-                        "kind": kind, "id": row.item_id, "key": Key(kind, row.number),
-                        "name": row.name, "status": row.status,
-                    },
+                    "item": { "kind": row.kind, "key": row.key, "name": row.name, "status": row.status },
                 }),
             ))
         })
         .collect::<Vec<_>>();
+    // Stable: within a type, rows stay in id (creation) order.
     links.sort_by_key(|(rank, _)| *rank);
     Ok(links.into_iter().map(|(_, link)| link).collect())
 }
@@ -212,17 +192,20 @@ mod tests {
         pool
     }
 
-    async fn item(pool: &SqlitePool, kind: Kind, name: &str) -> Value {
-        let item = crate::writes::create(pool, kind, json!({ "name": name }))
+    /// Creates a ticket and returns its `(key, id)`.
+    async fn item(pool: &SqlitePool, kind: Kind, data: Value) -> (String, String) {
+        let item = crate::writes::create(pool, kind, data).await.unwrap();
+        let key = item["key"].as_str().unwrap().to_owned();
+        let id = find_key(&mut pool.acquire().await.unwrap(), &key)
             .await
-            .unwrap();
-        json!({ "kind": kind, "id": item["id"] })
+            .unwrap()
+            .id;
+        (key, id)
     }
 
-    /// `item`'s links as "type KEY" lines.
-    async fn read(pool: &SqlitePool, item: &Value) -> Vec<String> {
-        let item: ParentRef = serde_json::from_value(item.clone()).unwrap();
-        of(&mut pool.acquire().await.unwrap(), item)
+    /// The links of the ticket with UUID `id` as "type KEY" lines.
+    async fn read(pool: &SqlitePool, id: &str) -> Vec<String> {
+        of(&mut pool.acquire().await.unwrap(), id)
             .await
             .unwrap()
             .iter()
@@ -237,7 +220,7 @@ mod tests {
     }
 
     async fn count(pool: &SqlitePool) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM links")
+        sqlx::query_scalar("SELECT count(*) FROM ticket_links")
             .fetch_one(pool)
             .await
             .unwrap()
@@ -246,110 +229,127 @@ mod tests {
     #[tokio::test]
     async fn links_read_from_both_sides_and_store_once() {
         let pool = pool().await;
-        let goal = item(&pool, Kind::Goal, "Goal").await; // G-1
-        let project = item(&pool, Kind::Project, "Project").await; // P-2
-        let task = item(&pool, Kind::Task, "Task").await; // T-3
-        let other = item(&pool, Kind::Task, "Other").await; // T-4
-        let link = async |name: &str, from: &Value, to: &Value| {
+        let goal = item(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // G-1
+        let project = item(&pool, Kind::Project, json!({ "name": "Project" })).await; // P-2
+        let task = item(&pool, Kind::Task, json!({ "name": "Task" })).await; // T-3
+        let other = item(&pool, Kind::Task, json!({ "name": "Other" })).await; // T-4
+        let routine = item(
+            &pool,
+            Kind::Routine,
+            json!({ "name": "R", "parent": "G-1" }),
+        )
+        .await; // R-5
+        let link = async |name: &str, from: &str, to: &str| {
             create(&pool, json!({ "type": name, "from": from, "to": to })).await
         };
 
-        let created = link("blocks", &task, &project).await.unwrap();
+        let created = link("blocks", "T-3", "p-2").await.unwrap();
         assert_eq!(
             (&created["type"], &created["label"], &created["item"]["key"]),
             (&json!("blocks"), &json!("blocks"), &json!("P-2"))
         );
         // Created from the other side: stored as other depends_on goal.
-        let created = link("required_by", &goal, &other).await.unwrap();
+        let created = link("required_by", "G-1", "T-4").await.unwrap();
         assert_eq!(created["label"], "is required by");
-        let stored: (String, String) =
-            sqlx::query_as("SELECT type, from_kind FROM links WHERE id = ?")
-                .bind(created["id"].as_i64())
+        let stored: (String, String, String) =
+            sqlx::query_as("SELECT type, from_id, to_id FROM ticket_links WHERE id = ?")
+                .bind(created["id"].as_str())
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(stored, ("depends_on".into(), "task".into()));
-        link("blocked_by", &goal, &project).await.unwrap();
-        link("relates_to", &other, &task).await.unwrap();
+        assert_eq!(
+            stored,
+            ("depends_on".into(), other.1.clone(), goal.1.clone())
+        );
+        link("blocked_by", "G-1", "P-2").await.unwrap();
+        link("relates_to", "T-4", "T-3").await.unwrap();
+        // Routines link like any other ticket.
+        link("relates_to", "R-5", "T-3").await.unwrap();
 
         // A symmetric link from either side, or any link again, is the same row.
-        let again = link("relates_to", &task, &other).await.unwrap();
+        let again = link("relates_to", "T-3", "T-4").await.unwrap();
         let before = count(&pool).await;
-        let other_side = link("relates_to", &other, &task).await.unwrap();
+        let other_side = link("relates_to", "T-4", "T-3").await.unwrap();
         assert_eq!(other_side["id"], again["id"]);
-        link("blocks", &task, &project).await.unwrap();
+        link("blocks", "T-3", "P-2").await.unwrap();
         assert_eq!(count(&pool).await, before);
+        let (low, high): (String, String) =
+            sqlx::query_as("SELECT from_id, to_id FROM ticket_links WHERE id = ?")
+                .bind(again["id"].as_str())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(low < high, "a symmetric link stores the smaller UUID first");
 
-        assert_eq!(read(&pool, &task).await, ["blocks P-2", "relates_to T-4"]);
         assert_eq!(
-            read(&pool, &project).await,
+            read(&pool, &task.1).await,
+            ["blocks P-2", "relates_to T-4", "relates_to R-5"]
+        );
+        assert_eq!(
+            read(&pool, &project.1).await,
             ["blocks G-1", "blocked_by T-3"]
         );
         assert_eq!(
-            read(&pool, &goal).await,
+            read(&pool, &goal.1).await,
             ["blocked_by P-2", "required_by T-4"]
         );
         assert_eq!(
-            read(&pool, &other).await,
+            read(&pool, &other.1).await,
             ["depends_on G-1", "relates_to T-3"]
         );
+        assert_eq!(read(&pool, &routine.1).await, ["relates_to T-3"]);
 
         let error = |result: Result<Value>| result.unwrap_err().1;
         assert_eq!(
-            error(link("blocks", &task, &task).await),
-            "An item cannot link to itself"
+            error(link("blocks", "T-3", "T-3").await),
+            "A ticket cannot link to itself"
         );
         assert_eq!(
-            error(link("duplicates", &task, &other).await),
+            error(link("duplicates", "T-3", "T-4").await),
             "Invalid type 'duplicates' for links; allowed: blocks, blocked_by, depends_on, required_by, relates_to"
         );
-        let routine = json!({ "kind": "routine", "id": 1 });
-        assert_eq!(
-            error(link("blocks", &task, &routine).await),
-            "Invalid kind 'routine' for link to; allowed: goal, project, task"
-        );
-        let missing = json!({ "kind": "task", "id": 99 });
-        assert_eq!(
-            error(link("blocks", &task, &missing).await),
-            "task 99 not found"
-        );
+        assert_eq!(error(link("blocks", "T-3", "T-99").await), "T-99 not found");
 
-        assert!(delete(&pool, created["id"].as_i64().unwrap()).await.is_ok());
-        assert_eq!(read(&pool, &goal).await, ["blocked_by P-2"]);
-        assert!(delete(&pool, 99).await.is_err());
+        assert!(delete(&pool, created["id"].as_str().unwrap()).await.is_ok());
+        assert_eq!(read(&pool, &goal.1).await, ["blocked_by P-2"]);
+        assert!(delete(&pool, &new_id()).await.is_err());
     }
 
     #[tokio::test]
-    async fn deleting_an_item_deletes_its_links_both_ways() {
+    async fn deleting_a_ticket_deletes_its_links_both_ways() {
         let pool = pool().await;
-        let goal = item(&pool, Kind::Goal, "Goal").await;
-        let project = item(&pool, Kind::Project, "Project").await;
-        let task = item(&pool, Kind::Task, "Task").await;
-        let other = item(&pool, Kind::Task, "Other").await;
+        for name in ["Goal", "Project", "Task", "Other"] {
+            let kind = match name {
+                "Goal" => Kind::Goal,
+                "Project" => Kind::Project,
+                _ => Kind::Task,
+            };
+            item(&pool, kind, json!({ "name": name })).await;
+        }
         for (name, from, to) in [
-            ("blocks", &task, &project),
-            ("depends_on", &other, &task),
-            ("relates_to", &goal, &project),
-            ("blocks", &other, &goal),
-            ("depends_on", &project, &other),
+            ("blocks", "T-3", "P-2"),
+            ("depends_on", "T-4", "T-3"),
+            ("relates_to", "G-1", "P-2"),
+            ("blocks", "T-4", "G-1"),
+            ("depends_on", "P-2", "T-4"),
         ] {
             create(&pool, json!({ "type": name, "from": from, "to": to }))
                 .await
                 .unwrap();
         }
-        let id = |item: &Value| item["id"].as_i64().unwrap();
-        let deleted = crate::writes::delete(&pool, Kind::Task, id(&task))
-            .await
-            .unwrap();
-        assert_eq!(deleted["links"], 2);
+        let delete = async |key: &str| {
+            let ticket = find_key(&mut pool.acquire().await.unwrap(), key)
+                .await
+                .unwrap();
+            crate::writes::delete(&pool, ticket.kind, &ticket.id)
+                .await
+                .unwrap();
+        };
+        delete("T-3").await;
         assert_eq!(count(&pool).await, 3);
-        crate::writes::delete(&pool, Kind::Project, id(&project))
-            .await
-            .unwrap();
+        delete("P-2").await;
         assert_eq!(count(&pool).await, 1);
-        crate::writes::delete(&pool, Kind::Goal, id(&goal))
-            .await
-            .unwrap();
+        delete("G-1").await;
         assert_eq!(count(&pool).await, 0);
     }
 }
