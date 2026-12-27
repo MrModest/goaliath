@@ -21,7 +21,6 @@ use crate::db::{Data, Error, Kind, Result, TICKETS, Ticket, TicketRef, key_numbe
 
 pub const KINDS: &[Kind] = &[
     Kind::Goal,
-    Kind::Project,
     Kind::Task,
     Kind::Routine,
     Kind::Step,
@@ -29,7 +28,7 @@ pub const KINDS: &[Kind] = &[
 ];
 const TERMS_URL: &str = "https://ai.google.dev/gemma/terms";
 /// Bump when the cache schema or the model changes: an older embeddings.db is dropped and rebuilt.
-const CACHE_VERSION: i64 = 3;
+const CACHE_VERSION: i64 = 4;
 const MAX_TOKENS: usize = 2048;
 const BATCH: usize = 16;
 const DOCUMENT_PROMPT: &str = "title: none | text: ";
@@ -445,7 +444,7 @@ pub async fn outline(
     .collect::<Vec<_>>();
     loose.sort_by_key(|t| (t.kind == Kind::Routine, t.position, &t.id));
     let mut section = String::new();
-    for ticket in data.projects.values().filter(visible).chain(loose) {
+    for ticket in loose {
         view.outline(
             &mut section,
             ticket_node(ticket),
@@ -769,7 +768,7 @@ mod tests {
         step["id"].as_str().unwrap().to_owned()
     }
 
-    /// G-1 Get citizenship > P-2 Pass telc B1 > P-3 Develop German > T-4 Find a tutor > two
+    /// G-1 Get citizenship > T-2 Pass telc B1 > T-3 Develop German > T-4 Find a tutor > two
     /// steps; G-1 > R-5 Lessons; T-6 Loose task (no parent); a comment on T-4.
     struct Tree {
         goal: TicketRef,
@@ -791,21 +790,21 @@ mod tests {
         .await;
         let outer = create(
             pool,
-            Kind::Project,
+            Kind::Task,
             json!({ "name": "Pass telc B1", "parent": "G-1", "labels": ["exam"] }),
         )
         .await;
         let inner = create(
             pool,
-            Kind::Project,
-            json!({ "name": "Develop German", "parent": "P-2" }),
+            Kind::Task,
+            json!({ "name": "Develop German", "parent": "T-2" }),
         )
         .await;
         let task = create(
             pool,
             Kind::Task,
             json!({
-                "name": "Find a tutor", "parent": "P-3", "status": "in_progress",
+                "name": "Find a tutor", "parent": "T-3", "status": "in_progress",
                 "labels": ["paperwork"], "description": "Ask around at the *Volkshochschule*.",
             }),
         )
@@ -904,11 +903,11 @@ mod tests {
             assert_eq!(hits[0]["score"], 1.0);
             assert_eq!(
                 hits[0]["path"][2],
-                json!({ "kind": "project", "key": "P-3", "name": "Develop German" })
+                json!({ "kind": "task", "key": "T-3", "name": "Develop German" })
             );
             assert_eq!(hits[1]["key"], "R-5");
             assert_eq!(hits[2]["key"], "G-1");
-            let hits = (index.search(&pool, "P-4", &[], 10, false, None, None).await).unwrap();
+            let hits = (index.search(&pool, "g-4", &[], 10, false, None, None).await).unwrap();
             assert_eq!(hits[0]["key"], "T-4");
             let error = index
                 .search(&pool, "T-999", &[], 10, false, None, None)
@@ -1030,8 +1029,8 @@ mod tests {
                 "parent": { "kind": "task", "key": "T-4", "name": "Find a tutor" },
                 "path": [
                     { "kind": "goal", "key": "G-1", "name": "Get citizenship" },
-                    { "kind": "project", "key": "P-2", "name": "Pass telc B1" },
-                    { "kind": "project", "key": "P-3", "name": "Develop German" },
+                    { "kind": "task", "key": "T-2", "name": "Pass telc B1" },
+                    { "kind": "task", "key": "T-3", "name": "Develop German" },
                 ],
                 "spaces": [],
             })
@@ -1086,7 +1085,7 @@ mod tests {
         );
     }
 
-    /// Spaces on the tree: G (paperwork) > P outer > P inner (+german) > T (+tutoring, german);
+    /// Spaces on the tree: G (paperwork) > T outer > T inner (+german) > T (+tutoring, german);
     /// the loose task has its own (household); the routine inherits the goal's and adds its own.
     async fn spaced_tree(pool: &SqlitePool) -> Tree {
         let t = tree(pool).await;
@@ -1133,7 +1132,7 @@ mod tests {
                 ("task".into(), t.task.id.clone(), 0.8),
                 ("comment".into(), t.comment.clone(), 0.75),
                 ("task".into(), t.loose.id.clone(), 0.7),
-                ("project".into(), t.outer.id.clone(), 0.6),
+                ("task".into(), t.outer.id.clone(), 0.6),
             ]
         };
         let hits = |space, limit| {
@@ -1150,7 +1149,7 @@ mod tests {
         };
         assert_eq!(
             hits("PAPERWORK", 10),
-            ["G-1", "R-5", "T-4", "comment", "P-2"],
+            ["G-1", "R-5", "T-4", "comment", "T-2"],
             "the whole goal subtree inherits paperwork"
         );
         assert_eq!(hits("german", 10), ["T-4", "comment"]);
@@ -1182,7 +1181,7 @@ mod tests {
         assert_eq!(
             item["inherited_spaces"],
             json!([
-                { "name": "German", "from": { "kind": "project", "key": "P-3", "name": "Develop German" } },
+                { "name": "German", "from": { "kind": "task", "key": "T-3", "name": "Develop German" } },
                 { "name": "paperwork", "from": { "kind": "goal", "key": "G-1", "name": "Get citizenship" } },
             ])
         );
@@ -1204,8 +1203,8 @@ mod tests {
         assert_eq!(
             outline("german", None).await.unwrap(),
             "G-1 Get citizenship [in_progress] (outside space)
-  P-2 Pass telc B1 [backlog] (outside space)
-    P-3 Develop German [backlog]
+  T-2 Pass telc B1 [backlog] (outside space)
+    T-3 Develop German [backlog]
       T-4 Find a tutor [in_progress]
 "
         );
@@ -1242,18 +1241,18 @@ mod tests {
         let routine = create(
             &pool,
             Kind::Routine,
-            json!({ "name": "Stretch", "parent": "P-3" }),
+            json!({ "name": "Stretch", "parent": "T-3" }),
         )
         .await;
-        writes::reorder_children(&pool, &t.goal, &json!({ "keys": ["R-5", "P-2"] }))
+        writes::reorder_children(&pool, &t.goal, &json!({ "keys": ["R-5", "T-2"] }))
             .await
             .unwrap();
         assert_eq!(
             outline(&pool, None, false, false, None).await.unwrap(),
             "G-1 Get citizenship [in_progress]
   R-5 Lessons (Tue, Thu) [building]
-  P-2 Pass telc B1 [backlog]
-    P-3 Develop German [backlog]
+  T-2 Pass telc B1 [backlog]
+    T-3 Develop German [backlog]
       T-4 Find a tutor [in_progress]
       R-8 Stretch (every day) [building]
 No goal
@@ -1272,7 +1271,7 @@ No goal
                 .await
                 .unwrap(),
             format!(
-                "P-3 Develop German [backlog]
+                "T-3 Develop German [backlog]
   T-4 Find a tutor [in_progress]
     S {s0} Agree with Lena on a schedule [todo]
 "
@@ -1292,8 +1291,8 @@ No goal
         let pool = pool().await;
         let t = tree(&pool).await;
         let chain = "G-1 Get citizenship [in_progress]
-  P-2 Pass telc B1 [backlog]
-    P-3 Develop German [backlog]
+  T-2 Pass telc B1 [backlog]
+    T-3 Develop German [backlog]
       T-4 Find a tutor [in_progress]";
         let get = async |kind, id: &str| hierarchy(&pool, kind, id).await;
         assert_eq!(

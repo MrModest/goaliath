@@ -3,8 +3,8 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { ItemKey, KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, SpaceChips, StatusBadge } from "@/components"
-import { useCreateGoal, useGoals, useUpdateGoal, useUpdateProject } from "@/lib/api"
-import type { GoalRow, GoalStatus, ProjectSummary } from "@/lib/api-types"
+import { useCreateGoal, useGoals, useUpdateGoal, useUpdateTask } from "@/lib/api"
+import type { GoalRow, GoalStatus, TaskSummary } from "@/lib/api-types"
 
 export const Route = createFileRoute("/goals/")({ component: GoalsPage })
 
@@ -57,8 +57,8 @@ function GoalsPage() {
             <span>No goal</span>
             <span>{data.no_goal.length}</span>
           </h2>
-          {data.no_goal.map((project) => (
-            <GoallessProject key={project.key} project={project} />
+          {data.no_goal.map((task) => (
+            <GoallessTask key={task.key} task={task} />
           ))}
         </section>
       )}
@@ -156,16 +156,10 @@ function Goal({ goal, dataUpdatedAt }: { goal: GoalRow; dataUpdatedAt: number })
           <SpaceChips spaces={goal.spaces} />
           <LabelChips labels={goal.labels} max={2} />
         </div>
-        {goal.pinned_projects.length > 0 && (
-          <p className="mt-0.5 ml-6 hidden truncate text-xs text-muted-foreground md:block">
-            Pinned inside: {goal.pinned_projects.map((p) => p.name).join(", ")}
-          </p>
-        )}
       </div>
       <ProgressBar progress={goal.progress} />
       <span className="hidden truncate text-xs text-muted-foreground md:block">
-        {goal.contents.projects} projects · {goal.contents.routines} routines ·{" "}
-        {goal.contents.tasks} tasks
+        {goal.contents.tasks} tasks · {goal.contents.routines} routines
       </span>
       <span className="hidden text-xs text-muted-foreground md:block">
         {days === 0 ? "Today" : `${days}d ago`}
@@ -177,30 +171,31 @@ function Goal({ goal, dataUpdatedAt }: { goal: GoalRow; dataUpdatedAt: number })
   )
 }
 
-function GoallessProject({ project }: { project: ProjectSummary }) {
-  const update = useUpdateProject(project.key)
+/** A top-level task with subtasks: a tree outside every goal. Its pin is the Board pin. */
+function GoallessTask({ task }: { task: TaskSummary }) {
+  const update = useUpdateTask(task.key)
   return (
     <div className="list-row grid grid-cols-[minmax(0,1fr)_110px_32px] items-center gap-3 md:grid-cols-[minmax(0,2fr)_150px_minmax(0,1fr)_100px_40px]">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Link
           className="flex min-w-0 items-center gap-2 font-medium hover:underline"
-          to="/projects/$projectId"
-          params={{ projectId: project.key }}
+          to="/tasks/$taskId"
+          params={{ taskId: task.key }}
         >
-          <KindIcon kind="project" />
-          <ItemKey value={project.key} />
-          <span className="truncate">{project.name}</span>
+          <KindIcon kind="task" />
+          <ItemKey value={task.key} />
+          <span className="truncate">{task.name}</span>
         </Link>
-        <SpaceChips spaces={project.spaces} />
-        <LabelChips labels={project.labels} max={2} />
+        <SpaceChips spaces={task.spaces} />
+        <LabelChips labels={task.labels} max={2} />
       </div>
-      <ProgressBar progress={project.progress} />
+      <ProgressBar progress={task.progress} />
       <span className="hidden md:block">
-        <StatusBadge status={project.status} />
+        <StatusBadge status={task.status} />
       </span>
       <span className="hidden md:block" />
       <span className="flex justify-center">
-        <PinButton pinned={project.pinned} onChange={(pinned) => update.mutate({ pinned })} />
+        <PinButton pinned={task.pinned} onChange={(pinned) => update.mutate({ pinned })} />
       </span>
     </div>
   )

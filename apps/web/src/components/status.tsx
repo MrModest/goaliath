@@ -7,7 +7,6 @@ import {
 } from "@workspace/ui/components/select"
 import type {
   GoalStatus,
-  ProjectStatus,
   TaskStatus,
   RoutineStatus,
   StepStatus,
@@ -33,7 +32,6 @@ export const statuses = {
     "done",
     "cancelled",
   ],
-  project: taskStatuses,
   task: taskStatuses,
   routine: ["backlog", "building", "paused", "accomplished", "failed"],
   step: ["todo", "wip", "done", "skip"],
@@ -41,7 +39,6 @@ export const statuses = {
 
 type ByKind = {
   goal: GoalStatus
-  project: ProjectStatus
   task: TaskStatus
   routine: RoutineStatus
   step: StepStatus

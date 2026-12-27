@@ -16,7 +16,7 @@ use sqlx::migrate::{Migrate, MigrateError, Migrator};
 use sqlx::{Connection, FromRow, SqliteConnection, SqlitePool};
 use uuid::{NoContext, Timestamp, Uuid};
 
-use crate::logic::{Calendar, DayTick, Schedule, today};
+use crate::logic::{Calendar, DayTick, Progress, Schedule, today};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -64,13 +64,12 @@ impl IntoResponse for Error {
     }
 }
 
-/// What a row is. The four ticket kinds share the `tickets` table, where this is `type`.
+/// What a row is. The three ticket kinds share the `tickets` table, where this is `type`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(rename_all = "snake_case")]
 pub enum Kind {
     Goal,
-    Project,
     Task,
     Routine,
     Step,
@@ -80,13 +79,12 @@ pub enum Kind {
 }
 
 /// The kinds stored in `tickets`, in the order the API lists them.
-pub const TICKETS: &[Kind] = &[Kind::Goal, Kind::Project, Kind::Task, Kind::Routine];
+pub const TICKETS: &[Kind] = &[Kind::Goal, Kind::Task, Kind::Routine];
 
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Goal => "goal",
-            Self::Project => "project",
             Self::Task => "task",
             Self::Routine => "routine",
             Self::Step => "step",
@@ -117,7 +115,7 @@ impl Kind {
 
     pub fn table(self) -> &'static str {
         match self {
-            Self::Goal | Self::Project | Self::Task | Self::Routine => "tickets",
+            Self::Goal | Self::Task | Self::Routine => "tickets",
             Self::Step => "steps",
             Self::Environment => "environments",
             Self::BacklogList => "backlog_lists",
@@ -135,15 +133,15 @@ pub fn new_id() -> String {
 /// The prefix comes from the type; the number is unique across all tickets (`key_sequences`).
 pub fn key_sql(t: &str) -> String {
     format!(
-        "(CASE {t}.type WHEN 'goal' THEN 'G' WHEN 'project' THEN 'P' WHEN 'task' THEN 'T' WHEN 'routine' THEN 'R' END || '-' || {t}.number)"
+        "(CASE {t}.type WHEN 'goal' THEN 'G' WHEN 'task' THEN 'T' WHEN 'routine' THEN 'R' END || '-' || {t}.number)"
     )
 }
 
-/// The number in a key: `G`, `P`, `T` or `R` in any case, `-`, then digits. The prefix is not
+/// The number in a key: `G`, `T` or `R` in any case, `-`, then digits. The prefix is not
 /// checked against the ticket's type, because the number alone is unique.
 pub fn key_number(text: &str) -> Option<i64> {
     let (prefix, digits) = text.split_once('-')?;
-    let valid = matches!(prefix, "G" | "P" | "T" | "R" | "g" | "p" | "t" | "r")
+    let valid = matches!(prefix, "G" | "T" | "R" | "g" | "t" | "r")
         && !digits.is_empty()
         && digits.bytes().all(|b| b.is_ascii_digit());
     valid.then(|| digits.parse().ok()).flatten()
@@ -161,7 +159,7 @@ pub async fn find_key(conn: &mut SqliteConnection, key: &str) -> Result<TicketRe
     let key = key.trim();
     let number = key_number(key).ok_or_else(|| {
         Error::invalid(format!(
-            "Invalid key '{key}'; expected a prefix and a number such as G-1, P-2, T-3 or R-4"
+            "Invalid key '{key}'; expected a prefix and a number such as G-1, T-2 or R-3"
         ))
     })?;
     let (kind, id) =
@@ -235,7 +233,7 @@ impl Serialize for Parent {
     }
 }
 
-/// A goal, project, task or routine. The API never shows its UUID.
+/// A goal, task or routine. The API never shows its UUID.
 #[derive(FromRow, Serialize)]
 pub struct Ticket {
     #[serde(skip)]
@@ -591,22 +589,31 @@ pub struct BacklogMember {
     pub kind: Kind,
     pub id: String,
     pub list_id: Option<String>,
+    pub nested: bool,
 }
 
-/// Projects and tasks in backlog status, in display order. Without a `backlog_entries` row a
-/// ticket is in the general backlog and sorts last.
+/// Tasks in backlog status, in display order. Without a `backlog_entries` row a ticket is in the
+/// general backlog and sorts last. `nested` marks a task whose parent task is in backlog too: the
+/// Backlog shows only the parent's row, but the child keeps its list and position.
 pub async fn backlog_members(conn: &mut SqliteConnection) -> Result<Vec<BacklogMember>> {
-    let rows = sqlx::query_as::<_, (Kind, String, Option<String>)>(
-        "SELECT t.type, t.id, e.list_id FROM tickets t
+    let rows = sqlx::query_as::<_, (Kind, String, Option<String>, bool)>(
+        "SELECT t.type, t.id, e.list_id, EXISTS (
+             SELECT 1 FROM tickets p WHERE p.id = t.parent_id AND p.type = 'task' AND p.status = 'backlog'
+         ) FROM tickets t
          LEFT JOIN backlog_entries e ON e.ticket_id = t.id
-         WHERE t.type IN ('project', 'task') AND t.status = 'backlog'
-         ORDER BY e.position ASC NULLS LAST, t.created_at, t.type = 'project' DESC, t.id",
+         WHERE t.type = 'task' AND t.status = 'backlog'
+         ORDER BY e.position ASC NULLS LAST, t.created_at, t.id",
     )
     .fetch_all(conn)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(kind, id, list_id)| BacklogMember { kind, id, list_id })
+        .map(|(kind, id, list_id, nested)| BacklogMember {
+            kind,
+            id,
+            list_id,
+            nested,
+        })
         .collect())
 }
 
@@ -615,18 +622,97 @@ pub async fn backlog_members(conn: &mut SqliteConnection) -> Result<Vec<BacklogM
 pub struct Data {
     pub today: NaiveDate,
     pub goals: BTreeMap<String, Ticket>,
-    pub projects: BTreeMap<String, Ticket>,
     pub tasks: BTreeMap<String, Ticket>,
     pub routines: BTreeMap<String, Routine>,
     pub steps: HashMap<String, Vec<Step>>,
     pub ticks: HashMap<String, BTreeMap<NaiveDate, DayTick>>,
     pub comment_counts: HashMap<String, usize>,
+    /// Every goal's and task's roll-up, by UUID.
+    pub rollups: HashMap<String, Rollup>,
+}
+
+/// What a goal or task adds up to.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rollup {
+    /// Its own steps plus a unit for each child goal or task that isn't cancelled: a done child
+    /// counts as complete, an empty child as one open unit, and any other child as its own
+    /// roll-up. Routines never count.
+    pub progress: Progress,
+    /// Open pinned steps of the ticket and everything under it.
+    pub pinned_steps: usize,
+}
+
+struct Rollups<'a> {
+    children: HashMap<&'a str, Vec<&'a Ticket>>,
+    steps: &'a HashMap<String, Vec<Step>>,
+    memo: HashMap<String, Rollup>,
+}
+
+impl Rollups<'_> {
+    fn get(&mut self, ticket: &Ticket) -> Rollup {
+        if let Some(rollup) = self.memo.get(&ticket.id) {
+            return *rollup;
+        }
+        // The server refuses cycles; this only guards against raw SQL.
+        self.memo.insert(ticket.id.clone(), Rollup::default());
+        let mut sum = Rollup::default();
+        for step in self.steps.get(&ticket.id).into_iter().flatten() {
+            let open = matches!(step.status.as_str(), "todo" | "wip");
+            sum.progress.total += 1;
+            sum.progress.done += usize::from(!open);
+            sum.pinned_steps += usize::from(open && step.pin.pinned);
+        }
+        for child in self
+            .children
+            .get(ticket.id.as_str())
+            .cloned()
+            .unwrap_or_default()
+        {
+            let rollup = self.get(child);
+            sum.pinned_steps += rollup.pinned_steps;
+            let unit = match (child.kind, child.status.as_str()) {
+                (_, "cancelled") => continue,
+                (Kind::Goal, _) => rollup.progress,
+                (_, "done") => {
+                    let total = rollup.progress.total.max(1);
+                    Progress { done: total, total }
+                }
+                _ if rollup.progress.total == 0 => Progress { done: 0, total: 1 },
+                _ => rollup.progress,
+            };
+            sum.progress.done += unit.done;
+            sum.progress.total += unit.total;
+        }
+        self.memo.insert(ticket.id.clone(), sum);
+        sum
+    }
+}
+
+fn rollups(
+    goals: &BTreeMap<String, Ticket>,
+    tasks: &BTreeMap<String, Ticket>,
+    steps: &HashMap<String, Vec<Step>>,
+) -> HashMap<String, Rollup> {
+    let mut children = HashMap::<&str, Vec<&Ticket>>::new();
+    for ticket in goals.values().chain(tasks.values()) {
+        if let Some(parent) = &ticket.parent.parent_id {
+            children.entry(parent).or_default().push(ticket);
+        }
+    }
+    let mut rollups = Rollups {
+        children,
+        steps,
+        memo: HashMap::new(),
+    };
+    for ticket in goals.values().chain(tasks.values()) {
+        rollups.get(ticket);
+    }
+    rollups.memo
 }
 
 impl Data {
     pub async fn load(conn: &mut SqliteConnection) -> Result<Self> {
-        let (mut goals, mut projects, mut tasks) =
-            (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let (mut goals, mut tasks) = (BTreeMap::new(), BTreeMap::new());
         let mut routines = BTreeMap::new();
         for row in sqlx::query_as::<_, TicketRow>(&TICKET_SELECT)
             .fetch_all(&mut *conn)
@@ -635,7 +721,6 @@ impl Data {
             let id = row.ticket.id.clone();
             let map: &mut BTreeMap<_, _> = match row.ticket.kind {
                 Kind::Goal => &mut goals,
-                Kind::Project => &mut projects,
                 Kind::Task => &mut tasks,
                 _ => {
                     routines.insert(id, row.routine());
@@ -669,22 +754,22 @@ impl Data {
         .into_iter()
         .map(|(id, count)| (id, count as usize))
         .collect();
+        let rollups = rollups(&goals, &tasks, &steps);
         Ok(Self {
             today: today(),
             goals,
-            projects,
             tasks,
             routines,
             steps,
             ticks,
             comment_counts,
+            rollups,
         })
     }
 
     pub fn get(&self, kind: Kind, id: &str) -> Option<&Ticket> {
         match kind {
             Kind::Goal => self.goals.get(id),
-            Kind::Project => self.projects.get(id),
             Kind::Task => self.tasks.get(id),
             Kind::Routine => self.routines.get(id).map(|r| &r.ticket),
             _ => None,
@@ -694,9 +779,12 @@ impl Data {
     /// Every ticket, goals first, each kind in creation order.
     pub fn tickets(&self) -> impl Iterator<Item = &Ticket> {
         (self.goals.values())
-            .chain(self.projects.values())
             .chain(self.tasks.values())
             .chain(self.routines.values().map(|r| &r.ticket))
+    }
+
+    pub fn rollup(&self, id: &str) -> Rollup {
+        self.rollups.get(id).copied().unwrap_or_default()
     }
 
     pub fn steps(&self, id: &str) -> &[Step] {
@@ -892,7 +980,7 @@ mod tests {
         );
         assert_eq!(
             find_key(&mut conn, "T7").await.unwrap_err().1,
-            "Invalid key 'T7'; expected a prefix and a number such as G-1, P-2, T-3 or R-4"
+            "Invalid key 'T7'; expected a prefix and a number such as G-1, T-2 or R-3"
         );
         assert_eq!(
             resolve(&mut conn, "R-2", "update_task", &[Kind::Task])
@@ -1115,7 +1203,7 @@ mod tests {
         .await
         .unwrap();
         let before = facts(&pool, include_str!("../tests/fixtures/0010_facts.sql")).await;
-        migrate(&pool).await.unwrap();
+        migrate_to(&pool, 11).await;
         let after = facts(&pool, include_str!("../tests/fixtures/0011_facts.sql")).await;
 
         // Only the intended changes: goal colors go, and routines in draft move to backlog.
@@ -1238,19 +1326,134 @@ mod tests {
         );
         assert_eq!(violations(&pool).await, 0);
 
-        // Focus still renders with a parentless routine, and numbers are never reused.
+        // After 0012 (the three projects take 15 to 17), Focus still renders with a parentless
+        // routine, and numbers are never reused.
+        migrate(&pool).await.unwrap();
         crate::pages::focus(&pool, None, false, false)
             .await
             .unwrap();
         let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
             .await
             .unwrap();
-        assert_eq!(task["key"], "T-15");
-        run(&pool, &["DELETE FROM tickets WHERE number = 15"]).await;
+        assert_eq!(task["key"], "T-18");
+        run(&pool, &["DELETE FROM tickets WHERE number = 18"]).await;
         let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "Next" }))
             .await
             .unwrap();
-        assert_eq!(task["key"], "T-16");
+        assert_eq!(task["key"], "T-19");
+    }
+
+    #[tokio::test]
+    async fn projects_migration_renumbers_projects_as_tasks_and_keeps_everything_else() {
+        let pool = pool_at(11).await;
+        sqlx::raw_sql(include_str!("../tests/fixtures/0011_projects.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let script = include_str!("../tests/fixtures/0012_facts.sql");
+        let before = facts(&pool, script).await;
+        migrate(&pool).await.unwrap();
+        let after = facts(&pool, script).await;
+
+        // Former projects become tasks numbered above the sequence (12), in old-number order.
+        let renumbered = [
+            ("project-certs", "14"),
+            ("project-garage", "16"),
+            ("project-proxy", "13"),
+            ("project-spring", "15"),
+        ];
+        let expected = before
+            .iter()
+            .map(|line| {
+                let mut cells = line.split('|').collect::<Vec<_>>();
+                if cells[0] == "ticket" && cells[2] == "project" {
+                    cells[2] = "task";
+                    cells[3] = renumbered.iter().find(|(id, _)| *id == cells[1]).unwrap().1;
+                }
+                cells.join("|")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(after, expected);
+        assert!(
+            after.iter().any(|line| line.contains("|see P-3|")),
+            "text keeps old keys"
+        );
+        let next: i64 = sqlx::query_scalar("SELECT last_number FROM key_sequences")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(next, 16);
+        assert_eq!(violations(&pool).await, 0);
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            find_key(&mut conn, "T-13").await.unwrap().id,
+            "project-proxy"
+        );
+        assert_eq!(
+            find_key(&mut conn, "T-2").await.unwrap_err().1,
+            "T-2 not found"
+        );
+        let error = find_key(&mut conn, "P-2").await.unwrap_err();
+        assert_eq!(
+            (error.0, error.1.starts_with("Invalid key 'P-2'")),
+            (StatusCode::BAD_REQUEST, true)
+        );
+        drop(conn);
+
+        // Pages read the new tree: progress rolls up steps through every level.
+        let detail = async |key: &str| {
+            let mut conn = pool.acquire().await.unwrap();
+            let ticket = find_key(&mut conn, key).await.unwrap();
+            drop(conn);
+            crate::pages::detail(&pool, &ticket).await.unwrap()
+        };
+        let progress = async |key: &str| detail(key).await["progress"].clone();
+        // T-14 Certificates: T-4 with one of two steps done. T-13 Proxy adds T-5, done and empty.
+        assert_eq!(progress("T-4").await, json!({ "done": 1, "total": 2 }));
+        assert_eq!(progress("T-14").await, json!({ "done": 1, "total": 2 }));
+        assert_eq!(progress("T-13").await, json!({ "done": 2, "total": 3 }));
+        assert_eq!(progress("G-1").await, json!({ "done": 2, "total": 3 }));
+        let proxy = detail("T-13").await;
+        let children = |item: &Value| {
+            (item["children"].as_array().unwrap().iter())
+                .map(|c| c["key"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(children(&proxy), ["T-14", "T-5", "R-6"]);
+        assert_eq!(children(&proxy["children"][0]), ["T-4"]);
+        assert_eq!(proxy["breadcrumb"][0]["key"], "G-1");
+        assert_eq!(proxy["labels"], json!(["infra"]));
+        assert_eq!(proxy["links"][0]["item"]["key"], "T-4");
+        assert_eq!(
+            detail("R-6").await["parent"],
+            json!({ "kind": "task", "key": "T-13" })
+        );
+        assert_eq!(detail("T-4").await["effective_spaces"], json!(["homelab"]));
+
+        // The pinned project is a Board card; the nested backlog task hides behind its parent.
+        let board = crate::pages::board(&pool, true, &Default::default(), None)
+            .await
+            .unwrap();
+        assert_eq!(board["columns"][1]["items"][0]["task"]["key"], "T-13");
+        let backlog = crate::pages::backlog(&pool, None).await.unwrap();
+        assert_eq!(backlog["lists"][0]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(backlog["lists"][0]["items"][0]["key"], "T-15");
+        let general = (backlog["general"].as_array().unwrap().iter())
+            .map(|row| row["key"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(general, ["T-16", "T-10"]);
+        let goals = crate::pages::goals(&pool).await.unwrap();
+        assert_eq!(goals["no_goal"].as_array().unwrap().len(), 1);
+        assert_eq!(goals["no_goal"][0]["key"], "T-15");
+
+        // New numbers continue above every old and new one, and a second run changes nothing.
+        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
+            .await
+            .unwrap();
+        assert_eq!(task["key"], "T-17");
+        run(&pool, &["DELETE FROM tickets WHERE number = 17"]).await;
+        migrate(&pool).await.unwrap();
+        assert_eq!(facts(&pool, script).await, after);
     }
 
     #[tokio::test]

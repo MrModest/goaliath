@@ -1,7 +1,6 @@
 :root {
   color-scheme: light;
   --kind-goal: #6444bc;
-  --kind-project: #2857a1;
   --kind-task: #13724b;
   --kind-routine: #087c7b;
   --meta-blue: #2857a1;
@@ -14,7 +13,6 @@
 .dark {
   color-scheme: dark;
   --kind-goal: #c4a4ff;
-  --kind-project: #8bafff;
   --kind-task: #71d9a4;
   --kind-routine: #54d9d4;
   --meta-blue: #8bafff;

@@ -11,7 +11,6 @@ import { toast } from "sonner"
 import { Button } from "@workspace/ui/components/button"
 import { OptionSelect } from "@/components/pickers"
 import {
-  useCreateProject,
   useCreateTask,
   useDeleteBacklogList,
   useUpdateBacklogList,
@@ -64,8 +63,7 @@ export function BacklogList({
 }) {
   const { setNodeRef } = useDroppable({ id: listKey(list.id) })
   const createTask = useCreateTask()
-  const createProject = useCreateProject()
-  const [adding, setAdding] = useState<"task" | "project" | null>(null)
+  const [adding, setAdding] = useState(false)
   const [rows] = useListMotion()
   const destinations = lists.filter(({ id }) => id !== list.id)
   const renderRow = (item: BacklogItem) => (
@@ -113,35 +111,22 @@ export function BacklogList({
       <div className="border-t border-border px-3 py-1.5">
         {adding ? (
           <InlineName
-            label={adding === "task" ? "Task name" : "Project name"}
-            submitLabel={`Add ${adding}`}
-            onSave={(name) => {
-              const body = { name, parent: null, backlog_list_id: list.id }
-              return adding === "task"
-                ? createTask.mutateAsync(body)
-                : createProject.mutateAsync(body)
-            }}
-            onClose={() => setAdding(null)}
+            label="Task name"
+            submitLabel="Add task"
+            onSave={(name) =>
+              createTask.mutateAsync({ name, parent: null, backlog_list_id: list.id })
+            }
+            onClose={() => setAdding(false)}
           />
         ) : (
-          <>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="text-muted-foreground"
-              onClick={() => setAdding("task")}
-            >
-              + Add task
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="text-muted-foreground"
-              onClick={() => setAdding("project")}
-            >
-              + Add project
-            </Button>
-          </>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground"
+            onClick={() => setAdding(true)}
+          >
+            + Add task
+          </Button>
         )}
       </div>
     </section>

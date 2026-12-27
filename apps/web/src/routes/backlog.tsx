@@ -188,7 +188,7 @@ function BacklogPage() {
         <div>
           <h1>Backlog</h1>
           <p className="text-sm text-muted-foreground">
-            Projects and tasks in backlog status{space && ` · ${space}`}
+            Tasks in backlog status, each with its backlog subtasks{space && ` · ${space}`}
           </p>
         </div>
         <div className="flex items-center gap-2">

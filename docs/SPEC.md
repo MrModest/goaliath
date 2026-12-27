@@ -17,25 +17,24 @@ Mock-ups are in `docs/mockups/` (`web-*.png`, `mobile-*.png`). They show the **v
 
 ## Hierarchy
 
-Goal > Project (nestable) > Task > Step. A Routine sits at the same level as a Task. Projects and tasks can also stand without a goal.
+Goal > Task (nestable) > Step. A Routine sits at the same level as a Task. Tasks can also stand without a goal, and a task can hold child tasks as well as its own steps.
 
 | Type | Parent | Statuses (any change allowed) | Pin means | Icon |
 |---|---|---|---|---|
-| Goal | none | backlog, formalized, in_progress, paused, blocked, done, cancelled | in the sidebar | dart / target (lucide `target`/`crosshair`) |
-| Project | a goal, a project or **none** | backlog, todo, in_progress, paused, blocked, done, cancelled | in the sidebar | rocket tilted 45° to the right |
-| Task | a goal, a project or **none** | backlog, todo, in_progress, paused, blocked, done, cancelled | on the Board | clipboard |
+| Goal | a goal or **none** (the web app offers none) | backlog, formalized, in_progress, paused, blocked, done, cancelled | in the sidebar | dart / target (lucide `target`/`crosshair`) |
+| Task | a goal, a task or **none** | backlog, todo, in_progress, paused, blocked, done, cancelled | on the Board | clipboard |
 | Step | a task (required) | todo, wip, done, skip | in Focus | circle: empty, half-filled (wip), check, skip |
-| Routine | a goal or a project | backlog, paused, building, accomplished, failed | in Focus on scheduled days | repeat / refresh |
+| Routine | a goal or a task | backlog, paused, building, accomplished, failed | in Focus on scheduled days | repeat / refresh |
 
-Goals, projects, tasks and routines are **tickets**, stored in one `tickets` table. Each has a key such as `T-3` (see Ticket keys under the 2026-12-27 decisions). Common fields: `name`, `description` (Markdown), `status`, `parent`, `deadline`, `pinned` + `pinned_at`, `created_at`, `updated_at`. Tickets have **comments**: Markdown, no author, editable, deletable, newest first.
+Goals, tasks and routines are **tickets**, stored in one `tickets` table. Each has a key such as `T-3` (see Ticket keys under the 2026-12-27 decisions). Common fields: `name`, `description` (Markdown), `status`, `parent`, `deadline`, `pinned` + `pinned_at`, `created_at`, `updated_at`. Tickets have **comments**: Markdown, no author, editable, deletable, newest first.
 
 - Tickets have **labels**, Jira-style free-form tags (steps have none). The routine page doesn't show labels or spaces yet; the API, MCP and CLI accept them. There is no label management page: typing a new label creates it, and a label nobody uses disappears. Labels have no spaces (whitespace becomes `-`) and match case-insensitively, keeping their first casing. Detail pages edit them in the properties panel, and Board cards, Backlog rows and the Goals table show them as small chips. All items can filter by label.
 - A Task shows its optional `deadline` (a date). Other tickets store one too, but the UI doesn't show it.
 - A Step has `text`, an optional `due` date, zero or more environments (`environment_ids`) and a `position` (manual order within its task).
-- A Task environment stores a `name` (such as Home, Computer, Phone or Town), an optional Phosphor icon name and an optional palette color. Edit task environments lets users choose the duotone icon and color for each row, including new environments. Migration `0007` backfills names recognized by the old icon matcher. Environments without a stored icon use MapPin, and a missing color uses the muted foreground. MCP and CLI expose the environment ID and name. **Only steps carry environments**, and a step can have more than one. Tasks, projects and goals show no environments.
+- A Task environment stores a `name` (such as Home, Computer, Phone or Town), an optional Phosphor icon name and an optional palette color. Edit task environments lets users choose the duotone icon and color for each row, including new environments. Migration `0007` backfills names recognized by the old icon matcher. Environments without a stored icon use MapPin, and a missing color uses the muted foreground. MCP and CLI expose the environment ID and name. **Only steps carry environments**, and a step can have more than one. Tasks and goals show no environments.
 - A Routine also has a schedule: `weekdays` (a set of Mon to Sun), `every_n_weeks` (default 1, an anchor date for "every other Sat") and an optional `time` (shown only). It also has ticks.
 - **Links** join any two tickets, Jira-style: `blocks` (read from the other side as "is blocked by"), `depends_on` ("is required by") and the symmetric `relates_to`. Each link is one row in `links`, stored once in its canonical direction; a `relates_to` pair is stored with the smaller ticket id first, so A relates to B and B relates to A are the same link. A ticket can't link to itself, and deleting a ticket deletes its links.
-- A Backlog list has a `name`, a `position`, and ordered items, each a project or a task. An item belongs to at most one list. An item in no list sits in the general Backlog, ordered by a `backlog_position`.
+- A Backlog list has a `name`, a `position`, and ordered items, each a task. An item belongs to at most one list. An item in no list sits in the general Backlog, ordered by a `backlog_position`.
 
 ## Routine history and end-of-day job
 
@@ -49,41 +48,40 @@ At server-local midnight the job records a `fail` for every building routine tha
 ## Pages
 
 ### Sidebar (desktop)
-App name. A "New step" button (shortcut `Q`). Nav with counts: Focus, Board, Goals, Routines, Backlog. **Pinned**: pinned goals, each with its pinned projects nested under it. A pinned project whose goal isn't pinned still shows under that goal's name, which is muted and not pinned. Pinned projects without a goal follow as top-level rows. Then "All goals →". **Task environments**: each with a count of its open Focus steps, and clicking one filters Focus. At the bottom: the theme toggle (dark by default, light available).
+App name. A "New step" button (shortcut `Q`). Nav with counts: Focus, Board, Goals, Routines, Backlog. **Pinned**: pinned goals with their progress. Pinned tasks live on the Board, not here. Then "All goals →". **Task environments**: each with a count of its open Focus steps, and clicking one filters Focus. At the bottom: the theme toggle (dark by default, light available).
 
 ### Focus (`/`)
 Cards, not tables. A header with the date and counts. Environment filter chips (Anywhere, plus each environment). "Done steps hidden · show". Sections:
 - **Due**: open steps (todo or wip) whose `due <= today`, grouped under their task card. An overdue date shows as a red chip, today as a green "today".
-- **Routines today**: routines with status `building`, `pinned`, and scheduled today, grouped under their parent goal or project. A check button marks the day done, with an "undo" link and the tick time. A "fail" button marks it failed. Each row shows the schedule text and the streak.
+- **Routines today**: routines with status `building`, `pinned`, and scheduled today, grouped under their parent goal or task. A check button marks the day done, with an "undo" link and the tick time. A "fail" button marks it failed. Each row shows the schedule text and the streak.
 - **Pinned**: open pinned steps not already in Due, grouped by task. Each shows its pin age ("3d"). A pin older than 10 days turns red.
-- Each task card shows the task's status, a breadcrumb (goal › project) and step progress (e.g. 1/3).
+- Each task card shows the task's status, a breadcrumb (goal › parent tasks) and step progress (e.g. 1/3).
 - Each step row has a circle (click to cycle todo → wip → done; the menu also offers skip), its text, an environment icon, a due chip, and pin/unpin on hover. The `P` shortcut pins the hovered step.
 - The right rail (desktop, wide screens only): "Pinned routines this week" (a 7-day mini grid) and "Steps coming up" (steps due in the next 30 days).
 
 ### Board (`/board`)
-Only pinned tasks. Columns: **To do | In progress | Paused / Blocked | Done / Cancelled** (the last column shows only items updated in the last 7 days). Tasks whose direct parent is a project sit inside that project's wrapper card, which shows the project's name, status and goal (no goal line for a project without one). A project without pinned tasks doesn't appear. A task card shows its breadcrumb (if it isn't wrapped), name, a step-progress segment bar (colored by step status), a comment count, a deadline chip and a count of its pinned steps. Drag a card between columns to change its status. Dropping it on "Paused / Blocked" or "Done / Cancelled" defaults to the first status, and an inline status dropdown on the card allows changing it. A filter: "Any goal". On mobile, the columns become tabs.
+Only pinned tasks. Columns: **To do | In progress | Paused / Blocked | Done / Cancelled** (the last column shows only items updated in the last 7 days). Every pinned task is its own card, child tasks included. A task card shows its breadcrumb (goal › parent tasks, or "No parent"), name, a step-progress segment bar (colored by step status), a comment count, a deadline chip and a count of its pinned steps. Drag a card between columns to change its status. Dropping it on "Paused / Blocked" or "Done / Cancelled" defaults to the first status, and an inline status dropdown on the card allows changing it. A filter: "Any goal". On mobile, the columns become tabs.
 
 ### Goals (`/goals`)
-A table grouped by status (In progress, Formalized, Backlog, Paused, Blocked, then a collapsed Done / Cancelled). Columns: name (with pinned children), progress (done / total descendant tasks, as a bar), contents ("4 projects · 2 routines · 2 tasks"), last activity, and pin. A "No goal" group below the open goals lists projects without a parent (name, progress, status, pin), only when there are any. A "+ Goal" button.
+A table grouped by status (In progress, Formalized, Backlog, Paused, Blocked, then a collapsed Done / Cancelled). Columns: name, progress (see Progress below, as a bar), contents ("4 tasks · 2 routines"), last activity, and pin. A "No goal" group below the open goals lists top-level tasks that have child tasks (name, progress, status, pin), only when there are any. A "+ Goal" button.
 
 ### Routines (`/routines`)
 A table grouped by status. Columns: name with the schedule text, belongs to, this week (a 7-cell mini grid), streak, a status dropdown, and the Focus pin.
 
 ### Backlog (`/backlog`)
-Projects and tasks in `backlog` status, from all goals and with no parent. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin (tasks only). Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ Add task" and "+ Add project" at the bottom of each list create them with no parent, in `backlog` status. Changing a row's status away from backlog, or pinning a task, takes it off the page.
+Tasks in `backlog` status, from all goals and with no parent. A task whose parent task is also in the backlog isn't listed. It keeps its place and shows up again once the parent leaves the backlog. The general **Backlog** list is on top, and the user's lists (like "Before Christmas") sit below it. Each row has a drag handle, an icon, a name, a breadcrumb, a status dropdown and a pin. Drag rows to reorder them and to move them between lists. A toast confirms the move and offers "Undo". "+ New list" and "Delete list" (deleting a list moves its items back to the general list). An inline "+ Add task" at the bottom of each list creates one with no parent, in `backlog` status. Changing a row's status away from backlog, or pinning a task, takes it off the page.
 
 ### All items (`/items`)
 
-All tasks and projects appear here, including done and cancelled items. The sidebar and the mobile More menu link to the page. Rows show the item key, name, breadcrumb, status, labels and effective spaces. Change the status inline or pin a task from its row.
+All tasks appear here, including done and cancelled ones. The sidebar and the mobile More menu link to the page. Rows show the item key, name, breadcrumb, status, labels and effective spaces. Change the status inline or pin a task from its row.
 
-The filters are type (all, tasks or projects), one or more statuses (backlog through cancelled; projects and tasks share one list), goal, immediate parent project, effective space, label and task pin state. Selecting pinned or unpinned shows only tasks. Filters are stored in the URL so the view can be shared. The page shows the number of matching items and orders them by most recently updated.
+The filters are one or more statuses (backlog through cancelled), goal, immediate parent task, effective space, label and pin state. Filters are stored in the URL so the view can be shared. The page shows the number of matching items and orders them by most recently updated.
 
 ### Detail pages
 The shared layout: a breadcrumb, an icon and an editable title, a status dropdown, a pin button, a Markdown description (click to edit), the main content, a Comments tab, and a right panel with properties. Mobile stacks everything in a single column.
-- **Goal** (`/goals/G-1`): a tree of its projects (expandable), tasks and routines in manual order (drag handles), with status, progress and pin columns. "+ Add task, project or routine". Links sit below the tree.
-- **Project** (`/projects/P-2`): a progress bar, then contents (tasks and sub-projects) as a list. The properties panel shows the goal and the parent (changeable, including none). A project without a goal has no breadcrumb. Links sit below the contents.
-- **Task** (`/tasks/T-3`): a step checklist edited in place: a status circle, inline-editable text, an environment, a due date, a pin and drag-to-reorder. An "Add a step" input parses `@env` and `today` / `tomorrow` / a weekday name into fields, e.g. "call Lena tomorrow @phone". The properties panel shows the status, the Board pin, the parent (changeable, including none), the deadline and the environments (derived). Links sit below the steps.
-- **Links section** (goal, project, task and routine pages): links grouped by how this item reads them ("blocks", "is blocked by", "depends on", "is required by", "relates to"). Each row shows the kind icon, key, name (a link to its page) and status, with a remove button on hover. "+ Add link" picks one of the five types, so "is blocked by X" can be created from this side, and a target from a searchable picker over goals, projects, tasks and routines that also matches keys. Board and Backlog rows show no link indicators.
+- **Goal** (`/goals/G-1`): a tree of its tasks (expandable when they have child tasks) and routines in manual order (drag handles), with status, progress and pin columns. "+ Add task or routine". Links sit below the tree.
+- **Task** (`/tasks/T-3`): a step checklist edited in place: a status circle, inline-editable text, an environment, a due date, a pin and drag-to-reorder. An "Add a step" input parses `@env` and `today` / `tomorrow` / a weekday name into fields, e.g. "call Lena tomorrow @phone". Below the steps, a "Subtasks" section shows its child tasks and routines as the same tree, with "+ Add task or routine" and a picker that moves an existing task under this one; a task with children also shows a progress bar. The properties panel shows the status, the Board pin, the parent (changeable, including none, never one of its own descendants), the deadline and the environments (derived). Links sit below the subtasks.
+- **Links section** (goal, task and routine pages): links grouped by how this item reads them ("blocks", "is blocked by", "depends on", "is required by", "relates to"). Each row shows the kind icon, key, name (a link to its page) and status, with a remove button on hover. "+ Add link" picks one of the five types, so "is blocked by X" can be created from this side, and a target from a searchable picker over goals, tasks and routines that also matches keys. Board and Backlog rows show no link indicators.
 - **Routine** (`/routines/R-4`): the schedule line, stat cards (streak, done over the last 5 weeks, success rate), and a 5-week Mon–Sun calendar. Clicking a day cycles success → fail → skip. A legend sits under the calendar. The properties panel shows the schedule (editable), belongs to, the Focus pin, today's state, labels, spaces and created. Links sit below the description.
 - **Step**: has no page.
 
@@ -135,9 +133,16 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 - **One tickets table:** migration `0011` moves goals, projects, tasks and routines into one `tickets` table with a `kind` column and one `parent_id`. Owned rows move to `ticket_labels`, `ticket_spaces`, `ticket_comments`, `ticket_links`, `backlog_entries`, `routine_schedules` and `routine_ticks`, and every relationship is a real foreign key. Deleting a ticket cascades to what it owns; a child whose parent disappears keeps its row with `parent_id` set to null. The server still refuses to delete a ticket that has children.
 - **UUIDv7 ids:** every primary key is a lowercase UUIDv7 string that the server generates. The migration derives each old row's UUID from its creation time, so the old order is kept. Steps, comments, links, environments and backlog lists are named by that UUID in the API.
 - **Ticket keys:** routines get `R-` keys from the same number sequence as goals, projects and tasks, and the API names every ticket only by key: REST routes are `/api/tickets/:key`, and every MCP tool takes keys. Old links that contain numeric ids, such as `/tasks/42`, stop working.
-- **Parents:** only goals and projects can be parents. The server accepts a parent for a goal, but the web app doesn't offer one. Routines need a parent on create.
+- **Parents:** only goals and projects can be parents (superseded by nested tasks below). The server accepts a parent for a goal, but the web app doesn't offer one. Routines need a parent on create.
 - **Routines:** routine `draft` becomes `backlog`. Routines accept labels, spaces and links in the API, MCP and CLI; the routine page doesn't show them yet.
 - **One release:** the REST and MCP changes break older clients, so the web app, CLI and Android widget move together. Take a database backup before upgrading; the migration has no way back.
+
+## Decisions: nested tasks (2026-12-27)
+- **Projects become nested tasks:** the project type is gone. A task can have child tasks and routines at any depth, alongside its own steps. A goal's parent is a goal or none, a task's is a goal, a task or none, and a routine's is a goal or a task. The server refuses any parent change that would make a ticket its own ancestor.
+- **Former projects get new keys:** migration `0012` turns every project into a task with a new `T-` number from the shared sequence, in the order of the old project numbers. The old `P-` numbers are retired and never reused, and the `P` prefix is no longer a valid key. Descriptions and comments that mention an old `P-` key are left as written.
+- **Progress:** a task counts its own steps plus its child tasks' units. A done child counts as complete, a cancelled child isn't counted, and a child with nothing in it counts as one unit. Goals add up their child tasks and child goals the same way.
+- **Pins:** pinning a task always means the Board, and the sidebar lists pinned goals only. The Board shows each pinned task as its own card with its breadcrumb.
+- **API and MCP:** `/api/projects`, the web's `/projects/...` pages, and the `create_project` and `update_project` tools are gone, with no redirect. MCP gains `create_child`, `attach_child` and `detach_parent`. Take a database backup before upgrading; the migration has no way back.
 
 ## Post-prototype direction (2026-12-13)
 - **Type conversion is deferred:** converting between goals, projects and tasks is not built into the prototype. They live in separate tables, so conversion would create a new row with a new ID, move comments, labels and spaces, re-point children between `parent_goal_id` and `parent_project_id`, map statuses and drop fields. That is too many moving parts for the prototype.
@@ -145,5 +150,5 @@ The controls follow Jira's look: compact styled selects, a searchable async pare
 - **Workflows instead of per-type statuses:** each type's statuses and transitions are defined in code, not in the database. An item's type alone determines its workflow, so there is no `workflow_type` column, and changing the type switches the workflow.
 - **Conversion screen:** fields aren't dropped silently. The user picks which status in the new workflow the item's current status becomes.
 - **Deadline on every type:** deadline becomes an optional field on goals, projects and tasks, not only on tasks. The column and the API field exist on every ticket since migration `0011`; only the task UI shows it.
-- **Children rules stay:** tasks can't have child items, so a goal or project converts to a task only when it has no children (child projects, tasks or routines). The UI disables that conversion and explains why. A task's steps are the open question for task → project/goal.
+- **Children rules stay:** superseded by nested tasks (2026-12-27). Tasks couldn't have child items, so a goal or project converts to a task only when it has no children (child projects, tasks or routines). The UI disables that conversion and explains why. A task's steps are the open question for task → project/goal.
 - **Goal color is gone:** migration `0011` drops the goal color, and the API no longer accepts or returns it.

@@ -16,7 +16,7 @@ export const linkTypes = [
   { value: "relates_to", label: "relates to" },
 ]
 
-const linkable = ["goal", "project", "task", "routine"] as const
+const linkable = ["goal", "task", "routine"] as const
 
 /** The Links section of a ticket's page: links grouped by how the ticket `owner` (a key) reads them. */
 export function Links({ owner, links }: { owner: Key; links: Link[] }) {

@@ -230,7 +230,7 @@ mod tests {
     async fn links_read_from_both_sides_and_store_once() {
         let pool = pool().await;
         let goal = item(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // G-1
-        let project = item(&pool, Kind::Project, json!({ "name": "Project" })).await; // P-2
+        let project = item(&pool, Kind::Task, json!({ "name": "Project" })).await; // T-2
         let task = item(&pool, Kind::Task, json!({ "name": "Task" })).await; // T-3
         let other = item(&pool, Kind::Task, json!({ "name": "Other" })).await; // T-4
         let routine = item(
@@ -243,10 +243,10 @@ mod tests {
             create(&pool, json!({ "type": name, "from": from, "to": to })).await
         };
 
-        let created = link("blocks", "T-3", "p-2").await.unwrap();
+        let created = link("blocks", "T-3", "t-2").await.unwrap();
         assert_eq!(
             (&created["type"], &created["label"], &created["item"]["key"]),
-            (&json!("blocks"), &json!("blocks"), &json!("P-2"))
+            (&json!("blocks"), &json!("blocks"), &json!("T-2"))
         );
         // Created from the other side: stored as other depends_on goal.
         let created = link("required_by", "G-1", "T-4").await.unwrap();
@@ -261,7 +261,7 @@ mod tests {
             stored,
             ("depends_on".into(), other.1.clone(), goal.1.clone())
         );
-        link("blocked_by", "G-1", "P-2").await.unwrap();
+        link("blocked_by", "G-1", "T-2").await.unwrap();
         link("relates_to", "T-4", "T-3").await.unwrap();
         // Routines link like any other ticket.
         link("relates_to", "R-5", "T-3").await.unwrap();
@@ -271,7 +271,7 @@ mod tests {
         let before = count(&pool).await;
         let other_side = link("relates_to", "T-4", "T-3").await.unwrap();
         assert_eq!(other_side["id"], again["id"]);
-        link("blocks", "T-3", "P-2").await.unwrap();
+        link("blocks", "T-3", "T-2").await.unwrap();
         assert_eq!(count(&pool).await, before);
         let (low, high): (String, String) =
             sqlx::query_as("SELECT from_id, to_id FROM ticket_links WHERE id = ?")
@@ -283,7 +283,7 @@ mod tests {
 
         assert_eq!(
             read(&pool, &task.1).await,
-            ["blocks P-2", "relates_to T-4", "relates_to R-5"]
+            ["blocks T-2", "relates_to T-4", "relates_to R-5"]
         );
         assert_eq!(
             read(&pool, &project.1).await,
@@ -291,7 +291,7 @@ mod tests {
         );
         assert_eq!(
             read(&pool, &goal.1).await,
-            ["blocked_by P-2", "required_by T-4"]
+            ["blocked_by T-2", "required_by T-4"]
         );
         assert_eq!(
             read(&pool, &other.1).await,
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(error(link("blocks", "T-3", "T-99").await), "T-99 not found");
 
         assert!(delete(&pool, created["id"].as_str().unwrap()).await.is_ok());
-        assert_eq!(read(&pool, &goal.1).await, ["blocked_by P-2"]);
+        assert_eq!(read(&pool, &goal.1).await, ["blocked_by T-2"]);
         assert!(delete(&pool, &new_id()).await.is_err());
     }
 
@@ -321,17 +321,16 @@ mod tests {
         for name in ["Goal", "Project", "Task", "Other"] {
             let kind = match name {
                 "Goal" => Kind::Goal,
-                "Project" => Kind::Project,
                 _ => Kind::Task,
             };
             item(&pool, kind, json!({ "name": name })).await;
         }
         for (name, from, to) in [
-            ("blocks", "T-3", "P-2"),
+            ("blocks", "T-3", "T-2"),
             ("depends_on", "T-4", "T-3"),
-            ("relates_to", "G-1", "P-2"),
+            ("relates_to", "G-1", "T-2"),
             ("blocks", "T-4", "G-1"),
-            ("depends_on", "P-2", "T-4"),
+            ("depends_on", "T-2", "T-4"),
         ] {
             create(&pool, json!({ "type": name, "from": from, "to": to }))
                 .await
@@ -347,7 +346,7 @@ mod tests {
         };
         delete("T-3").await;
         assert_eq!(count(&pool).await, 3);
-        delete("P-2").await;
+        delete("T-2").await;
         assert_eq!(count(&pool).await, 1);
         delete("G-1").await;
         assert_eq!(count(&pool).await, 0);

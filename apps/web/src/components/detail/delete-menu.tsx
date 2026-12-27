@@ -15,7 +15,6 @@ export type DetailDeletion = {
 
 const contents = {
   goal: null,
-  project: null,
   task: "its steps and comments",
   routine: "its tick history and comments",
 }
@@ -42,10 +41,10 @@ export function DeleteMenu({ kind, name, parent, mutation }: DetailDeletion) {
             params: { goalId: parent.key },
             replace: true,
           })
-        if (parent?.kind === "project")
+        if (parent?.kind === "task")
           return navigate({
-            to: "/projects/$projectId",
-            params: { projectId: parent.key },
+            to: "/tasks/$taskId",
+            params: { taskId: parent.key },
             replace: true,
           })
         return navigate({ to: "/goals", replace: true })

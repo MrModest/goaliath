@@ -15,8 +15,6 @@ export function TicketLink({
   switch (kind) {
     case "goal":
       return <Link to="/goals/$goalId" params={{ goalId: key }} className={className}>{children}</Link>
-    case "project":
-      return <Link to="/projects/$projectId" params={{ projectId: key }} className={className}>{children}</Link>
     case "task":
       return <Link to="/tasks/$taskId" params={{ taskId: key }} className={className}>{children}</Link>
     case "routine":
@@ -34,8 +32,8 @@ export function useTicketRoute<T extends ItemRef>(kind: TicketKind, ticket: T | 
   useEffect(() => {
     if (!other) return
     const { key } = other
-    const params = { goal: { goalId: key }, project: { projectId: key }, task: { taskId: key }, routine: { routineId: key } }
-    const to = { goal: "/goals/$goalId", project: "/projects/$projectId", task: "/tasks/$taskId", routine: "/routines/$routineId" } as const
+    const params = { goal: { goalId: key }, task: { taskId: key }, routine: { routineId: key } }
+    const to = { goal: "/goals/$goalId", task: "/tasks/$taskId", routine: "/routines/$routineId" } as const
     void navigate({ to: to[other.kind], params: params[other.kind] as never, replace: true })
   }, [other, navigate])
   return other ? undefined : ticket

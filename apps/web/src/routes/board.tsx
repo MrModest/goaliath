@@ -252,11 +252,7 @@ function BoardPage() {
               const target = columns.find(({ id }) => id === over?.id)
               if (!target) return
               const taskKey = String(active.id)
-              const alreadyInTarget = target.items.some((item) =>
-                item.kind === "task"
-                  ? item.task.key === taskKey
-                  : item.tasks.some(({ key }) => key === taskKey)
-              )
+              const alreadyInTarget = target.items.some((item) => item.task.key === taskKey)
               if (alreadyInTarget) return
               setLanding({ key: taskKey, to: target.id })
               move.mutate(

@@ -117,33 +117,20 @@ impl Data {
             .filter(move |task| self.under(task.parent.get(), ancestor))
     }
 
-    fn progress(&self, ancestor: &str) -> Progress {
-        let mut progress = Progress::default();
-        for task in self
-            .descendant_tasks(ancestor)
-            .filter(|task| task.status != "cancelled")
-        {
-            progress.total += 1;
-            progress.done += usize::from(task.status == "done");
-        }
-        progress
+    fn progress(&self, id: &str) -> Progress {
+        self.rollup(id).progress
     }
 
+    /// Progress and pinned steps roll up the task's subtree; environments are its own steps'.
     fn task_properties(&self, task: &Ticket) -> Value {
-        let steps = self.steps(&task.id);
-        let progress = Progress {
-            done: steps.iter().filter(|step| !step_open(step)).count(),
-            total: steps.len(),
-        };
-        let environment_ids = steps
-            .iter()
+        let rollup = self.rollup(&task.id);
+        let environment_ids = (self.steps(&task.id).iter())
             .flat_map(|step| step.environment_ids.iter())
             .collect::<BTreeSet<_>>();
-        let pinned_step_count = steps
-            .iter()
-            .filter(|step| step_open(step) && step.pin.pinned)
-            .count();
-        json!({ "progress": progress, "environment_ids": environment_ids, "pinned_step_count": pinned_step_count })
+        json!({
+            "progress": rollup.progress, "environment_ids": environment_ids,
+            "pinned_step_count": rollup.pinned_steps,
+        })
     }
 
     fn task_summary(&self, task: &Ticket) -> Value {
@@ -173,20 +160,27 @@ impl Data {
         })
     }
 
-    /// Direct children in their shared manual order (ties: projects, tasks, routines, then id).
+    /// Direct children in their shared manual order (ties: tasks, then routines, then id). A
+    /// task carries its own children, at any depth.
     fn children(&self, parent: &str) -> Vec<Value> {
+        self.children_below(parent, &mut vec![parent])
+    }
+
+    fn children_below<'a>(&'a self, parent: &str, path: &mut Vec<&'a str>) -> Vec<Value> {
         let is_child = |t: &Ticket| t.parent.parent_id.as_deref() == Some(parent);
         let mut children = Vec::new();
-        for project in self.projects.values().filter(|p| is_child(p)) {
-            children.push(((project.position, 0, &project.id), json!({
-                "kind": "project", "key": project.key, "name": project.name, "status": project.status,
-                "pinned": project.pin.pinned, "labels": project.labels, "progress": self.progress(&project.id),
-                "spaces": project.spaces, "effective_spaces": self.ticket_spaces(project),
-                "children": self.children(&project.id),
-            })));
-        }
         for task in self.tasks.values().filter(|t| is_child(t)) {
-            children.push(((task.position, 1, &task.id), self.task_summary(task)));
+            // The server refuses cycles; this only guards against raw SQL.
+            let below = if path.contains(&task.id.as_str()) {
+                Vec::new()
+            } else {
+                path.push(&task.id);
+                let below = self.children_below(&task.id, path);
+                path.pop();
+                below
+            };
+            let summary = extend(self.task_summary(task), json!({ "children": below }));
+            children.push(((task.position, 1, &task.id), summary));
         }
         for routine in self.routines.values().filter(|r| is_child(r)) {
             children.push((
@@ -196,31 +190,6 @@ impl Data {
         }
         children.sort_by_key(|(key, _)| *key);
         children.into_iter().map(|(_, child)| child).collect()
-    }
-
-    fn pinned_projects(&self, goal: &str) -> Vec<&Ticket> {
-        let mut projects = self
-            .projects
-            .values()
-            .filter(|project| project.pin.pinned && self.under(project.parent.get(), goal))
-            .collect::<Vec<_>>();
-        projects.sort_by_key(|project| &project.pin.pinned_at);
-        projects
-    }
-
-    /// Pinned projects with no goal above them, in pinned order.
-    fn pinned_goalless_projects(&self) -> Vec<&Ticket> {
-        let mut projects = (self.projects.values())
-            .filter(|p| {
-                p.pin.pinned
-                    && !self
-                        .breadcrumb(p.parent.get())
-                        .iter()
-                        .any(|crumb| crumb.kind == Kind::Goal)
-            })
-            .collect::<Vec<_>>();
-        projects.sort_by_key(|project| &project.pin.pinned_at);
-        projects
     }
 
     fn focus_routines(&self) -> Vec<&Routine> {
@@ -277,26 +246,11 @@ pub async fn detail(pool: &SqlitePool, ticket: &TicketRef) -> Result<Value> {
                 json!({ "progress": data.progress(id), "children": data.children(id) }),
             )
         }
-        Kind::Project => {
-            let project = data.projects.get(id).ok_or_else(missing)?;
-            let pinned_step_count = data
-                .descendant_tasks(id)
-                .flat_map(|task| data.steps(&task.id))
-                .filter(|step| step_open(step) && step.pin.pinned)
-                .count();
-            extend(
-                extend(project, spaces(project)),
-                json!({
-                    "progress": data.progress(id), "pinned_step_count": pinned_step_count,
-                    "children": data.children(id),
-                }),
-            )
-        }
         Kind::Task => {
             let task = data.tasks.get(id).ok_or_else(missing)?;
             extend(
                 extend(extend(task, data.task_properties(task)), spaces(task)),
-                json!({ "steps": data.steps(id) }),
+                json!({ "steps": data.steps(id), "children": data.children(id) }),
             )
         }
         Kind::Routine => {
@@ -329,13 +283,8 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
             let goals = data.goals.values().filter(|goal| goal.status == status).map(|goal| {
                 let id = goal.id.as_str();
                 let mut last_activity = goal.updated_at.as_str();
-                let mut projects = 0;
                 let mut routines = 0;
                 let mut tasks = 0;
-                for project in data.projects.values().filter(|p| data.under(p.parent.get(), id)) {
-                    projects += 1;
-                    last_activity = last_activity.max(&project.updated_at);
-                }
                 for routine in data.routines.values().filter(|r| data.under(r.parent.get(), id)) {
                     routines += 1;
                     last_activity = last_activity.max(&routine.updated_at);
@@ -352,26 +301,22 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
                         last_activity = last_activity.max(&step.updated_at);
                     }
                 }
-                let pinned_projects = data.pinned_projects(id).iter()
-                    .map(|p| json!({ "kind": "project", "key": p.key, "name": p.name })).collect::<Vec<_>>();
                 json!({
                     "kind": "goal", "key": goal.key, "name": goal.name, "status": status, "pinned": goal.pin.pinned,
                     "labels": goal.labels, "spaces": goal.spaces, "effective_spaces": data.ticket_spaces(goal),
-                    "progress": data.progress(id), "contents": { "projects": projects, "routines": routines, "tasks": tasks },
-                    "last_activity": last_activity, "pinned_projects": pinned_projects,
+                    "progress": data.progress(id), "contents": { "routines": routines, "tasks": tasks },
+                    "last_activity": last_activity,
                 })
             }).collect::<Vec<_>>();
             (!goals.is_empty()).then(|| json!({ "status": status, "goals": goals }))
         }).collect::<Vec<_>>();
-    let no_goal = (data.projects.values())
-        .filter(|project| project.parent.get().is_none())
-        .map(|project| {
-            json!({
-                "kind": "project", "key": project.key, "name": project.name, "status": project.status,
-                "pinned": project.pin.pinned, "labels": project.labels, "progress": data.progress(&project.id),
-                "spaces": project.spaces, "effective_spaces": project.spaces,
-            })
+    // Top-level tasks with child tasks: the trees that sit outside every goal.
+    let no_goal = (data.tasks.values())
+        .filter(|task| {
+            task.parent.get().is_none()
+                && (data.tasks.values()).any(|c| c.parent.parent_id.as_ref() == Some(&task.id))
         })
+        .map(|task| data.task_summary(task))
         .collect::<Vec<_>>();
     Ok(json!({ "groups": groups, "no_goal": no_goal }))
 }
@@ -393,28 +338,6 @@ fn picker_option(ticket: &Ticket, breadcrumb: &[Crumb<'_>]) -> Value {
     json!({ "kind": ticket.kind, "key": ticket.key, "name": ticket.name, "status": ticket.status, "breadcrumb": breadcrumb })
 }
 
-pub async fn projects(pool: &SqlitePool) -> Result<Value> {
-    let data = snapshot(pool).await?;
-    let mut projects = data
-        .projects
-        .values()
-        .map(|project| (project, data.breadcrumb(project.parent.get())))
-        .collect::<Vec<_>>();
-    projects.sort_by(|(a, a_crumbs), (b, b_crumbs)| {
-        a_crumbs
-            .iter()
-            .map(|crumb| crumb.name)
-            .cmp(b_crumbs.iter().map(|crumb| crumb.name))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    Ok(json!(
-        projects
-            .iter()
-            .map(|(p, path)| picker_option(p, path))
-            .collect::<Vec<_>>()
-    ))
-}
-
 pub struct ParentSearch {
     pub q: String,
     pub kinds: Option<String>,
@@ -434,14 +357,11 @@ struct ParentOption {
 }
 
 pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<Value> {
-    let kinds = search.kinds.as_deref().unwrap_or("goal,project");
+    let kinds = search.kinds.as_deref().unwrap_or("goal,task");
     let kinds = kinds.split(',').map(str::trim).collect::<Vec<_>>();
-    if kinds
-        .iter()
-        .any(|kind| !matches!(*kind, "goal" | "project" | "task"))
-    {
+    if kinds.iter().any(|kind| !matches!(*kind, "goal" | "task")) {
         return Err(crate::db::Error::invalid(
-            "kinds must be a comma-separated list of goal, project and task",
+            "kinds must be a comma-separated list of goal and task",
         ));
     }
     let exclude = match search
@@ -464,14 +384,7 @@ pub async fn search_link_targets(
     q: &str,
     limit: Option<usize>,
 ) -> Result<Value> {
-    search_ticket_options(
-        pool,
-        q,
-        &["goal", "project", "task", "routine"],
-        None,
-        limit,
-    )
-    .await
+    search_ticket_options(pool, q, &["goal", "task", "routine"], None, limit).await
 }
 
 async fn search_ticket_options(
@@ -486,12 +399,12 @@ async fn search_ticket_options(
     let parents = sqlx::query_as::<_, ParentOption>(&format!(
         "WITH RECURSIVE parents(kind, id, key, name, path) AS (
             SELECT t.type, t.id, {key}, t.name, '' FROM tickets t
-            WHERE t.parent_id IS NULL AND (t.type = 'task' OR t.id IS NOT ?1)
+            WHERE t.parent_id IS NULL AND t.id IS NOT ?1
             UNION ALL
             SELECT c.type, c.id, {ckey}, c.name, {path}
             FROM parents a JOIN tickets c ON c.parent_id = a.id
             -- Routines are never parents.
-            WHERE a.kind != 'routine' AND (c.type IN ('task', 'routine') OR c.id IS NOT ?1)
+            WHERE a.kind != 'routine' AND c.id IS NOT ?1
         )
         SELECT * FROM parents"
     ))
@@ -512,7 +425,7 @@ async fn search_ticket_options(
             let prefix = name.starts_with(&q);
             (exact || prefix || name.contains(&q) || parent.path.to_lowercase().contains(&q)).then(
                 || {
-                    let kind = ["goal", "project", "task", "routine"]
+                    let kind = ["goal", "task", "routine"]
                         .iter()
                         .position(|k| *k == parent.kind);
                     let rank = (!exact, !prefix, kind, name, parent.id.clone());
@@ -619,7 +532,7 @@ pub async fn search_tasks(pool: &SqlitePool, q: &str, space: Option<&str>) -> Re
     ))
 }
 
-/// A project, task or routine row on Items or the Backlog.
+/// A task row on Items or the Backlog.
 fn row(data: &Data, ticket: &Ticket) -> Value {
     json!({
         "kind": ticket.kind, "key": ticket.key, "name": ticket.name, "status": ticket.status,
@@ -628,21 +541,12 @@ fn row(data: &Data, ticket: &Ticket) -> Value {
     })
 }
 
-/// Tasks and projects in every status, newest update first.
+/// Tasks in every status, newest update first.
 pub async fn all_items(pool: &SqlitePool) -> Result<Value> {
     let data = snapshot(pool).await?;
-    let mut items = data
-        .projects
-        .values()
-        .chain(data.tasks.values())
-        .collect::<Vec<_>>();
-    items.sort_unstable_by_key(|ticket| {
-        (
-            std::cmp::Reverse(ticket.updated_at.as_str()),
-            ticket.kind.name(),
-            &ticket.id,
-        )
-    });
+    let mut items = data.tasks.values().collect::<Vec<_>>();
+    items
+        .sort_unstable_by_key(|ticket| (std::cmp::Reverse(ticket.updated_at.as_str()), &ticket.id));
     Ok(json!(
         items
             .into_iter()
@@ -651,12 +555,17 @@ pub async fn all_items(pool: &SqlitePool) -> Result<Value> {
     ))
 }
 
-/// Backlog rows, only those whose effective spaces include `space` when given.
+/// Backlog rows, only those whose effective spaces include `space` when given. A task whose
+/// parent task is in backlog too is left out: the parent's row stands for it.
 pub async fn backlog(pool: &SqlitePool, space: Option<&str>) -> Result<Value> {
     let mut tx = pool.begin().await?;
     let data = Data::load(&mut tx).await?;
     let mut sections = HashMap::<_, Vec<Value>>::new();
-    for member in backlog_members(&mut tx).await? {
+    for member in backlog_members(&mut tx)
+        .await?
+        .into_iter()
+        .filter(|m| !m.nested)
+    {
         let Some(ticket) = data.get(member.kind, &member.id) else {
             continue;
         };
@@ -699,21 +608,10 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
         .filter(|r| data.calendar(r).day(data.today).value == "pending")
         .count();
     let summary = |p: &Ticket| json!({ "kind": p.kind, "key": p.key, "name": p.name, "progress": data.progress(&p.id) });
-    let pinned = data
-        .goals
-        .values()
-        .filter_map(|goal| {
-            let projects = data.pinned_projects(&goal.id);
-            (goal.pin.pinned || !projects.is_empty()).then(|| {
-                json!({
-                    "goal": extend(summary(goal), json!({ "pinned": goal.pin.pinned })),
-                    "projects": projects.iter().map(|p| summary(p)).collect::<Vec<_>>(),
-                })
-            })
-        })
-        .collect::<Vec<_>>();
-    let pinned_projects = (data.pinned_goalless_projects().iter())
-        .map(|p| summary(p))
+    // A pinned task is on the Board, so the sidebar lists pinned goals only.
+    let pinned = (data.goals.values())
+        .filter(|goal| goal.pin.pinned)
+        .map(summary)
         .collect::<Vec<_>>();
     let environments = environments_in(&mut tx)
         .await?
@@ -732,9 +630,9 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
             "focus": focus, "board": data.tasks.values().filter(|t| t.pin.pinned && open(&t.status)).count(),
             "goals": data.goals.values().filter(|g| open(&g.status)).count(),
             "routines": data.routines.values().filter(|r| r.status == "building").count(),
-            "backlog": backlog_members(&mut tx).await?.len(),
+            "backlog": backlog_members(&mut tx).await?.iter().filter(|m| !m.nested).count(),
         },
-        "pinned": pinned, "pinned_projects": pinned_projects, "environments": environments,
+        "pinned": pinned, "environments": environments,
     }))
 }
 
@@ -912,30 +810,11 @@ pub async fn board(
         ("todo", &["backlog", "todo"][..]), ("in_progress", &["in_progress"][..]),
         ("paused_blocked", &["paused", "blocked"][..]), ("done_cancelled", &["done", "cancelled"][..]),
     ].into_iter().map(|(id, statuses)| {
-        let mut items: Vec<Value> = Vec::new();
-        let mut wrappers = HashMap::new();
-        let mut task_count = 0;
-        for task in tasks.iter().copied().filter(|task| statuses.contains(&task.status.as_str())) {
-            task_count += 1;
-            let summary = data.task_summary(task);
-            if let Some(project) = task.parent.get().filter(|p| p.kind == Kind::Project).and_then(|p| data.projects.get(&p.id)) {
-                let index = *wrappers.entry(&project.id).or_insert_with(|| {
-                    items.push(json!({
-                        "kind": "project",
-                        "project": {
-                            "kind": "project", "key": project.key, "name": project.name, "status": project.status, "labels": project.labels,
-                            "spaces": project.spaces, "effective_spaces": data.ticket_spaces(project),
-                        },
-                        "breadcrumb": data.breadcrumb(project.parent.get()), "tasks": [],
-                    }));
-                    items.len() - 1
-                });
-                items[index]["tasks"].as_array_mut().unwrap().push(summary);
-            } else {
-                items.push(json!({ "kind": "task", "task": summary, "breadcrumb": data.breadcrumb(task.parent.get()) }));
-            }
-        }
-        json!({ "id": id, "task_count": task_count, "items": items })
+        let items = (tasks.iter().copied())
+            .filter(|task| statuses.contains(&task.status.as_str()))
+            .map(|task| json!({ "kind": "task", "task": data.task_summary(task), "breadcrumb": data.breadcrumb(task.parent.get()) }))
+            .collect::<Vec<_>>();
+        json!({ "id": id, "task_count": items.len(), "items": items })
     }).collect::<Vec<_>>();
     Ok(json!({ "today": data.today, "columns": columns }))
 }
@@ -951,9 +830,9 @@ mod tests {
         sqlx::query(
             "INSERT INTO tickets (id, type, number, name, status, parent_id) VALUES
                 ('goal', 'goal', 1, 'Garden', 'backlog', NULL),
-                ('project', 'project', 2, 'Plant herbs', 'done', 'goal'),
-                ('task', 'task', 3, 'R-4 seed order', 'cancelled', 'project'),
-                ('routine', 'routine', 4, 'Water herbs', 'backlog', 'project'),
+                ('parent', 'task', 2, 'Plant herbs', 'done', 'goal'),
+                ('task', 'task', 3, 'R-4 seed order', 'cancelled', 'parent'),
+                ('routine', 'routine', 4, 'Water herbs', 'backlog', 'parent'),
                 ('root-routine', 'routine', 5, 'Check forecast', 'backlog', NULL)",
         )
         .execute(&pool)
@@ -970,23 +849,237 @@ mod tests {
         };
 
         let targets = search_link_targets(&pool, "", None).await.unwrap();
-        assert_eq!(keys(targets), ["G-1", "P-2", "T-3", "R-5", "R-4"]);
+        assert_eq!(keys(targets), ["G-1", "T-2", "T-3", "R-5", "R-4"]);
 
         let ranked = search_link_targets(&pool, "R-4", None).await.unwrap();
         assert_eq!(keys(ranked), ["R-4", "T-3"]);
 
         let parents = |exclude| ParentSearch {
             q: String::new(),
-            kinds: Some("goal,project,task".into()),
+            kinds: Some("goal,task".into()),
             exclude,
             limit: None,
         };
         let candidates = search_parents(&pool, parents(None)).await.unwrap();
-        assert_eq!(keys(candidates), ["G-1", "P-2", "T-3"]);
+        assert_eq!(keys(candidates), ["G-1", "T-2", "T-3"]);
 
-        let remaining = search_parents(&pool, parents(Some("P-2".into())))
+        // A task's own subtree is left out, so it can't become its own ancestor.
+        let remaining = search_parents(&pool, parents(Some("T-2".into())))
             .await
             .unwrap();
         assert_eq!(keys(remaining), ["G-1"]);
+        let remaining = search_parents(&pool, parents(Some("t-3".into())))
+            .await
+            .unwrap();
+        assert_eq!(keys(remaining), ["G-1", "T-2"]);
+        let error = search_parents(
+            &pool,
+            ParentSearch {
+                kinds: Some("project".into()),
+                ..parents(None)
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.1,
+            "kinds must be a comma-separated list of goal and task"
+        );
+    }
+
+    async fn pool() -> SqlitePool {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        pool
+    }
+
+    /// Creates a ticket and returns its key.
+    async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> String {
+        let ticket = crate::writes::create(pool, kind, data).await.unwrap();
+        ticket["key"].as_str().unwrap().to_owned()
+    }
+
+    async fn reference(pool: &SqlitePool, key: &str) -> TicketRef {
+        crate::db::find_key(&mut pool.acquire().await.unwrap(), key)
+            .await
+            .unwrap()
+    }
+
+    async fn steps(pool: &SqlitePool, key: &str, statuses: &[&str]) {
+        let task = reference(pool, key).await;
+        for status in statuses {
+            let step = json!({ "text": "Step", "status": status });
+            crate::writes::add_step(pool, &task, step).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn progress_rolls_up_steps_and_child_tasks() {
+        let pool = pool().await;
+        let progress = async |key: &str| {
+            let detail = detail(&pool, &reference(&pool, key).await).await.unwrap();
+            let p = &detail["progress"];
+            (p["done"].as_u64().unwrap(), p["total"].as_u64().unwrap())
+        };
+        let task = |name: &str, parent: Option<&str>, status: &str| json!({ "name": name, "parent": parent, "status": status });
+        // 3 steps, one done and one skipped: 2/3.
+        let own = create(&pool, Kind::Task, task("Own", None, "todo")).await;
+        steps(&pool, &own, &["done", "skip", "todo"]).await;
+        assert_eq!(progress(&own).await, (2, 3));
+        // An empty task has no bar.
+        let empty = create(&pool, Kind::Task, task("Empty", None, "todo")).await;
+        assert_eq!(progress(&empty).await, (0, 0));
+        // No steps and two empty children, one done: 1/2.
+        let two = create(&pool, Kind::Task, task("Two", None, "todo")).await;
+        create(&pool, Kind::Task, task("a", Some(&two), "done")).await;
+        create(&pool, Kind::Task, task("b", Some(&two), "todo")).await;
+        assert_eq!(progress(&two).await, (1, 2));
+        // A done child with open steps counts as complete; a cancelled one counts nothing;
+        // routines never count.
+        let mixed = create(&pool, Kind::Task, task("Mixed", None, "todo")).await;
+        let done = create(&pool, Kind::Task, task("done", Some(&mixed), "done")).await;
+        steps(&pool, &done, &["done", "done", "done", "todo", "todo"]).await;
+        let cancelled = create(&pool, Kind::Task, task("x", Some(&mixed), "cancelled")).await;
+        steps(&pool, &cancelled, &["done", "done", "done", "done"]).await;
+        create(
+            &pool,
+            Kind::Routine,
+            json!({ "name": "r", "parent": mixed }),
+        )
+        .await;
+        assert_eq!(progress(&mixed).await, (5, 5));
+        // Own steps plus a child's: 2 own (1 done) and 4 in the child (2 done): 3/6.
+        let both = create(&pool, Kind::Task, task("Both", None, "todo")).await;
+        steps(&pool, &both, &["done", "todo"]).await;
+        let child = create(&pool, Kind::Task, task("c", Some(&both), "in_progress")).await;
+        steps(&pool, &child, &["done", "done", "todo", "todo"]).await;
+        assert_eq!(progress(&both).await, (3, 6));
+        // Three levels: A > B > C, C with 2 steps (1 done), B with 1 step (done).
+        let a = create(&pool, Kind::Task, task("A", None, "todo")).await;
+        let b = create(&pool, Kind::Task, task("B", Some(&a), "todo")).await;
+        let c = create(&pool, Kind::Task, task("C", Some(&b), "todo")).await;
+        steps(&pool, &c, &["done", "todo"]).await;
+        steps(&pool, &b, &["done"]).await;
+        assert_eq!((progress(&b).await, progress(&a).await), ((2, 3), (2, 3)));
+        // A goal: one task with 10 steps (5 done) and one empty task: 5/11. Subgoals add theirs.
+        let goal = create(&pool, Kind::Goal, json!({ "name": "G" })).await;
+        let ten = create(&pool, Kind::Task, task("Ten", Some(&goal), "in_progress")).await;
+        steps(&pool, &ten, &["done"; 5]).await;
+        steps(&pool, &ten, &["todo"; 5]).await;
+        create(&pool, Kind::Task, task("Nothing", Some(&goal), "todo")).await;
+        assert_eq!(progress(&goal).await, (5, 11));
+        let top = create(&pool, Kind::Goal, json!({ "name": "Top" })).await;
+        crate::writes::update(
+            &pool,
+            Kind::Goal,
+            &reference(&pool, &goal).await.id,
+            json!({ "parent": top }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(progress(&top).await, (5, 11));
+
+        // Pages show the same numbers, and pinned steps count through the subtree.
+        let first = reference(&pool, &c).await;
+        let pinned =
+            crate::writes::add_step(&pool, &first, json!({ "text": "Pin", "pinned": true }))
+                .await
+                .unwrap();
+        assert_eq!(pinned["pinned"], true);
+        let item = detail(&pool, &reference(&pool, &a).await).await.unwrap();
+        assert_eq!(item["pinned_step_count"], 1);
+        assert_eq!(
+            item["children"][0]["children"][0]["progress"],
+            json!({ "done": 1, "total": 3 })
+        );
+        assert_eq!(item["progress"], json!({ "done": 2, "total": 4 }));
+        let goals = goals(&pool).await.unwrap();
+        let rows = goals["groups"][0]["goals"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["key"] == top).unwrap();
+        assert_eq!(row["progress"], json!({ "done": 5, "total": 11 }));
+        assert_eq!(row["contents"], json!({ "tasks": 2, "routines": 0 }));
+    }
+
+    #[tokio::test]
+    async fn backlog_hides_children_of_backlog_tasks_and_keeps_their_place() {
+        let pool = pool().await;
+        let parent = create(&pool, Kind::Task, json!({ "name": "Parent" })).await; // T-1
+        create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "Child", "parent": parent }),
+        )
+        .await; // T-2
+        create(&pool, Kind::Task, json!({ "name": "Other" })).await; // T-3
+        let rows = async || {
+            let backlog = backlog(&pool, None).await.unwrap();
+            (backlog["general"].as_array().unwrap().iter())
+                .map(|row| row["key"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows().await, ["T-1", "T-3"]);
+        assert_eq!(sidebar(&pool).await.unwrap()["counts"]["backlog"], 2);
+        // The index counts shown rows: moving T-1 after T-3 keeps T-2 right behind T-1.
+        crate::writes::move_backlog(&pool, json!({ "key": "T-1", "index": 1, "list_id": null }))
+            .await
+            .unwrap();
+        assert_eq!(rows().await, ["T-3", "T-1"]);
+        crate::writes::move_backlog(&pool, json!({ "key": "T-1", "index": 0, "list_id": null }))
+            .await
+            .unwrap();
+        assert_eq!(rows().await, ["T-1", "T-3"]);
+        crate::writes::update(
+            &pool,
+            Kind::Task,
+            &reference(&pool, "T-1").await.id,
+            json!({ "status": "todo" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rows().await,
+            ["T-2", "T-3"],
+            "the child shows once its parent leaves backlog"
+        );
+    }
+
+    #[tokio::test]
+    async fn board_and_sidebar_show_pinned_tasks_and_goals() {
+        let pool = pool().await;
+        let goal = create(&pool, Kind::Goal, json!({ "name": "G", "pinned": true })).await; // G-1
+        create(&pool, Kind::Goal, json!({ "name": "Other" })).await; // G-2
+        let parent = create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "P", "parent": goal, "pinned": true }),
+        )
+        .await; // T-3
+        create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "C", "parent": parent, "pinned": true }),
+        )
+        .await; // T-4
+        let board = board(&pool, true, &BTreeSet::new(), None).await.unwrap();
+        let todo = &board["columns"][0];
+        assert_eq!(todo["task_count"], 2);
+        assert_eq!(
+            todo["items"][1],
+            json!({
+                "kind": "task", "task": todo["items"][1]["task"],
+                "breadcrumb": [{ "kind": "goal", "key": "G-1", "name": "G" }, { "kind": "task", "key": "T-3", "name": "P" }],
+            })
+        );
+        assert_eq!(
+            todo["items"][0]["task"]["progress"],
+            json!({ "done": 0, "total": 1 })
+        );
+        let sidebar = sidebar(&pool).await.unwrap();
+        assert_eq!(
+            sidebar["pinned"],
+            json!([{ "kind": "goal", "key": "G-1", "name": "G", "progress": { "done": 0, "total": 1 } }])
+        );
+        assert!(sidebar.get("pinned_projects").is_none());
+        assert_eq!(sidebar["counts"]["board"], 2);
     }
 }

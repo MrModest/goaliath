@@ -1,15 +1,13 @@
-import { ClipboardList, RefreshCw, Rocket, Target } from "lucide-react"
+import { ClipboardList, RefreshCw, Target } from "lucide-react"
 import { cn } from "@workspace/ui/lib/utils"
 
 const icons = {
   goal: Target,
-  project: Rocket,
   task: ClipboardList,
   routine: RefreshCw,
 }
 const colors = {
   goal: "text-[var(--kind-goal)]",
-  project: "text-[var(--kind-project)]",
   task: "text-[var(--kind-task)]",
   routine: "text-[var(--kind-routine)]",
 }

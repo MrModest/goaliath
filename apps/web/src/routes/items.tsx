@@ -12,10 +12,9 @@ import { StatusBadge, statusLabels, statuses } from "@/components/status"
 import { useAllItems } from "@/lib/api"
 import type { BacklogItem } from "@/lib/api-types"
 
-const itemStatuses = [...new Set([...statuses.project, ...statuses.task])]
+const itemStatuses = statuses.task
 type ItemStatus = (typeof itemStatuses)[number]
 type Filters = {
-  type?: BacklogItem["kind"]
   status?: ItemStatus[]
   goal?: string
   parent?: string
@@ -38,13 +37,12 @@ export const Route = createFileRoute("/items")({
     const status = Array.isArray(search.status) ? search.status : [search.status]
     const selected = itemStatuses.filter((option) => status.includes(option))
     return {
-      type: search.type === "task" || search.type === "project" ? search.type : undefined,
       status: selected.length ? selected : undefined,
       goal: filterKey(search.goal),
       parent: filterKey(search.parent),
       space: filterName(search.space),
       label: filterName(search.label),
-      pinned: search.type !== "project" && typeof search.pinned === "boolean" ? search.pinned : undefined,
+      pinned: typeof search.pinned === "boolean" ? search.pinned : undefined,
     }
   },
   component: AllItemsPage,
@@ -57,23 +55,24 @@ function hasName(names: string[], filter: string) {
 function matches(item: BacklogItem, filters: Filters) {
   const parent = item.breadcrumb.at(-1)
   return (
-    (!filters.type || item.kind === filters.type) &&
     (!filters.status || filters.status.includes(item.status)) &&
     (filters.goal === undefined || item.breadcrumb.some((crumb) => crumb.kind === "goal" && crumb.key === filters.goal)) &&
-    (filters.parent === undefined || (parent?.kind === "project" && parent.key === filters.parent)) &&
+    (filters.parent === undefined || (parent?.kind === "task" && parent.key === filters.parent)) &&
     (!filters.space || hasName(item.effective_spaces, filters.space)) &&
     (!filters.label || hasName(item.labels, filters.label)) &&
-    (filters.pinned === undefined || (item.kind === "task" && item.pinned === filters.pinned))
+    (filters.pinned === undefined || item.pinned === filters.pinned)
   )
 }
 
-function hierarchyOptions(items: BacklogItem[], kind: "goal" | "project") {
+/** Goals above any item, or the tasks that are some item's direct parent. */
+function hierarchyOptions(items: BacklogItem[], kind: "goal" | "task") {
   const options = new Map<string, Option>()
   for (const item of items) {
-    const entity = item.kind === kind
-      ? item
-      : item.breadcrumb.find((crumb) => crumb.kind === kind)
-    if (!entity || options.has(entity.key)) continue
+    const entity = kind === "goal"
+      ? item.breadcrumb.find((crumb) => crumb.kind === kind)
+      : item.breadcrumb.at(-1)
+    if (entity?.kind !== kind) continue
+    if (options.has(entity.key)) continue
     options.set(entity.key, {
       value: entity.key,
       label: `${entity.key} · ${entity.name}`,
@@ -145,14 +144,6 @@ function AllItemsPage() {
         aria-label="Item filters"
         className="grid grid-cols-2 gap-2 max-md:[&>button]:w-full md:flex md:flex-wrap"
       >
-        <FilterSelect
-          label="Type" all="All types" value={filters.type}
-          options={[{ value: "task", label: "Tasks" }, { value: "project", label: "Projects" }]}
-          onChange={(value) => update({
-            type: value === "task" || value === "project" ? value : undefined,
-            pinned: value === "project" ? undefined : filters.pinned,
-          })}
-        />
         <Select multiple value={selectedStatuses} onValueChange={(next) => {
           const status = itemStatuses.filter((option) => Array.isArray(next) && next.includes(option))
           update({ status: status.length ? status : undefined })
@@ -174,8 +165,8 @@ function AllItemsPage() {
           onChange={(value) => update({ goal: filterKey(value) })}
         />
         <FilterSelect
-          label="Parent project" all="All parent projects" value={filters.parent}
-          options={hierarchyOptions(items, "project")}
+          label="Parent task" all="All parent tasks" value={filters.parent}
+          options={hierarchyOptions(items, "task")}
           onChange={(value) => update({ parent: filterKey(value) })}
         />
         <SpaceFilter value={filters.space} onChange={(space) => update({ space })} />
@@ -184,13 +175,11 @@ function AllItemsPage() {
           options={labels.map((name) => ({ value: name, label: name }))}
           onChange={(label) => update({ label })}
         />
-        {filters.type !== "project" && (
-          <FilterSelect
-            label="Task pin" all="Any pin state" value={filters.pinned?.toString()}
-            options={[{ value: "true", label: "Pinned tasks" }, { value: "false", label: "Unpinned tasks" }]}
-            onChange={(value) => update({ pinned: value === undefined ? undefined : value === "true" })}
-          />
-        )}
+        <FilterSelect
+          label="Task pin" all="Any pin state" value={filters.pinned?.toString()}
+          options={[{ value: "true", label: "Pinned tasks" }, { value: "false", label: "Unpinned tasks" }]}
+          onChange={(value) => update({ pinned: value === undefined ? undefined : value === "true" })}
+        />
       </div>
       {query.isPending && <p role="status">Loading items…</p>}
       {query.error && <p role="alert">{query.error.message}</p>}
