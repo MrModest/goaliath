@@ -4,6 +4,8 @@ import androidx.datastore.preferences.core.mutablePreferencesOf
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WidgetRealmTest {
@@ -37,5 +39,35 @@ class WidgetRealmTest {
         assertEquals("2026-12-29", task["deadline"]?.jsonPrimitive?.content)
         assertEquals("true", task["pinned"]?.jsonPrimitive?.content)
         assertNull(task["parent"])
+    }
+
+    @Test
+    fun onlyErrorsAboutTheRequestedKeyInvalidateIt() {
+        assertTrue(ApiException("", 400, "Invalid key 'T-12': keys start with a realm prefix such as LIFE-12; G-, T-, R- and P- keys are retired").unresolvedKey("T-12"))
+        assertTrue(ApiException("", 400, "Invalid key '12'; expected a realm prefix and a number such as LIFE-12").unresolvedKey("12"))
+        assertTrue(ApiException("", 404, "LIFE-12 not found").unresolvedKey("LIFE-12"))
+        assertFalse(ApiException("", 404, "environment 0195 not found").unresolvedKey("LIFE-12"))
+        assertFalse(ApiException("", 404, "LIFE-13 not found").unresolvedKey("LIFE-12"))
+        assertFalse(ApiException("", 400, "text is required").unresolvedKey("LIFE-12"))
+    }
+
+    @Test
+    fun quickAddRequiresAChoiceWhenTheWidgetRealmIsUnavailable() {
+        val realms = json.decodeFromString<List<RealmOption>>(
+            """[
+                {"prefix":"LIFE","name":"Life","color":"lavender","position":0,"ticket_count":0},
+                {"prefix":"HOME","name":"Home","color":"blue","position":1,"ticket_count":2}
+            ]""",
+        )
+        assertEquals(listOf(RealmOption("LIFE", "Life"), RealmOption("HOME", "Home")), realms)
+        assertNull(quickAddRealm(null, null, realms))
+        assertEquals("HOME", quickAddRealm(null, "HOME", realms))
+        assertEquals("LIFE", quickAddRealm("LIFE", "HOME", realms))
+
+        val remaining = realms.afterCreateFailure("LIFE", ApiException("", 404, "realm LIFE not found"))
+        val widgetRealm = availableRealm("LIFE", remaining)
+        assertNull(quickAddRealm(widgetRealm, null, remaining))
+        assertEquals("HOME", quickAddRealm(widgetRealm, "HOME", remaining))
+        assertEquals(realms, realms.afterCreateFailure("LIFE", ApiException("", 404, "environment 0195 not found")))
     }
 }

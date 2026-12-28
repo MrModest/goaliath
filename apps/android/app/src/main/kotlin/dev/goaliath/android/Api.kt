@@ -21,6 +21,8 @@ import java.net.URLEncoder
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -90,8 +92,20 @@ object WidgetKeys {
     val localNetworkPermissionMissing = booleanPreferencesKey("local_network_permission_missing")
 }
 
-class ApiException(message: String, val status: Int? = null) : Exception(message) {
-    val unresolvedKey get() = status == 400 || status == 404
+class ApiException(
+    message: String,
+    val status: Int? = null,
+    private val error: String? = null,
+) : Exception(message) {
+    fun unresolvedKey(key: String): Boolean = when (status) {
+        400 -> error?.let {
+            it.startsWith("Invalid key '$key': ") || it.startsWith("Invalid key '$key'; ")
+        } == true
+        404 -> error == "${key.uppercase()} not found"
+        else -> false
+    }
+
+    fun missingRealm(prefix: String): Boolean = status == 404 && error == "realm $prefix not found"
 }
 
 /** Plain HttpURLConnection: the server has no auth and the widget makes a handful of calls. */
@@ -112,7 +126,10 @@ suspend fun request(base: String, method: String, path: String, body: String? = 
             val code = connection.responseCode
             val stream = if (code < 400) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code >= 400) throw ApiException("HTTP $code ${text.take(200)}", code)
+            if (code >= 400) {
+                val error = runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                throw ApiException("HTTP $code ${text.take(200)}", code, error)
+            }
             text
         } finally {
             connection.disconnect()

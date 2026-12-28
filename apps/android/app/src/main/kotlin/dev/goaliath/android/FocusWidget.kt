@@ -406,21 +406,18 @@ class TickAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val routine = parameters[RoutineKey] ?: return
         val value = (parameters[TickKey] ?: return).takeIf { it != "clear" }
+        val base = runCatching { loadBaseUrl(context) }.getOrNull() ?: return refresh(context, glanceId)
         var today: String? = null
         optimistic(context, glanceId) { focus -> today = focus.today; focus.withTodayTick(routine, value) }
         // The server's date, not the phone's: ticks belong to the server-local day (docs/API.md).
         val date = today ?: return refresh(context, glanceId)
-        try {
-            val base = loadBaseUrl(context) ?: return
+        val failure = runCatching {
             val path = "/api/tickets/$routine/ticks/$date"
             if (value == null) request(base, "DELETE", path) else request(base, "PUT", path, """{"value":"$value"}""")
-        } catch (e: ApiException) {
-            if (e.unresolvedKey) {
-                invalidateFocus(context)
-                return
-            }
-        } catch (_: java.io.IOException) {
-            // Refresh marks the widget offline if the server is still unreachable.
+        }.exceptionOrNull()
+        if (failure is ApiException && failure.unresolvedKey(routine)) {
+            invalidateFocus(context)
+            return
         }
         refresh(context, glanceId)
     }

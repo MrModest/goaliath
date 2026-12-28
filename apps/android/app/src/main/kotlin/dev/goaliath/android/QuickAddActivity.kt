@@ -59,6 +59,12 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
+internal fun quickAddRealm(widgetRealm: String?, chosenRealm: String?, realms: List<RealmOption>): String? =
+    widgetRealm ?: availableRealm(chosenRealm, realms)
+
+internal fun List<RealmOption>.afterCreateFailure(prefix: String, error: ApiException): List<RealmOption> =
+    if (error.missingRealm(prefix)) filterNot { it.prefix == prefix } else this
+
 class QuickAddActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -114,7 +120,7 @@ class QuickAddActivity : ComponentActivity() {
                         val detail = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tickets/$it"))
                         TaskOption(detail.key, detail.name, detail.breadcrumb)
                     } catch (e: ApiException) {
-                        if (!e.unresolvedKey) throw e
+                        if (!e.unresolvedKey(it)) throw e
                         clearQuickTask(this@QuickAddActivity, url, it)
                         invalidateFocus(this@QuickAddActivity)
                         null
@@ -140,7 +146,7 @@ class QuickAddActivity : ComponentActivity() {
             }
         }
 
-        val createRealm = realm ?: availableRealm(chosenRealm, realms)
+        val createRealm = quickAddRealm(realm, chosenRealm, realms)
         val canSend = loaded && !sending && name.isNotBlank() && base != null &&
             (if (topLevel) createRealm != null else task != null)
         fun submit() {
@@ -173,13 +179,27 @@ class QuickAddActivity : ComponentActivity() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (!creatingTask && parent != null && e is ApiException && e.unresolvedKey) {
+                    if (!creatingTask && parent != null && e is ApiException && e.unresolvedKey(parent.key)) {
                         clearQuickTask(this@QuickAddActivity, url, parent.key)
                         focusTasks = focusTasks.filter { it.key != parent.key }
                         task = null
                         invalidateFocus(this@QuickAddActivity)
                     }
                     error = if (isLocalNetworkPermissionMissing()) LocalNetworkHint else e.message ?: e.javaClass.simpleName
+                    if (creatingTask && createRealm != null && e is ApiException && e.missingRealm(createRealm)) {
+                        realms = realms.afterCreateFailure(createRealm, e)
+                        realm = availableRealm(realm, realms)
+                        chosenRealm = null
+                        error = "That realm is unavailable. Choose a realm to create the task."
+                        scheduleRefresh(this@QuickAddActivity, now = true)
+                        try {
+                            realms = json.decodeFromString(request(url, "GET", "/api/realms"))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Keep the last known alternatives if the list cannot be refreshed.
+                        }
+                    }
                 } finally {
                     sending = false
                 }

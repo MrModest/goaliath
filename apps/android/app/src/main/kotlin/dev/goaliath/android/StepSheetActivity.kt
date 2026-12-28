@@ -151,7 +151,7 @@ class StepSheetActivity : ComponentActivity() {
                 task = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tickets/$taskKey"))
                 environments = json.decodeFromString(request(url, "GET", "/api/environments"))
             } catch (e: Exception) {
-                if (e is ApiException && e.unresolvedKey) invalidateFocus(this@StepSheetActivity)
+                if (e is ApiException && e.unresolvedKey(taskKey)) invalidateFocus(this@StepSheetActivity)
                 message = false to if (isLocalNetworkPermissionMissing()) {
                     LocalNetworkHint
                 } else {
@@ -162,7 +162,7 @@ class StepSheetActivity : ComponentActivity() {
         LaunchedEffect(Unit) { load() }
 
         fun failed(e: Exception) {
-            if (e is ApiException && e.unresolvedKey) scope.launch { invalidateFocus(this@StepSheetActivity) }
+            if (e is ApiException && e.unresolvedKey(taskKey)) scope.launch { invalidateFocus(this@StepSheetActivity) }
             message = false to (if (isLocalNetworkPermissionMissing()) LocalNetworkHint else e.message ?: e.javaClass.simpleName)
         }
 
