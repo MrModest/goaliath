@@ -25,7 +25,7 @@ import { reducedMotion } from "@/lib/motion"
 
 const desktopQuery = "(min-width: 48rem)"
 
-/** Goal keys from the `goals` search param, such as "G-1,G-4". Anything else (old numeric ids) is dropped. */
+/** Goal keys from the `goals` search param, such as "LIFE-1,HMLB-4". Anything else (old numeric ids, old G-1 keys) is dropped. */
 function goalKeys(value: unknown) {
   if (typeof value !== "string") return []
   return [
@@ -33,7 +33,7 @@ function goalKeys(value: unknown) {
       value
         .split(",")
         .map((key) => key.trim().toUpperCase())
-        .filter((key) => /^[A-Z]+-[1-9]\d*$/.test(key))
+        .filter((key) => /^[A-Z]+-[1-9]\d*$/.test(key) && !/^[GTRP]-/.test(key))
     ),
   ]
 }

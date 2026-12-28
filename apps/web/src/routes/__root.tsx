@@ -19,6 +19,7 @@ import { EnvironmentIcon } from "@/components/environment-icon"
 import { useTheme } from "@/components/theme-provider"
 import { KindIcon } from "@/components/kind-icon"
 import { NewStepDialog } from "@/components/new-step-dialog"
+import { RealmMark, RealmSwitcher, useCurrentRealm } from "@/components/realms"
 import { useSidebar } from "@/lib/api"
 import { usePersistedFlag } from "@/lib/persisted-flag"
 import type { Sidebar as SidebarData } from "@/lib/api-types"
@@ -174,6 +175,7 @@ function ThemeToggle() {
 function Shell() {
   const { theme } = useTheme()
   const { data, isPending, error } = useSidebar()
+  const { realm } = useCurrentRealm()
   const [newStepOpen, setNewStepOpen] = useState(false)
   const more = useRef<HTMLDialogElement>(null)
   const environmentEditor = useRef<HTMLDialogElement>(null)
@@ -260,17 +262,16 @@ function Shell() {
             <button type="button" className="sidebar-toggle" aria-label="Expand sidebar" aria-keyshortcuts={mac ? "Meta+[" : "Control+["} title={toggleLabel} onClick={toggleSidebar}>
               <PanelLeft size={18} />
             </button>
-            <span className="brand-mark">G</span>
+            <RealmMark realm={realm} small />
           </div>
         </>
       )}
       <aside className="sidebar" onPointerEnter={openPeek} onPointerLeave={closePeek}>
-        <div className="brand">
-          <span className="brand-mark">G</span> Goaliath
+        <RealmSwitcher>
           <button type="button" className="sidebar-toggle" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-keyshortcuts={mac ? "Meta+[" : "Control+["} title={toggleLabel} onClick={toggleSidebar}>
             <PanelLeft size={18} />
           </button>
-        </div>
+        </RealmSwitcher>
         <Button
           className="new-step"
           onClick={() => setNewStepOpen(true)}
@@ -288,9 +289,7 @@ function Shell() {
         <ThemeToggle />
       </aside>
       <header className="mobile-header">
-        <div className="brand">
-          <span className="brand-mark">G</span> Goaliath
-        </div>
+        <RealmSwitcher mobile />
         <Button
           type="button"
           size="icon"

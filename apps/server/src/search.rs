@@ -17,7 +17,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
-use crate::db::{Data, Error, Kind, Result, TICKETS, Ticket, TicketRef, key_number};
+use crate::db::{Data, Error, Kind, Result, TICKETS, Ticket, TicketRef, parse_key, realm_filter};
 
 pub const KINDS: &[Kind] = &[
     Kind::Goal,
@@ -62,7 +62,7 @@ async fn comments(conn: &mut SqliteConnection) -> Result<HashMap<String, Comment
     Ok(rows
         .into_iter()
         .map(|(id, body, ticket, kind)| {
-            let owner = TicketRef { kind, id: ticket };
+            let owner = TicketRef::new(kind, ticket);
             (id, Comment { body, owner })
         })
         .collect())
@@ -160,10 +160,7 @@ impl<'a> View<'a> {
                 key: None,
                 name: &s.text,
                 status: &s.status,
-                parent: Some(TicketRef {
-                    kind: Kind::Task,
-                    id: s.ticket_id.clone(),
-                }),
+                parent: Some(TicketRef::new(Kind::Task, s.ticket_id.clone())),
                 labels: &[],
                 spaces: &[],
                 description: "",
@@ -327,15 +324,16 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    /// Tickets whose key (`T-3`, any case) appears in `query`, in query order.
+    /// Tickets whose key (`LIFE-3`, any case) appears in `query`, in query order. A word that
+    /// only looks like a key, such as COVID-19, stays free text.
     fn keyed(&self, query: &str) -> Vec<TicketRef> {
         let mut found = Vec::new();
-        for number in query
+        for (prefix, number) in query
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-            .filter_map(key_number)
+            .filter_map(parse_key)
         {
-            let reference =
-                (self.data.tickets().find(|t| t.number == number)).map(Ticket::reference);
+            let key = format!("{prefix}-{number}");
+            let reference = (self.data.tickets().find(|t| t.key == key)).map(Ticket::reference);
             if let Some(reference) = reference.filter(|r| !found.contains(r)) {
                 found.push(reference);
             }
@@ -355,6 +353,7 @@ impl<'a> View<'a> {
         limit: usize,
         min_score: Option<f64>,
         space: Option<&str>,
+        realm: Option<&str>,
     ) -> Vec<Value> {
         let min_score = min_score.unwrap_or(DEFAULT_MIN_SCORE).clamp(0.0, 1.0);
         let exact_hits = exact.iter().filter_map(|r| {
@@ -380,9 +379,57 @@ impl<'a> View<'a> {
                 if space.is_some_and(|space| !has_space(&self.spaces(&node, &path), space)) {
                     return None;
                 }
+                if realm.is_some_and(|realm| self.realm(&node, &path) != Some(realm)) {
+                    return None;
+                }
                 self.hit(node, score)
             });
         exact_hits.chain(ranked).take(limit).collect()
+    }
+
+    /// The realm UUID of a ticket, or of the ticket a step or comment belongs to (the end of
+    /// `path`).
+    fn realm(&self, node: &Node, path: &[Node]) -> Option<&str> {
+        let ticket = if node.key.is_some() {
+            node
+        } else {
+            path.last()?
+        };
+        let ticket = self.data.get(ticket.kind, ticket.id)?;
+        Some(&ticket.realm_id)
+    }
+
+    /// Top-level goals, then tasks and routines without a parent under "No goal", of the realm
+    /// with UUID `realm` or of every loaded one.
+    fn forest(
+        &self,
+        out: &mut String,
+        realm: Option<&str>,
+        done: bool,
+        steps: bool,
+        space: Option<&str>,
+    ) {
+        let visible = |t: &&Ticket| {
+            t.parent.parent_id.is_none()
+                && (done || !closed(&t.status))
+                && realm.is_none_or(|realm| t.realm_id == realm)
+        };
+        for goal in self.data.goals.values().filter(visible) {
+            self.outline(out, ticket_node(goal), 0, done, steps, space);
+        }
+        let mut loose = (self.data.tasks.values())
+            .chain(self.data.routines.values().map(|r| &r.ticket))
+            .filter(visible)
+            .collect::<Vec<_>>();
+        loose.sort_by_key(|t| (t.kind == Kind::Routine, t.position, &t.id));
+        let mut section = String::new();
+        for ticket in loose {
+            self.outline(&mut section, ticket_node(ticket), 1, done, steps, space);
+        }
+        if !section.is_empty() {
+            out.push_str("No goal\n");
+            out.push_str(&section);
+        }
     }
 
     fn hit(&self, node: Node, score: f64) -> Option<Value> {
@@ -414,14 +461,19 @@ impl<'a> View<'a> {
     }
 }
 
+/// The outline of the whole hierarchy or of `root`'s subtree. Without `root` or `realm` (a
+/// prefix), each realm gets a block that starts with a `Realm <prefix> <name>` line.
 pub async fn outline(
     pool: &SqlitePool,
     root: Option<TicketRef>,
     include_done: bool,
     steps: bool,
     space: Option<&str>,
+    realm: Option<&str>,
 ) -> Result<String> {
-    let data = Data::load(&mut *pool.acquire().await?).await?;
+    let mut conn = pool.acquire().await?;
+    let realm = realm_filter(&mut conn, realm).await?;
+    let data = Data::load_in(&mut conn, realm.as_deref().filter(|_| root.is_none())).await?;
     let view = View::new(&data, HashMap::new());
     let mut out = String::new();
     if let Some(root) = root {
@@ -431,32 +483,13 @@ pub async fn outline(
         view.outline(&mut out, node, 0, include_done, steps, space);
         return Ok(out);
     }
-    let visible =
-        |t: &&Ticket| t.parent.parent_id.is_none() && (include_done || !closed(&t.status));
-    for goal in data.goals.values().filter(visible) {
-        view.outline(&mut out, ticket_node(goal), 0, include_done, steps, space);
+    if realm.is_some() {
+        view.forest(&mut out, None, include_done, steps, space);
+        return Ok(out);
     }
-    let mut loose = (data
-        .tasks
-        .values()
-        .chain(data.routines.values().map(|r| &r.ticket)))
-    .filter(visible)
-    .collect::<Vec<_>>();
-    loose.sort_by_key(|t| (t.kind == Kind::Routine, t.position, &t.id));
-    let mut section = String::new();
-    for ticket in loose {
-        view.outline(
-            &mut section,
-            ticket_node(ticket),
-            1,
-            include_done,
-            steps,
-            space,
-        );
-    }
-    if !section.is_empty() {
-        out.push_str("No goal\n");
-        out.push_str(&section);
+    for realm in crate::realms::list(&mut conn).await? {
+        out.push_str(&format!("Realm {} {}\n", realm.prefix, realm.name));
+        view.forest(&mut out, Some(&realm.id), include_done, steps, space);
     }
     Ok(out)
 }
@@ -703,8 +736,10 @@ impl Index {
         include_done: bool,
         min_score: Option<f64>,
         space: Option<&str>,
+        realm: Option<&str>,
     ) -> Result<Value> {
         let mut conn = pool.acquire().await?;
+        let realm = realm_filter(&mut conn, realm).await?;
         let data = Data::load(&mut conn).await?;
         let view = View::new(&data, comments(&mut conn).await?);
         // Keys resolve from the main database, so they work while the model is off or warming up.
@@ -730,7 +765,8 @@ impl Index {
             include_done,
             limit,
             min_score,
-            space
+            space,
+            realm.as_deref()
         )))
     }
 }
@@ -755,7 +791,10 @@ mod tests {
     }
 
     async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> TicketRef {
-        let key = writes::create(pool, kind, data).await.unwrap()["key"].clone();
+        let key = writes::create(pool, kind, writes::in_life(data))
+            .await
+            .unwrap()["key"]
+            .clone();
         find_key(&mut pool.acquire().await.unwrap(), key.as_str().unwrap())
             .await
             .unwrap()
@@ -768,8 +807,8 @@ mod tests {
         step["id"].as_str().unwrap().to_owned()
     }
 
-    /// G-1 Get citizenship > T-2 Pass telc B1 > T-3 Develop German > T-4 Find a tutor > two
-    /// steps; G-1 > R-5 Lessons; T-6 Loose task (no parent); a comment on T-4.
+    /// LIFE-1 Get citizenship > LIFE-2 Pass telc B1 > LIFE-3 Develop German > LIFE-4 Find a tutor > two
+    /// steps; LIFE-1 > LIFE-5 Lessons; LIFE-6 Loose task (no parent); a comment on LIFE-4.
     struct Tree {
         goal: TicketRef,
         outer: TicketRef,
@@ -791,20 +830,20 @@ mod tests {
         let outer = create(
             pool,
             Kind::Task,
-            json!({ "name": "Pass telc B1", "parent": "G-1", "labels": ["exam"] }),
+            json!({ "name": "Pass telc B1", "parent": "LIFE-1", "labels": ["exam"] }),
         )
         .await;
         let inner = create(
             pool,
             Kind::Task,
-            json!({ "name": "Develop German", "parent": "T-2" }),
+            json!({ "name": "Develop German", "parent": "LIFE-2" }),
         )
         .await;
         let task = create(
             pool,
             Kind::Task,
             json!({
-                "name": "Find a tutor", "parent": "T-3", "status": "in_progress",
+                "name": "Find a tutor", "parent": "LIFE-3", "status": "in_progress",
                 "labels": ["paperwork"], "description": "Ask around at the *Volkshochschule*.",
             }),
         )
@@ -816,7 +855,7 @@ mod tests {
         let routine = create(
             pool,
             Kind::Routine,
-            json!({ "name": "Lessons", "parent": "G-1", "weekdays": [2, 4] }),
+            json!({ "name": "Lessons", "parent": "LIFE-1", "weekdays": [2, 4] }),
         )
         .await;
         let loose = create(pool, Kind::Task, json!({ "name": "Loose task" })).await;
@@ -858,7 +897,7 @@ mod tests {
     async fn search_is_gated_on_the_gemma_terms() {
         let pool = pool().await;
         let error = Arc::<Index>::default()
-            .search(&pool, "dentist", &[], 10, false, None, None)
+            .search(&pool, "dentist", &[], 10, false, None, None, None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -881,14 +920,16 @@ mod tests {
         let warming = Arc::new(Index::default());
         warming.set(State::Indexing(0, 9));
         for index in [Arc::<Index>::default(), warming] {
-            // A wrong prefix still resolves by number.
+            // Keys match in any case; a word that only looks like a key, or an old type key,
+            // is free text.
             let hits = index
                 .search(
                     &pool,
-                    "what about t-4, R-5 and G-1?",
+                    "what about life-4, COVID-19, T-5, LIFE-5 and LIFE-1?",
                     &[],
                     10,
                     false,
+                    None,
                     None,
                     None,
                 )
@@ -896,21 +937,27 @@ mod tests {
                 .unwrap();
             let hits = hits.as_array().unwrap();
             assert_eq!(hits.len(), 3);
-            assert_eq!(hits[0]["key"], "T-4", "closed tickets still match by key");
+            assert_eq!(
+                hits[0]["key"], "LIFE-4",
+                "closed tickets still match by key"
+            );
             assert_eq!(hits[0]["kind"], "task");
             assert!(hits[0].get("id").is_none());
             assert_eq!(hits[0]["exact"], true);
             assert_eq!(hits[0]["score"], 1.0);
             assert_eq!(
                 hits[0]["path"][2],
-                json!({ "kind": "task", "key": "T-3", "name": "Develop German" })
+                json!({ "kind": "task", "key": "LIFE-3", "name": "Develop German" })
             );
-            assert_eq!(hits[1]["key"], "R-5");
-            assert_eq!(hits[2]["key"], "G-1");
-            let hits = (index.search(&pool, "g-4", &[], 10, false, None, None).await).unwrap();
-            assert_eq!(hits[0]["key"], "T-4");
+            assert_eq!(hits[1]["key"], "LIFE-5");
+            assert_eq!(hits[2]["key"], "LIFE-1");
+            let hits = (index
+                .search(&pool, "life-4", &[], 10, false, None, None, None)
+                .await)
+                .unwrap();
+            assert_eq!(hits[0]["key"], "LIFE-4");
             let error = index
-                .search(&pool, "T-999", &[], 10, false, None, None)
+                .search(&pool, "LIFE-999", &[], 10, false, None, None, None)
                 .await
                 .unwrap_err();
             assert!(error.1.starts_with("Semantic search "), "{}", error.1);
@@ -1004,33 +1051,33 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(view.hits(&[], ranked(), &[], false, 10, None, None)),
+            ids(view.hits(&[], ranked(), &[], false, 10, None, None, None)),
             [t.comment.clone(), t.steps[0].clone()]
         );
         assert_eq!(
-            ids(view.hits(&[], ranked(), &[], true, 10, None, None)),
+            ids(view.hits(&[], ranked(), &[], true, 10, None, None, None)),
             [
                 t.steps[1].clone(),
-                "T-6".into(),
+                "LIFE-6".into(),
                 t.comment.clone(),
                 t.steps[0].clone()
             ]
         );
         assert_eq!(
-            ids(view.hits(&[], ranked(), &[Kind::Step], true, 1, None, None)),
+            ids(view.hits(&[], ranked(), &[Kind::Step], true, 1, None, None, None)),
             [t.steps[1].clone()]
         );
-        let comment = &view.hits(&[], ranked(), &[Kind::Comment], false, 10, None, None)[0];
+        let comment = &view.hits(&[], ranked(), &[Kind::Comment], false, 10, None, None, None)[0];
         assert_eq!(
             comment,
             &json!({
                 "kind": "comment", "id": t.comment, "score": 0.712,
                 "text": "Lena replied: Tuesdays work best for her, Thursdays only after six in the evening.",
-                "parent": { "kind": "task", "key": "T-4", "name": "Find a tutor" },
+                "parent": { "kind": "task", "key": "LIFE-4", "name": "Find a tutor" },
                 "path": [
-                    { "kind": "goal", "key": "G-1", "name": "Get citizenship" },
-                    { "kind": "task", "key": "T-2", "name": "Pass telc B1" },
-                    { "kind": "task", "key": "T-3", "name": "Develop German" },
+                    { "kind": "goal", "key": "LIFE-1", "name": "Get citizenship" },
+                    { "kind": "task", "key": "LIFE-2", "name": "Pass telc B1" },
+                    { "kind": "task", "key": "LIFE-3", "name": "Develop German" },
                 ],
                 "spaces": [],
             })
@@ -1041,7 +1088,7 @@ mod tests {
         let (data, comments) = view_data(&pool).await;
         let view = View::new(&data, comments);
         assert!(
-            view.hits(&[], ranked(), &[], false, 10, None, None)
+            view.hits(&[], ranked(), &[], false, 10, None, None, None)
                 .is_empty()
         );
     }
@@ -1065,7 +1112,7 @@ mod tests {
             ]
         };
         let scores = |min_score| {
-            view.hits(&[], ranked(), &[], true, 10, min_score, None)
+            view.hits(&[], ranked(), &[], true, 10, min_score, None, None)
                 .into_iter()
                 .map(|hit| hit["score"].as_f64().unwrap())
                 .collect::<Vec<_>>()
@@ -1080,7 +1127,7 @@ mod tests {
         assert_eq!(scores(Some(-1.0)), raw);
         assert_eq!(scores(Some(2.0)), [1.0]);
         assert!(
-            view.hits(&[], ranked(), &[Kind::Step], true, 10, None, None)
+            view.hits(&[], ranked(), &[Kind::Step], true, 10, None, None, None)
                 .is_empty()
         );
     }
@@ -1136,7 +1183,7 @@ mod tests {
             ]
         };
         let hits = |space, limit| {
-            view.hits(&[], ranked(), &[], false, limit, None, Some(space))
+            view.hits(&[], ranked(), &[], false, limit, None, Some(space), None)
                 .iter()
                 .map(|h| {
                     h.get("key")
@@ -1149,23 +1196,23 @@ mod tests {
         };
         assert_eq!(
             hits("PAPERWORK", 10),
-            ["G-1", "R-5", "T-4", "comment", "T-2"],
+            ["LIFE-1", "LIFE-5", "LIFE-4", "comment", "LIFE-2"],
             "the whole goal subtree inherits paperwork"
         );
-        assert_eq!(hits("german", 10), ["T-4", "comment"]);
+        assert_eq!(hits("german", 10), ["LIFE-4", "comment"]);
         assert_eq!(
             hits("tutoring", 1),
-            ["T-4"],
+            ["LIFE-4"],
             "limit applies after the filter"
         );
-        assert_eq!(hits("household", 10), ["T-6"]);
+        assert_eq!(hits("household", 10), ["LIFE-6"]);
         assert_eq!(
             hits("evenings", 10),
-            ["R-5"],
+            ["LIFE-5"],
             "routines carry their own spaces"
         );
         assert!(hits("homelab", 10).is_empty());
-        let task = &view.hits(&[], ranked(), &[Kind::Task], false, 1, None, None)[0];
+        let task = &view.hits(&[], ranked(), &[Kind::Task], false, 1, None, None, None)[0];
         assert_eq!(task["spaces"], json!(["German", "paperwork", "tutoring"]));
 
         let item = crate::pages::detail(&pool, &t.task).await.unwrap();
@@ -1181,8 +1228,8 @@ mod tests {
         assert_eq!(
             item["inherited_spaces"],
             json!([
-                { "name": "German", "from": { "kind": "task", "key": "T-3", "name": "Develop German" } },
-                { "name": "paperwork", "from": { "kind": "goal", "key": "G-1", "name": "Get citizenship" } },
+                { "name": "German", "from": { "kind": "task", "key": "LIFE-3", "name": "Develop German" } },
+                { "name": "paperwork", "from": { "kind": "goal", "key": "LIFE-1", "name": "Get citizenship" } },
             ])
         );
         let loose = crate::pages::detail(&pool, &t.loose).await.unwrap();
@@ -1199,22 +1246,23 @@ mod tests {
     async fn outline_keeps_only_subtrees_in_a_space() {
         let pool = pool().await;
         let t = spaced_tree(&pool).await;
-        let outline = |space, root| outline(&pool, root, false, false, Some(space));
+        // With a realm, the outline has no realm header.
+        let outline = |space, root| outline(&pool, root, false, false, Some(space), Some("life"));
         assert_eq!(
             outline("german", None).await.unwrap(),
-            "G-1 Get citizenship [in_progress] (outside space)
-  T-2 Pass telc B1 [backlog] (outside space)
-    T-3 Develop German [backlog]
-      T-4 Find a tutor [in_progress]
+            "LIFE-1 Get citizenship [in_progress] (outside space)
+  LIFE-2 Pass telc B1 [backlog] (outside space)
+    LIFE-3 Develop German [backlog]
+      LIFE-4 Find a tutor [in_progress]
 "
         );
         assert_eq!(
             outline("Household", None).await.unwrap(),
-            "No goal\n  T-6 Loose task [backlog]\n"
+            "No goal\n  LIFE-6 Loose task [backlog]\n"
         );
         assert_eq!(outline("homelab", None).await.unwrap(), "");
         let all = outline("paperwork", None).await.unwrap();
-        assert!(all.starts_with("G-1 Get citizenship [in_progress]\n"));
+        assert!(all.starts_with("LIFE-1 Get citizenship [in_progress]\n"));
         assert!(!all.contains("outside space") && !all.contains("No goal"));
         // A root that inherits the space shows its whole subtree.
         assert!(
@@ -1241,22 +1289,25 @@ mod tests {
         let routine = create(
             &pool,
             Kind::Routine,
-            json!({ "name": "Stretch", "parent": "T-3" }),
+            json!({ "name": "Stretch", "parent": "LIFE-3" }),
         )
         .await;
-        writes::reorder_children(&pool, &t.goal, &json!({ "keys": ["R-5", "T-2"] }))
+        writes::reorder_children(&pool, &t.goal, &json!({ "keys": ["LIFE-5", "LIFE-2"] }))
             .await
             .unwrap();
         assert_eq!(
-            outline(&pool, None, false, false, None).await.unwrap(),
-            "G-1 Get citizenship [in_progress]
-  R-5 Lessons (Tue, Thu) [building]
-  T-2 Pass telc B1 [backlog]
-    T-3 Develop German [backlog]
-      T-4 Find a tutor [in_progress]
-      R-8 Stretch (every day) [building]
+            outline(&pool, None, false, false, None, None)
+                .await
+                .unwrap(),
+            "Realm LIFE Life
+LIFE-1 Get citizenship [in_progress]
+  LIFE-5 Lessons (Tue, Thu) [building]
+  LIFE-2 Pass telc B1 [backlog]
+    LIFE-3 Develop German [backlog]
+      LIFE-4 Find a tutor [in_progress]
+      LIFE-8 Stretch (every day) [building]
 No goal
-  T-6 Loose task [backlog]
+  LIFE-6 Loose task [backlog]
 "
         );
         // A routine that lost its parent (raw SQL only) shows up under "No goal".
@@ -1267,21 +1318,21 @@ No goal
             .unwrap();
         let [s0, s1] = &t.steps;
         assert_eq!(
-            outline(&pool, Some(t.inner.clone()), false, true, None)
+            outline(&pool, Some(t.inner.clone()), false, true, None, None)
                 .await
                 .unwrap(),
             format!(
-                "T-3 Develop German [backlog]
-  T-4 Find a tutor [in_progress]
+                "LIFE-3 Develop German [backlog]
+  LIFE-4 Find a tutor [in_progress]
     S {s0} Agree with Lena on a schedule [todo]
 "
             )
         );
-        let all = outline(&pool, None, true, true, None).await.unwrap();
+        let all = outline(&pool, None, true, true, None, None).await.unwrap();
         assert!(all.contains(&format!("    S {s1} Pay the deposit [done]\n")));
-        assert!(all.contains("G-7 Old goal [done]\n"));
+        assert!(all.contains("LIFE-7 Old goal [done]\n"));
         assert!(
-            all.ends_with("  R-8 Stretch (every day) [building]\n"),
+            all.ends_with("  LIFE-8 Stretch (every day) [building]\n"),
             "{all}"
         );
     }
@@ -1290,10 +1341,10 @@ No goal
     async fn hierarchy_shows_the_parent_chain() {
         let pool = pool().await;
         let t = tree(&pool).await;
-        let chain = "G-1 Get citizenship [in_progress]
-  T-2 Pass telc B1 [backlog]
-    T-3 Develop German [backlog]
-      T-4 Find a tutor [in_progress]";
+        let chain = "LIFE-1 Get citizenship [in_progress]
+  LIFE-2 Pass telc B1 [backlog]
+    LIFE-3 Develop German [backlog]
+      LIFE-4 Find a tutor [in_progress]";
         let get = async |kind, id: &str| hierarchy(&pool, kind, id).await;
         assert_eq!(
             get(None, &t.steps[0]).await.unwrap(),
@@ -1304,11 +1355,11 @@ No goal
         );
         assert_eq!(
             get(Some(Kind::Task), &t.loose.id).await.unwrap(),
-            "T-6 Loose task [backlog]"
+            "LIFE-6 Loose task [backlog]"
         );
         assert_eq!(
             get(Some(Kind::Routine), &t.routine.id).await.unwrap(),
-            "G-1 Get citizenship [in_progress]\n  R-5 Lessons (Tue, Thu) [building]"
+            "LIFE-1 Get citizenship [in_progress]\n  LIFE-5 Lessons (Tue, Thu) [building]"
         );
         assert_eq!(
             get(None, &t.comment).await.unwrap(),
@@ -1388,7 +1439,7 @@ No goal
         ];
         for (query, expected) in positives {
             let hits = index
-                .search(&pool, query, &[], 10, true, None, None)
+                .search(&pool, query, &[], 10, true, None, None, None)
                 .await
                 .unwrap();
             assert!(
@@ -1401,11 +1452,91 @@ No goal
         }
         for query in negatives {
             let hits = index
-                .search(&pool, query, &[], 10, true, None, None)
+                .search(&pool, query, &[], 10, true, None, None, None)
                 .await
                 .unwrap();
             assert!(hits.as_array().unwrap().len() <= 1, "{query:?}: {hits}");
         }
         let _ = std::fs::remove_file(cache);
+    }
+
+    #[tokio::test]
+    async fn realms_filter_hits_and_split_the_outline() {
+        let pool = pool().await;
+        crate::realms::create(&pool, json!({ "prefix": "HMLB", "name": "HomeLab" }))
+            .await
+            .unwrap();
+        crate::realms::create(&pool, json!({ "prefix": "WORK", "name": "Work" }))
+            .await
+            .unwrap();
+        let life = create(&pool, Kind::Goal, json!({ "name": "Get citizenship" })).await;
+        let lab = create(
+            &pool,
+            Kind::Goal,
+            json!({ "name": "Rack", "realm": "HMLB" }),
+        )
+        .await;
+        let nas = create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "NAS", "parent": "HMLB-1" }),
+        )
+        .await;
+
+        let (data, comments) = view_data(&pool).await;
+        let view = View::new(&data, comments);
+        let ranked = || {
+            vec![
+                ("goal".into(), life.id.clone(), 0.9),
+                ("goal".into(), lab.id.clone(), 0.8),
+                ("task".into(), nas.id.clone(), 0.7),
+            ]
+        };
+        let hmlb = crate::db::realm_id(&mut pool.acquire().await.unwrap(), "HMLB")
+            .await
+            .unwrap();
+        let keys = |hits: Vec<Value>| {
+            (hits.iter())
+                .map(|h| h["key"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let in_lab = |exact: &[TicketRef]| {
+            keys(view.hits(exact, ranked(), &[], false, 10, None, None, Some(&hmlb)))
+        };
+        assert_eq!(in_lab(&[]), ["HMLB-1", "HMLB-2"]);
+        assert_eq!(
+            in_lab(std::slice::from_ref(&life)),
+            ["LIFE-1", "HMLB-1", "HMLB-2"],
+            "a key in the query wins over the realm filter"
+        );
+        assert_eq!(
+            keys(view.hits(&[], ranked(), &[], false, 10, None, None, None)).len(),
+            3
+        );
+
+        assert_eq!(
+            outline(&pool, None, false, false, None, None)
+                .await
+                .unwrap(),
+            "Realm LIFE Life
+LIFE-1 Get citizenship [backlog]
+Realm HMLB HomeLab
+HMLB-1 Rack [backlog]
+  HMLB-2 NAS [backlog]
+Realm WORK Work
+"
+        );
+        assert_eq!(
+            outline(&pool, None, false, false, None, Some("hmlb"))
+                .await
+                .unwrap(),
+            "HMLB-1 Rack [backlog]
+  HMLB-2 NAS [backlog]
+"
+        );
+        let error = outline(&pool, None, false, false, None, Some("NOPE"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.0.as_u16(), 404);
     }
 }

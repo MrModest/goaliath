@@ -28,6 +28,7 @@ import {
   type List,
 } from "@/components/backlog/backlog-list"
 import { InlineName } from "@/components/backlog/inline-name"
+import { RealmField } from "@/components/realms"
 import { useBacklog, useCreateBacklogList, useMoveBacklogItem } from "@/lib/api"
 import type { BacklogItem } from "@/lib/api-types"
 
@@ -276,9 +277,11 @@ function BacklogPage() {
             <InlineName
               label="List name"
               submitLabel="Create list"
-              onSave={(name) => create.mutateAsync({ name })}
+              onSave={(name, fields) => create.mutateAsync({ name, realm: String(fields.get("realm")) })}
               onClose={() => setAddingList(false)}
-            />
+            >
+              <RealmField className="w-auto py-1" />
+            </InlineName>
           ) : (
             <Button variant="outline" onClick={() => setAddingList(true)}>
               + New list

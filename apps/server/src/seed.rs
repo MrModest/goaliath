@@ -27,7 +27,7 @@ async fn new_ticket(conn: &mut SqliteConnection, kind: Kind, body: Value) -> Res
     let (id, entity) = insert(conn, kind, body, None).await?;
     Ok(Seeded {
         key: entity["key"].clone(),
-        ticket: TicketRef { kind, id },
+        ticket: TicketRef::new(kind, id),
     })
 }
 
@@ -44,10 +44,22 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     let today = today();
     let stamp =
         |age| (Utc::now() - TimeDelta::days(age)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    // Life holds most of the demo; the Homelab goal and its tree live in a realm of their own.
+    let homelab = crate::db::new_id();
+    sqlx::query(
+        "INSERT INTO realms (id, prefix, name, color, position) VALUES (?, 'HMLB', 'HomeLab', 'green', 1)",
+    )
+    .bind(&homelab)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO key_sequences (realm, last_number) VALUES (?, 0)")
+        .bind(&homelab)
+        .execute(&mut *tx)
+        .await?;
     let list_id = new_id(
         &mut tx,
         Kind::BacklogList,
-        json!({ "name": "Before Christmas" }),
+        json!({ "name": "Before Christmas", "realm": "LIFE" }),
         None,
     )
     .await?;
@@ -65,7 +77,8 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ("Fix up the balcony", "backlog", false),
         ("Piano basics", "paused", false),
     ] {
-        let body = json!({ "name": name, "status": status, "pinned": pinned });
+        let realm = if name == "Homelab" { "HMLB" } else { "LIFE" };
+        let body = json!({ "name": name, "status": status, "pinned": pinned, "realm": realm });
         goals.push(new_ticket(&mut tx, Kind::Goal, body).await?);
     }
     let mut parents = Vec::new();
@@ -85,8 +98,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         "name": "Develop German enough", "parent": parents[0].key, "status": "in_progress",
     });
     parents.push(new_ticket(&mut tx, Kind::Task, body).await?);
-    let body =
-        json!({ "name": "Spring cleaning", "parent": null, "status": "backlog", "pinned": true });
+    let body = json!({ "name": "Spring cleaning", "parent": null, "realm": "LIFE", "status": "backlog", "pinned": true });
     parents.push(new_ticket(&mut tx, Kind::Task, body).await?);
 
     let mut tasks = Vec::new();
@@ -168,6 +180,7 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
     ] {
         let body = json!({
             "name": name, "parent": parent.map(|p| &p.key), "status": status, "pinned": pinned,
+            "realm": parent.is_none().then_some("LIFE"),
             "deadline": (name == "Register for the telc B1 exam").then(|| today + Days::new(10)),
             "backlog_list_id": christmas.then_some(&list_id),
         });
@@ -412,6 +425,8 @@ pub async fn demo(pool: &SqlitePool) -> Result<()> {
         ("depends_on", &tasks[3], &tasks[1]),
         ("relates_to", &parents[7], &tasks[5]),
         ("relates_to", &goals[1], &parents[7]),
+        // Links can cross realms.
+        ("relates_to", &goals[2], &goals[1]),
     ] {
         let (mut from, mut to) = (&from.ticket.id, &to.ticket.id);
         if link_type == "relates_to" && to < from {

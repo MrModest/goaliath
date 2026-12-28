@@ -19,22 +19,22 @@ use sqlx::SqlitePool;
 
 use crate::{
     db::{self, Error, Kind, Result, TICKETS, TicketRef},
-    links, pages,
+    links, pages, realms,
     search::{self, Index},
     writes::{self, PARENTS, argument, entity_schema, object_schema},
 };
 
-const INSTRUCTIONS: &str = "Goals, tasks and routines are tickets. The hierarchy is Goal > Task > Step, and tasks nest: a task can have child tasks at any depth as well as its own steps, and can stand without a goal. Goals can sit under goals. Routines belong to a goal or a task. Use create_child, attach_child and detach_parent to build and change the tree. Pinning a step puts it in Focus. Pinning a task puts it on the Board and moves it from backlog to todo. New tasks start in backlog status, and the Backlog lists only those still in it, leaving out a task whose parent task is also in backlog. Every ticket has a key such as G-1, T-2 or R-3, which people read in the app, and every tool names tickets by key: key, task_key, parent_key, parent, root, keys and link ends. Steps, comments, links, environments and backlog lists are named by their id, a UUID. Put a key in a search query to get that ticket first. Use search or get_outline first to find where things belong before creating. Tickets can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
+const INSTRUCTIONS: &str = "Goals, tasks and routines are tickets. The hierarchy is Goal > Task > Step, and tasks nest: a task can have child tasks at any depth as well as its own steps, and can stand without a goal. Goals can sit under goals. Routines belong to a goal or a task. Use create_child, attach_child and detach_parent to build and change the tree. Pinning a step puts it in Focus. Pinning a task puts it on the Board and moves it from backlog to todo. New tasks start in backlog status, and the Backlog lists only those still in it, leaving out a task whose parent task is also in backlog. Tickets live in realms, separate areas such as Life or HomeLab, and a ticket's key is its realm's prefix and a number from that realm's sequence, such as LIFE-31 or HMLB-5; people read keys in the app, and every tool names tickets by key: key, task_key, parent_key, parent, root, keys and link ends. list_realms shows the realms. A ticket without a parent needs a realm when you create it; a child always takes its parent's realm, a parent and its children are always in one realm, and moving a top-level ticket to another realm (update_goal, update_task with realm) gives its whole tree new keys. Pass realm to the list and search tools to stay within one realm; without it they cover every realm. Steps, comments, links, environments and backlog lists are named by their id, a UUID. Put a key in a search query to get that ticket first. Use search or get_outline first to find where things belong before creating. Tickets can carry spaces (scopes such as homelab or household) that their descendants inherit; pass space to search, get_outline, search_tasks or get_backlog to stay within one, and list_spaces shows those in use.";
 const UPDATES: &[(&str, Kind, &str)] = &[
     (
         "update_goal",
         Kind::Goal,
-        "Patch a goal's name, description, status, sidebar pin, labels or spaces.",
+        "Patch a goal's name, description, status, sidebar pin, labels or spaces, or move a top-level goal and its whole tree to another realm.",
     ),
     (
         "update_task",
         Kind::Task,
-        "Patch a task, including its Board pin (pinning a backlog task makes it todo), backlog list, parent (a key) or deadline (YYYY-MM-DD). Null clears optional fields or moves the task to the general backlog for backlog_list_id.",
+        "Patch a task, including its Board pin (pinning a backlog task makes it todo), backlog list, parent (a key in the same realm), realm (a top-level task only: its whole tree moves and gets new keys) or deadline (YYYY-MM-DD). Null clears optional fields or moves the task to the general backlog for backlog_list_id.",
     ),
     (
         "update_routine",
@@ -69,15 +69,16 @@ fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
     let (read_only, destructive, idempotent) = match name {
         "get_version" | "get_focus" | "get_backlog" | "list_goals" | "list_routines"
         | "list_environments" | "get_item" | "search_tasks" | "list_comments" | "search"
-        | "get_outline" | "get_hierarchy" | "list_spaces" => (true, false, true),
+        | "get_outline" | "get_hierarchy" | "list_spaces" | "list_realms" => (true, false, true),
         "create_goal" | "create_task" | "create_child" | "create_routine" | "add_step"
-        | "add_steps" | "add_comment" => (false, false, false),
+        | "add_steps" | "add_comment" | "create_realm" => (false, false, false),
         "add_link" => (false, false, true),
         "update_goal" | "update_task" | "update_routine" | "update_step" | "edit_comment"
-        | "tick_routine" | "reorder_children" | "attach_child" | "detach_parent" => {
-            (false, false, true)
+        | "tick_routine" | "reorder_children" | "attach_child" | "detach_parent"
+        | "update_realm" => (false, false, true),
+        "delete_item" | "delete_step" | "delete_comment" | "delete_link" | "delete_realm" => {
+            (false, true, true)
         }
-        "delete_item" | "delete_step" | "delete_comment" | "delete_link" => (false, true, true),
         _ => panic!("missing annotations for {name}"),
     };
     let title = name
@@ -102,7 +103,7 @@ fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
     )
 }
 
-const KEY: &str = "A ticket key such as T-3 (any case). The number alone identifies the ticket, so a key with another type's prefix still finds it.";
+const KEY: &str = "A ticket key: its realm's prefix and number, such as LIFE-3 (any case). Old G-, T-, R- and P- keys and retired realm prefixes no longer resolve.";
 const UUID: &str = "The id (a UUID) that the server returned.";
 
 /// `schema` plus a required string `field` described by `description`.
@@ -115,17 +116,17 @@ fn with(mut schema: Value, field: &str, description: &str) -> Value {
     schema
 }
 
-/// create_task's schema with a required parent_key in place of parent.
+/// create_task's schema with a required parent_key in place of parent, and no realm: a child
+/// takes its parent's.
 fn child_schema() -> Value {
     let mut schema = entity_schema(Kind::Task, true);
-    schema["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("parent");
+    let properties = schema["properties"].as_object_mut().unwrap();
+    properties.remove("parent");
+    properties.remove("realm");
     with(
         schema,
         "parent_key",
-        "The parent goal's or task's key, such as T-2.",
+        "The parent goal's or task's key, such as LIFE-2.",
     )
 }
 
@@ -138,10 +139,18 @@ fn id_schema() -> Value {
 }
 
 const SPACE_FILTER: &str = "Only tickets whose effective spaces (their own plus every ancestor's) include this space, case-insensitively.";
+const REALM_FILTER: &str = "Only this realm, by prefix such as LIFE. Leave it out for every realm.";
 
 fn tools() -> Vec<Tool> {
     let empty = object_schema(json!({}), &[]);
     let space = json!({ "type": "string", "description": SPACE_FILTER });
+    let realm = json!({ "type": "string", "description": REALM_FILTER });
+    let realm_only = object_schema(json!({ "realm": realm }), &[]);
+    let prefix = json!({ "type": "string", "description": "The realm's prefix, such as LIFE." });
+    let realm_fields = json!({
+        "name": { "type": "string" },
+        "color": { "type": "string", "enum": realms::COLORS },
+    });
     let step = entity_schema(Kind::Step, true);
     let key = json!({ "type": "string", "description": KEY });
     let mut tools = vec![
@@ -154,6 +163,7 @@ fn tools() -> Vec<Tool> {
                     "env_id": { "type": "string" },
                     "show_done": { "type": "boolean", "default": false },
                     "compact": { "type": "boolean", "default": true },
+                    "realm": realm,
                 }),
                 &[],
             ),
@@ -161,17 +171,17 @@ fn tools() -> Vec<Tool> {
         tool(
             "get_backlog",
             "List tasks in backlog status, in the general backlog and each named list, in display order. A task whose parent task is also in backlog is left out; its parent's row stands for it.",
-            object_schema(json!({ "space": space }), &[]),
+            object_schema(json!({ "space": space, "realm": realm }), &[]),
         ),
         tool(
             "list_goals",
             "List goals by status with progress and descendant counts.",
-            empty.clone(),
+            realm_only.clone(),
         ),
         tool(
             "list_routines",
             "List routines by status with their schedule, scheduled_today, streak and this week's history as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
-            empty.clone(),
+            realm_only.clone(),
         ),
         tool(
             "list_environments",
@@ -181,21 +191,53 @@ fn tools() -> Vec<Tool> {
         tool(
             "list_spaces",
             "List spaces in use, most used first. count is the tickets that set the space themselves; inherited_count is those that only inherit it from an ancestor.",
-            empty,
+            realm_only,
+        ),
+        tool(
+            "list_realms",
+            "List realms in display order with prefix, name, color, position and ticket_count. A ticket's key starts with its realm's prefix.",
+            empty.clone(),
+        ),
+        tool(
+            "create_realm",
+            "Create a realm with a key prefix (1 to 10 letters A to Z; G, T, R and P are reserved, and a prefix a realm used before can't be reused) and a name. Its tickets are numbered PREFIX-1, PREFIX-2 and so on. color defaults to the next unused palette colour.",
+            object_schema(
+                json!({ "prefix": prefix, "name": { "type": "string" }, "color": realm_fields["color"] }),
+                &["prefix", "name"],
+            ),
+        ),
+        tool(
+            "update_realm",
+            "Rename a realm, change its color, move it to position (its new index), or change its key prefix with new_prefix. A new prefix renames every key in the realm at once; the old prefix is retired for good, so saved links and keys with it stop working.",
+            object_schema(
+                json!({
+                    "prefix": prefix, "name": realm_fields["name"], "color": realm_fields["color"],
+                    "new_prefix": { "type": "string" }, "position": { "type": "integer", "minimum": 0 },
+                }),
+                &["prefix"],
+            ),
+        ),
+        tool(
+            "delete_realm",
+            "Delete an empty realm with its backlog lists and return {prefix, deleted: true}. A realm with tickets, or the last realm, can't be deleted. Its prefix is retired.",
+            object_schema(json!({ "prefix": prefix }), &["prefix"]),
         ),
         tool(
             "get_item",
-            "Get a goal, task or routine by key (such as T-3) with its details, including spaces (its own), effective_spaces (its own plus every ancestor's), breadcrumb, children of a goal or task (in their manual order, child tasks with their own children), task steps or routine history. A task's progress counts its own steps plus a unit per child task that isn't cancelled: a done child counts as complete, an empty one as one open unit; a goal's counts its child goals and tasks the same way. Tickets list their links as {id, type, label, item}, where type and label read from this ticket's side (blocked_by: \"is blocked by\" item). A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
+            "Get a goal, task or routine by key (such as LIFE-3) with its details, including spaces (its own), effective_spaces (its own plus every ancestor's), breadcrumb, children of a goal or task (in their manual order, child tasks with their own children), task steps or routine history. A task's progress counts its own steps plus a unit per child task that isn't cancelled: a done child counts as complete, an empty one as one open unit; a goal's counts its child goals and tasks the same way. Tickets list their links as {id, type, label, item}, where type and label read from this ticket's side (blocked_by: \"is blocked by\" item). A routine's days are the last five weeks as {from, to, value} runs of consecutive success or fail days, never in the future. Days outside the runs are skipped, except that an unrecorded today is pending when scheduled_today is true.",
             key_schema(),
         ),
         tool(
             "search_tasks",
-            "Search only open tasks by name. An empty query returns up to 20 open tasks, most recently updated first.",
-            object_schema(json!({ "q": { "type": "string" }, "space": space }), &["q"]),
+            "Search only open tasks by name or exact key. An empty query returns up to 20 open tasks, most recently updated first.",
+            object_schema(
+                json!({ "q": { "type": "string" }, "space": space, "realm": realm }),
+                &["q"],
+            ),
         ),
         tool(
             "search",
-            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. A key such as T-3 in the query returns that ticket first, with exact: true and score 1, whatever the other filters; this works even while semantic search is disabled or warming up. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, key (tickets) or id (steps and comments), name (text for steps and comments), status, path ({kind, key, name} from the root ticket down to the direct parent), spaces (effective: the hit's own plus every ancestor's) and score; comments also carry their parent ticket. Done, cancelled and accomplished tickets, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
+            "Semantic search by meaning (EmbeddingGemma, multilingual) over goals, tasks, routines, steps and comments. Returns only relevant matches; an empty result means nothing related exists. A key such as LIFE-3 in the query returns that ticket first, with exact: true and score 1, whatever the other filters (realm and space included); this works even while semantic search is disabled or warming up. Use get_outline to browse instead. Hits are ranked by cosine score and carry kind, key (tickets) or id (steps and comments), name (text for steps and comments), status, path ({kind, key, name} from the root ticket down to the direct parent), spaces (effective: the hit's own plus every ancestor's) and score; comments also carry their parent ticket. Done, cancelled and accomplished tickets, done or skipped steps, and anything under them are left out unless include_done is true. Returns an error while the index warms up, or when the server has not accepted the Gemma terms.",
             object_schema(
                 json!({
                     "query": { "type": "string" },
@@ -204,19 +246,21 @@ fn tools() -> Vec<Tool> {
                     "min_score": { "type": "number", "default": search::DEFAULT_MIN_SCORE, "description": "Minimum cosine score, clamped to 0–1. Use 0 for raw ranked matches." },
                     "include_done": { "type": "boolean", "default": false },
                     "space": space,
+                    "realm": realm,
                 }),
                 &["query"],
             ),
         ),
         tool(
             "get_outline",
-            "Get the whole hierarchy, or the subtree under the ticket key root, as compact indented text with children in their manual order. Lines are indented two spaces per level. Tickets read <key> <name> [status], such as T-19 Register for telc [todo]; routines add their schedule, as in R-56 Stretch (every day) [building]; steps read S <id> <text> [status]. Tasks (with their subtrees) and routines without a parent are listed under \"No goal\". steps adds steps under tasks, after their child tickets. Done, cancelled and accomplished tickets and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: a ticket that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
+            "Get the whole hierarchy, or the subtree under the ticket key root, as compact indented text with children in their manual order. Lines are indented two spaces per level. Without root or realm the outline has one block per realm, each starting with a line Realm <prefix> <name> at depth 0; with realm it is that realm's outline without the header. Tickets read <key> <name> [status], such as LIFE-19 Register for telc [todo]; routines add their schedule, as in LIFE-56 Stretch (every day) [building]; steps read S <id> <text> [status]. Tasks (with their subtrees) and routines without a parent are listed under \"No goal\", within their realm's block. steps adds steps under tasks, after their child tickets. Done, cancelled and accomplished tickets and done or skipped steps are hidden with their subtrees unless include_done is true. space keeps only subtrees in that space: a ticket that sets it keeps its whole subtree, and its ancestors outside the space stay as context lines ending in \"(outside space)\".",
             object_schema(
                 json!({
                     "include_done": { "type": "boolean", "default": false },
                     "steps": { "type": "boolean", "default": false },
                     "root": key,
                     "space": space,
+                    "realm": realm,
                 }),
                 &[],
             ),
@@ -231,26 +275,26 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "create_goal",
-            "Create a goal with an optional status, sidebar pin, labels and spaces.",
+            "Create a goal with an optional status, sidebar pin, labels and spaces. A goal without a parent needs realm, a realm prefix such as LIFE.",
             entity_schema(Kind::Goal, true),
         ),
         tool(
             "create_task",
-            "Create a task with an optional deadline (YYYY-MM-DD) and backlog list. Status defaults to backlog, or todo when pinned. Set parent to a goal's or task's key, or null for a standalone task.",
+            "Create a task with an optional deadline (YYYY-MM-DD) and backlog list. Status defaults to backlog, or todo when pinned. Set parent to a goal's or task's key, or leave it out (or null) for a standalone task, which needs realm, a realm prefix such as LIFE.",
             entity_schema(Kind::Task, true),
         ),
         tool(
             "create_child",
-            "Create a task under the goal or task parent_key names, at the end of its children. Takes the same fields as create_task except parent.",
+            "Create a task under the goal or task parent_key names, at the end of its children, in its realm. Takes the same fields as create_task except parent and realm.",
             child_schema(),
         ),
         tool(
             "attach_child",
-            "Move the ticket key names under the ticket parent_key names, at the end of its children. A goal's parent must be a goal; a task's or routine's a goal or a task. A ticket can't move under itself or its own descendants.",
+            "Move the ticket key names under the ticket parent_key names, at the end of its children. A goal's parent must be a goal; a task's or routine's a goal or a task. A ticket can't move under itself or its own descendants, or under a parent in another realm.",
             with(
                 key_schema(),
                 "parent_key",
-                "The new parent's key, such as T-2.",
+                "The new parent's key, such as LIFE-2.",
             ),
         ),
         tool(
@@ -260,7 +304,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "create_routine",
-            "Create a routine under a goal or task given by its key in parent. Status defaults to building. An optional schedule uses ISO weekdays and a YYYY-MM-DD anchor date.",
+            "Create a routine under a goal or task given by its key in parent, in the parent's realm. Status defaults to building. An optional schedule uses ISO weekdays and a YYYY-MM-DD anchor date.",
             entity_schema(Kind::Routine, true),
         ),
         tool(
@@ -312,7 +356,7 @@ fn tools() -> Vec<Tool> {
                     &["value"],
                 ),
                 "key",
-                "The routine's key, such as R-4.",
+                "The routine's key, such as LIFE-4.",
             ),
         ),
         tool(
@@ -320,7 +364,7 @@ fn tools() -> Vec<Tool> {
             "Set the manual order of a goal's or task's direct children. Name the parent by parent_key and list each child of the kinds you want to reorder exactly once, in the new order. Children of omitted kinds keep their slots. A task's steps keep their own order.",
             object_schema(
                 json!({
-                    "parent_key": { "type": "string", "description": "The goal's or task's key, such as T-2." },
+                    "parent_key": { "type": "string", "description": "The goal's or task's key, such as LIFE-2." },
                     "keys": { "type": "array", "items": { "type": "string" } },
                 }),
                 &["parent_key", "keys"],
@@ -383,6 +427,12 @@ fn optional<T: DeserializeOwned>(args: &Value, key: &str, expected: &str) -> Res
     argument(args, key, expected).map(Some)
 }
 
+/// The optional `realm` filter, a prefix; blank means every realm.
+fn realm_arg(args: &Value) -> Result<Option<String>> {
+    Ok(optional::<String>(args, "realm", "a realm prefix")?
+        .filter(|realm| !realm.trim().is_empty()))
+}
+
 /// The optional `space` filter; blank means none.
 fn space_arg(args: &Value) -> Result<Option<String>> {
     Ok(optional::<String>(args, "space", "a string")?
@@ -409,19 +459,19 @@ impl Mcp {
         what: &str,
         allowed: &[Kind],
     ) -> Result<TicketRef> {
-        let key = take(args, field, "a key such as T-3")?;
+        let key = take(args, field, "a key such as LIFE-3")?;
         db::resolve(&mut *self.0.acquire().await?, &key, what, allowed).await
     }
 
     async fn call(&self, name: &str, mut args: Value) -> Result<Value> {
         let pool = &self.0;
         if let Some(&(_, kind, _)) = UPDATES.iter().find(|&&(tool, _, _)| tool == name) {
-            let id = if kind == Kind::Step {
-                take(&mut args, "id", "a string")?
+            let target = if kind == Kind::Step {
+                TicketRef::new(kind, take(&mut args, "id", "a string")?)
             } else {
-                self.ticket(&mut args, "key", name, &[kind]).await?.id
+                self.ticket(&mut args, "key", name, &[kind]).await?
             };
-            return writes::update(pool, kind, &id, args).await;
+            return writes::update_ticket(pool, &target, args).await;
         }
         let id = || argument::<String>(&args, "id", "a string");
         match name {
@@ -432,13 +482,31 @@ impl Mcp {
                     optional::<String>(&args, "env_id", "a string")?.as_deref(),
                     optional::<bool>(&args, "show_done", "a boolean")?.unwrap_or_default(),
                     optional::<bool>(&args, "compact", "a boolean")?.unwrap_or(true),
+                    realm_arg(&args)?.as_deref(),
                 )
                 .await
             }
-            "get_backlog" => pages::backlog(pool, space_arg(&args)?.as_deref()).await,
-            "list_spaces" => pages::spaces(pool).await,
-            "list_goals" => pages::goals(pool).await,
-            "list_routines" => pages::routines(pool).await,
+            "get_backlog" => {
+                let (space, realm) = (space_arg(&args)?, realm_arg(&args)?);
+                pages::backlog(pool, space.as_deref(), realm.as_deref()).await
+            }
+            "list_spaces" => pages::spaces(pool, realm_arg(&args)?.as_deref()).await,
+            "list_goals" => pages::goals(pool, realm_arg(&args)?.as_deref()).await,
+            "list_routines" => pages::routines(pool, realm_arg(&args)?.as_deref()).await,
+            "list_realms" => Ok(json!(realms::list(&mut *pool.acquire().await?).await?)),
+            "create_realm" => Ok(json!(realms::create(pool, args).await?)),
+            "update_realm" => {
+                let prefix = take(&mut args, "prefix", "a realm prefix")?;
+                if let Some(new) = args.as_object_mut().unwrap().remove("new_prefix") {
+                    args["prefix"] = new;
+                }
+                Ok(json!(realms::update(pool, &prefix, args).await?))
+            }
+            "delete_realm" => {
+                let prefix = argument::<String>(&args, "prefix", "a realm prefix")?;
+                realms::delete(pool, &prefix).await?;
+                Ok(json!({ "prefix": prefix.trim().to_ascii_uppercase(), "deleted": true }))
+            }
             "list_environments" => {
                 let environments = db::environments(pool)
                     .await?
@@ -453,7 +521,8 @@ impl Mcp {
             }
             "search_tasks" => {
                 let q = argument::<String>(&args, "q", "a string")?;
-                pages::search_tasks(pool, &q, space_arg(&args)?.as_deref()).await
+                let (space, realm) = (space_arg(&args)?, realm_arg(&args)?);
+                pages::search_tasks(pool, &q, space.as_deref(), realm.as_deref()).await
             }
             "search" => {
                 let query = argument::<String>(&args, "query", "a string")?;
@@ -474,6 +543,7 @@ impl Mcp {
                     optional(&args, "include_done", "a boolean")?.unwrap_or_default();
                 let min_score = optional::<f64>(&args, "min_score", "a number")?;
                 let space = space_arg(&args)?;
+                let realm = realm_arg(&args)?;
                 self.1
                     .search(
                         pool,
@@ -483,6 +553,7 @@ impl Mcp {
                         include_done,
                         min_score,
                         space.as_deref(),
+                        realm.as_deref(),
                     )
                     .await
             }
@@ -500,6 +571,7 @@ impl Mcp {
                     include_done,
                     steps,
                     space_arg(&args)?.as_deref(),
+                    realm_arg(&args)?.as_deref(),
                 )
                 .await
                 .map(Value::String)
@@ -508,7 +580,7 @@ impl Mcp {
                 if args["key"].is_null() {
                     if args["id"].is_null() {
                         return Err(Error::invalid(
-                            "Pass key (such as T-3), or the id of a step or comment",
+                            "Pass key (such as LIFE-3), or the id of a step or comment",
                         ));
                     }
                     return search::hierarchy(pool, None, &id()?)
@@ -522,9 +594,14 @@ impl Mcp {
             "create_task" => writes::create(pool, Kind::Task, args).await,
             "create_routine" => writes::create(pool, Kind::Routine, args).await,
             "create_child" => {
-                let parent = take(&mut args, "parent_key", "a key such as T-2")?;
+                let parent = take(&mut args, "parent_key", "a key such as LIFE-2")?;
                 if args.get("parent").is_some() {
                     return Err(Error::invalid("Unknown field parent; use parent_key"));
+                }
+                if args.get("realm").is_some() {
+                    return Err(Error::invalid(
+                        "Unknown field realm; a child takes its parent's realm",
+                    ));
                 }
                 args["parent"] = json!(parent);
                 writes::create(pool, Kind::Task, args).await
@@ -532,7 +609,7 @@ impl Mcp {
             "attach_child" | "detach_parent" => {
                 let ticket = self.ticket(&mut args, "key", name, TICKETS).await?;
                 let parent = if name == "attach_child" {
-                    json!(take(&mut args, "parent_key", "a key such as T-2")?)
+                    json!(take(&mut args, "parent_key", "a key such as LIFE-2")?)
                 } else if ticket.kind == Kind::Routine {
                     return Err(Error::invalid(
                         "Routines need a parent; use attach_child to move one instead",
@@ -543,7 +620,7 @@ impl Mcp {
                 if let Some(field) = args.as_object().and_then(|args| args.keys().next()) {
                     return Err(Error::invalid(format!("Unknown field {field}")));
                 }
-                writes::update(pool, ticket.kind, &ticket.id, json!({ "parent": parent })).await
+                writes::update_ticket(pool, &ticket, json!({ "parent": parent })).await
             }
             "add_step" => {
                 let task = self
@@ -570,12 +647,12 @@ impl Mcp {
                 writes::update(pool, Kind::Comment, &id()?, json!({ "body": args["body"] })).await
             }
             "delete_item" => {
-                let key = take(&mut args, "key", "a key such as T-3")?;
+                let key = take(&mut args, "key", "a key such as LIFE-3")?;
                 let mut conn = pool.acquire().await?;
                 let ticket = db::find_key(&mut conn, &key).await?;
                 let key = db::entity(&mut conn, ticket.kind, &ticket.id).await?["key"].clone();
                 drop(conn);
-                writes::delete(pool, ticket.kind, &ticket.id).await?;
+                writes::delete_ticket(pool, &ticket).await?;
                 Ok(json!({ "key": key, "deleted": true }))
             }
             "delete_step" | "delete_comment" => {
@@ -609,7 +686,7 @@ impl Mcp {
                     .map(|value| writes::date("date", &value))
                     .transpose()?;
                 let value: String = argument(&args, "value", "a string")?;
-                let key: String = argument(&args, "key", "a key such as R-4")?;
+                let key: String = argument(&args, "key", "a key such as LIFE-4")?;
                 let result = writes::tick(pool, &key, day, &value).await?;
                 Ok(json!({
                     "date": result.tick.date, "value": result.tick.value, "streak": result.streak,
@@ -723,6 +800,14 @@ mod tests {
         Mcp(pool, Default::default())
     }
 
+    /// Top-level creates go into Life unless the test names a realm.
+    fn life(name: &str, args: Value) -> Value {
+        match name {
+            "create_goal" | "create_task" => writes::in_life(args),
+            _ => args,
+        }
+    }
+
     fn pool(mcp: &Mcp) -> &SqlitePool {
         &mcp.0
     }
@@ -745,6 +830,7 @@ mod tests {
             "get_outline",
             "get_hierarchy",
             "list_spaces",
+            "list_realms",
         ];
         let additive = [
             "create_goal",
@@ -754,6 +840,7 @@ mod tests {
             "add_step",
             "add_steps",
             "add_comment",
+            "create_realm",
         ];
         let modifying = [
             "update_goal",
@@ -766,14 +853,16 @@ mod tests {
             "attach_child",
             "detach_parent",
             "add_link",
+            "update_realm",
         ];
         let destructive = [
             "delete_item",
             "delete_step",
             "delete_comment",
             "delete_link",
+            "delete_realm",
         ];
-        assert_eq!(tools.len(), 34);
+        assert_eq!(tools.len(), 38);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             let annotations = &tool["annotations"];
@@ -838,58 +927,60 @@ mod tests {
     #[tokio::test]
     async fn links_take_keys_and_show_on_get_item() {
         let mcp = mcp().await;
-        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let call = async |name: &str, args: Value| mcp.call(name, life(name, args)).await;
         call("create_goal", json!({ "name": "Goal" }))
             .await
-            .unwrap(); // G-1
+            .unwrap(); // LIFE-1
         call("create_task", json!({ "name": "Task" }))
             .await
-            .unwrap(); // T-2
-        call("create_routine", json!({ "name": "R", "parent": "G-1" }))
+            .unwrap(); // LIFE-2
+        call("create_routine", json!({ "name": "R", "parent": "LIFE-1" }))
             .await
-            .unwrap(); // R-3
+            .unwrap(); // LIFE-3
 
         let link = call(
             "add_link",
-            json!({ "type": "blocked_by", "from": "g-1", "to": "T-2" }),
+            json!({ "type": "blocked_by", "from": "life-1", "to": "LIFE-2" }),
         )
         .await
         .unwrap();
         assert_eq!(
             (&link["label"], &link["item"]["key"]),
-            (&json!("is blocked by"), &json!("T-2"))
+            (&json!("is blocked by"), &json!("LIFE-2"))
         );
-        let item = call("get_item", json!({ "key": "T-2" })).await.unwrap();
+        let item = call("get_item", json!({ "key": "LIFE-2" })).await.unwrap();
         assert_eq!(item["links"][0]["type"], "blocks");
-        assert_eq!(item["links"][0]["item"]["key"], "G-1");
+        assert_eq!(item["links"][0]["item"]["key"], "LIFE-1");
 
         call(
             "add_link",
-            json!({ "type": "blocks", "from": "T-2", "to": "R-3" }),
+            json!({ "type": "blocks", "from": "LIFE-2", "to": "LIFE-3" }),
         )
         .await
         .unwrap();
-        let routine = call("get_item", json!({ "key": "R-3" })).await.unwrap();
-        assert_eq!(routine["links"][0]["item"]["key"], "T-2");
+        let routine = call("get_item", json!({ "key": "LIFE-3" })).await.unwrap();
+        assert_eq!(routine["links"][0]["item"]["key"], "LIFE-2");
         let missing = call(
             "add_link",
-            json!({ "type": "blocks", "from": "T-2", "to": "T-9" }),
+            json!({ "type": "blocks", "from": "LIFE-2", "to": "LIFE-9" }),
         )
         .await;
-        assert_eq!(missing.unwrap_err().1, "T-9 not found");
+        assert_eq!(missing.unwrap_err().1, "LIFE-9 not found");
 
         let deleted = call("delete_link", json!({ "id": link["id"] }))
             .await
             .unwrap();
         assert_eq!(deleted, json!({ "id": link["id"], "deleted": true }));
-        let item = call("get_item", json!({ "key": "G-1" })).await.unwrap();
+        let item = call("get_item", json!({ "key": "LIFE-1" })).await.unwrap();
         assert_eq!(item["links"], json!([]));
     }
 
     #[tokio::test]
     async fn environment_and_focus_outputs() {
         let mcp = mcp().await;
-        let focus = pages::focus(pool(&mcp), None, false, false).await.unwrap();
+        let focus = pages::focus(pool(&mcp), None, false, false, None)
+            .await
+            .unwrap();
         let environments = mcp.call("list_environments", json!({})).await.unwrap();
         let names = environments
             .as_array()
@@ -921,14 +1012,14 @@ mod tests {
     async fn labels_round_trip_through_tools() {
         let mcp = mcp().await;
         let pool = pool(&mcp);
-        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let call = async |name: &str, args: Value| mcp.call(name, life(name, args)).await;
 
         let task = call(
             "create_task",
             json!({ "name": "Task", "labels": ["  Deep  work ", "deep-WORK", "Health"] }),
         )
         .await
-        .unwrap(); // T-1
+        .unwrap(); // LIFE-1
         assert_eq!(task["labels"], json!(["Deep-work", "Health"]));
 
         let goal = call(
@@ -936,24 +1027,24 @@ mod tests {
             json!({ "name": "Goal", "labels": ["health"] }),
         )
         .await
-        .unwrap(); // G-2
+        .unwrap(); // LIFE-2
         assert_eq!(goal["labels"], json!(["Health"]), "first-seen casing wins");
         assert!(goal.get("color").is_none());
         call(
             "create_task",
-            json!({ "name": "Project", "parent": "G-2", "labels": ["paperwork"] }),
+            json!({ "name": "Project", "parent": "LIFE-2", "labels": ["paperwork"] }),
         )
         .await
-        .unwrap(); // T-3
+        .unwrap(); // LIFE-3
         let routine = call(
             "create_routine",
-            json!({ "name": "R", "parent": "G-2", "labels": ["health"] }),
+            json!({ "name": "R", "parent": "LIFE-2", "labels": ["health"] }),
         )
         .await
-        .unwrap(); // R-4
+        .unwrap(); // LIFE-4
         assert_eq!(routine["labels"], json!(["Health"]));
 
-        let detail = call("get_item", json!({ "key": "G-2" })).await.unwrap();
+        let detail = call("get_item", json!({ "key": "LIFE-2" })).await.unwrap();
         assert_eq!(detail["labels"], json!(["Health"]));
         assert_eq!(detail["children"][0]["labels"], json!(["paperwork"]));
         let goals = call("list_goals", json!({})).await.unwrap();
@@ -975,7 +1066,7 @@ mod tests {
             ])
         );
 
-        let task = call("update_task", json!({ "key": "T-1", "labels": [] }))
+        let task = call("update_task", json!({ "key": "LIFE-1", "labels": [] }))
             .await
             .unwrap();
         assert_eq!(task["labels"], json!([]));
@@ -985,8 +1076,10 @@ mod tests {
             .unwrap();
         assert_eq!(labels, ["Health", "paperwork"], "unused labels are dropped");
 
-        let deleted = call("delete_item", json!({ "key": "t-3" })).await.unwrap();
-        assert_eq!(deleted, json!({ "key": "T-3", "deleted": true }));
+        let deleted = call("delete_item", json!({ "key": "life-3" }))
+            .await
+            .unwrap();
+        assert_eq!(deleted, json!({ "key": "LIFE-3", "deleted": true }));
         assert_eq!(
             pages::search_labels(pool, "pap", None).await.unwrap(),
             json!([])
@@ -1000,9 +1093,12 @@ mod tests {
                 "labels must be at most 50 characters",
             ),
         ] {
-            let error = call("update_routine", json!({ "key": "R-4", "labels": labels }))
-                .await
-                .unwrap_err();
+            let error = call(
+                "update_routine",
+                json!({ "key": "LIFE-4", "labels": labels }),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error.1, message);
         }
     }
@@ -1011,24 +1107,27 @@ mod tests {
     async fn spaces_round_trip_and_filter_through_tools() {
         let mcp = mcp().await;
         let pool = pool(&mcp);
-        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let call = async |name: &str, args: Value| mcp.call(name, life(name, args)).await;
 
         let goal = call(
             "create_goal",
             json!({ "name": "Homelab", "spaces": [" Home  lab "] }),
         )
         .await
-        .unwrap(); // G-1
+        .unwrap(); // LIFE-1
         assert_eq!(goal["spaces"], json!(["Home-lab"]));
-        call("create_task", json!({ "name": "Proxy", "parent": "G-1" }))
-            .await
-            .unwrap(); // T-2
-        let task = call(
-            "create_child",
-            json!({ "name": "Launcher icons", "parent_key": "T-2", "spaces": ["android", "HOME-LAB"] }),
+        call(
+            "create_task",
+            json!({ "name": "Proxy", "parent": "LIFE-1" }),
         )
         .await
-        .unwrap(); // T-3
+        .unwrap(); // LIFE-2
+        let task = call(
+            "create_child",
+            json!({ "name": "Launcher icons", "parent_key": "LIFE-2", "spaces": ["android", "HOME-LAB"] }),
+        )
+        .await
+        .unwrap(); // LIFE-3
         assert_eq!(
             task["spaces"],
             json!(["android", "Home-lab"]),
@@ -1039,22 +1138,22 @@ mod tests {
             json!({ "name": "Mop", "spaces": ["household"] }),
         )
         .await
-        .unwrap(); // T-4
+        .unwrap(); // LIFE-4
         let routine = call(
             "create_routine",
-            json!({ "name": "Backups", "parent": "G-1", "spaces": ["ops"] }),
+            json!({ "name": "Backups", "parent": "LIFE-1", "spaces": ["ops"] }),
         )
         .await
-        .unwrap(); // R-5
+        .unwrap(); // LIFE-5
         assert_eq!(routine["spaces"], json!(["ops"]));
 
-        let item = call("get_item", json!({ "key": "T-3" })).await.unwrap();
+        let item = call("get_item", json!({ "key": "LIFE-3" })).await.unwrap();
         assert_eq!(item["effective_spaces"], json!(["android", "Home-lab"]));
-        let item = call("get_item", json!({ "key": "T-2" })).await.unwrap();
+        let item = call("get_item", json!({ "key": "LIFE-2" })).await.unwrap();
         assert_eq!(item["spaces"], json!([]));
         assert_eq!(item["effective_spaces"], json!(["Home-lab"]));
-        assert_eq!(item["inherited_spaces"][0]["from"]["key"], "G-1");
-        let item = call("get_item", json!({ "key": "R-5" })).await.unwrap();
+        assert_eq!(item["inherited_spaces"][0]["from"]["key"], "LIFE-1");
+        let item = call("get_item", json!({ "key": "LIFE-5" })).await.unwrap();
         assert_eq!(item["effective_spaces"], json!(["Home-lab", "ops"]));
 
         assert_eq!(
@@ -1087,7 +1186,7 @@ mod tests {
             "the parent's row stands for its backlog child"
         );
 
-        call("update_task", json!({ "key": "T-4", "spaces": [] }))
+        call("update_task", json!({ "key": "LIFE-4", "spaces": [] }))
             .await
             .unwrap();
         let spaces: Vec<String> = sqlx::query_scalar("SELECT name FROM spaces ORDER BY name")
@@ -1099,7 +1198,7 @@ mod tests {
             ["android", "Home-lab", "ops"],
             "unused spaces are dropped"
         );
-        let error = call("update_goal", json!({ "key": "G-1", "spaces": [""] }))
+        let error = call("update_goal", json!({ "key": "LIFE-1", "spaces": [""] }))
             .await
             .unwrap_err();
         assert_eq!(error.1, "spaces must not be empty");
@@ -1108,17 +1207,17 @@ mod tests {
     #[tokio::test]
     async fn reorder_children_sets_a_shared_order() {
         let mcp = mcp().await;
-        let call = async |name: &str, args: Value| mcp.call(name, args).await;
-        call("create_goal", json!({ "name": "G" })).await.unwrap(); // G-1
-        call("create_task", json!({ "name": "P", "parent": "G-1" }))
+        let call = async |name: &str, args: Value| mcp.call(name, life(name, args)).await;
+        call("create_goal", json!({ "name": "G" })).await.unwrap(); // LIFE-1
+        call("create_task", json!({ "name": "P", "parent": "LIFE-1" }))
             .await
-            .unwrap(); // T-2
-        call("create_task", json!({ "name": "T", "parent": "G-1" }))
+            .unwrap(); // LIFE-2
+        call("create_task", json!({ "name": "T", "parent": "LIFE-1" }))
             .await
-            .unwrap(); // T-3
-        call("create_routine", json!({ "name": "R", "parent": "G-1" }))
+            .unwrap(); // LIFE-3
+        call("create_routine", json!({ "name": "R", "parent": "LIFE-1" }))
             .await
-            .unwrap(); // R-4
+            .unwrap(); // LIFE-4
         let keys = async |parent: &str| {
             call("get_item", json!({ "key": parent })).await.unwrap()["children"]
                 .as_array()
@@ -1128,45 +1227,54 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            keys("G-1").await,
-            ["T-2", "T-3", "R-4"],
+            keys("LIFE-1").await,
+            ["LIFE-2", "LIFE-3", "LIFE-4"],
             "new tickets go at the end"
         );
 
-        let args = json!({ "parent_key": "g-1", "keys": ["R-4", "t-3", "T-2"] });
+        let args = json!({ "parent_key": "life-1", "keys": ["LIFE-4", "life-3", "LIFE-2"] });
         let result = call("reorder_children", args.clone()).await.unwrap();
         assert_eq!(
             result["children"][0],
-            json!({ "kind": "routine", "key": "R-4", "name": "R" })
+            json!({ "kind": "routine", "key": "LIFE-4", "name": "R" })
         );
         call("reorder_children", args).await.unwrap();
-        assert_eq!(keys("G-1").await, ["R-4", "T-3", "T-2"]);
-        call("create_task", json!({ "name": "Later", "parent": "G-1" }))
-            .await
-            .unwrap(); // T-5
-        assert_eq!(keys("G-1").await, ["R-4", "T-3", "T-2", "T-5"]);
+        assert_eq!(keys("LIFE-1").await, ["LIFE-4", "LIFE-3", "LIFE-2"]);
+        call(
+            "create_task",
+            json!({ "name": "Later", "parent": "LIFE-1" }),
+        )
+        .await
+        .unwrap(); // LIFE-5
+        assert_eq!(
+            keys("LIFE-1").await,
+            ["LIFE-4", "LIFE-3", "LIFE-2", "LIFE-5"]
+        );
 
         // Moving a task under another task appends it there and drops it from the goal.
-        call("create_task", json!({ "name": "Sub", "parent": "T-2" }))
+        call("create_task", json!({ "name": "Sub", "parent": "LIFE-2" }))
             .await
-            .unwrap(); // T-6
-        call("update_task", json!({ "key": "T-5", "parent": "T-2" }))
-            .await
-            .unwrap();
-        assert_eq!(keys("T-2").await, ["T-6", "T-5"]);
+            .unwrap(); // LIFE-6
+        call(
+            "update_task",
+            json!({ "key": "LIFE-5", "parent": "LIFE-2" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(keys("LIFE-2").await, ["LIFE-6", "LIFE-5"]);
 
         let every =
             "keys must contain every child of the goal for the submitted kinds exactly once";
         for (keys, message) in [
-            (json!(["T-3"]), every),
-            (json!(["R-4", "T-3", "T-3"]), every),
-            (json!(["R-4", "T-3", "T-6"]), every),
-            (json!(["R-4", "T-3", "T-99"]), "T-99 not found"),
+            (json!(["LIFE-3"]), every),
+            (json!(["LIFE-4", "LIFE-3", "LIFE-3"]), every),
+            (json!(["LIFE-4", "LIFE-3", "LIFE-6"]), every),
+            (json!(["LIFE-4", "LIFE-3", "LIFE-99"]), "LIFE-99 not found"),
             (json!("nope"), "keys must be an array of keys"),
         ] {
             let error = call(
                 "reorder_children",
-                json!({ "parent_key": "G-1", "keys": keys }),
+                json!({ "parent_key": "LIFE-1", "keys": keys }),
             )
             .await
             .unwrap_err();
@@ -1174,51 +1282,51 @@ mod tests {
         }
         call(
             "reorder_children",
-            json!({ "parent_key": "t-2", "keys": ["T-5", "T-6"] }),
+            json!({ "parent_key": "life-2", "keys": ["LIFE-5", "LIFE-6"] }),
         )
         .await
         .unwrap();
-        assert_eq!(keys("T-2").await, ["T-5", "T-6"]);
+        assert_eq!(keys("LIFE-2").await, ["LIFE-5", "LIFE-6"]);
         let error = call(
             "reorder_children",
-            json!({ "parent_key": "R-4", "keys": [] }),
+            json!({ "parent_key": "LIFE-4", "keys": [] }),
         )
         .await
         .unwrap_err();
         assert_eq!(
             error.1,
-            "R-4 is a routine, but parent_key needs a goal or task"
+            "LIFE-4 is a routine, but parent_key needs a goal or task"
         );
     }
 
     #[tokio::test]
     async fn keys_name_tickets_in_tools() {
         let mcp = mcp().await;
-        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let call = async |name: &str, args: Value| mcp.call(name, life(name, args)).await;
         let goal = call("create_goal", json!({ "name": "G" })).await.unwrap();
-        assert_eq!(goal["key"], "G-1");
+        assert_eq!(goal["key"], "LIFE-1");
         assert!(goal.get("id").is_none(), "tickets show keys, not ids");
-        let routine = call("create_routine", json!({ "name": "R", "parent": "G-1" }))
+        let routine = call("create_routine", json!({ "name": "R", "parent": "LIFE-1" }))
             .await
             .unwrap();
-        assert_eq!(routine["key"], "R-2", "routines share the numbers");
-        let task = call("create_task", json!({ "name": "T", "parent": "G-1" }))
+        assert_eq!(routine["key"], "LIFE-2", "routines share the numbers");
+        let task = call("create_task", json!({ "name": "T", "parent": "LIFE-1" }))
             .await
             .unwrap();
-        assert_eq!(task["key"], "T-3");
+        assert_eq!(task["key"], "LIFE-3");
 
-        let item = call("get_item", json!({ "key": "t-3" })).await.unwrap();
-        assert_eq!(item["key"], "T-3");
+        let item = call("get_item", json!({ "key": "life-3" })).await.unwrap();
+        assert_eq!(item["key"], "LIFE-3");
         assert_eq!(
             item["breadcrumb"],
-            json!([{ "kind": "goal", "key": "G-1", "name": "G" }])
+            json!([{ "kind": "goal", "key": "LIFE-1", "name": "G" }])
         );
-        let goal = call("get_item", json!({ "key": "G-1" })).await.unwrap();
-        assert_eq!(goal["children"][0]["key"], "R-2");
-        call("add_comment", json!({ "key": "R-2", "body": "hi" }))
+        let goal = call("get_item", json!({ "key": "LIFE-1" })).await.unwrap();
+        assert_eq!(goal["children"][0]["key"], "LIFE-2");
+        call("add_comment", json!({ "key": "LIFE-2", "body": "hi" }))
             .await
             .unwrap();
-        let comments = call("list_comments", json!({ "key": "r-2" }))
+        let comments = call("list_comments", json!({ "key": "life-2" }))
             .await
             .unwrap();
         assert_eq!(comments[0]["body"], "hi");
@@ -1229,7 +1337,7 @@ mod tests {
         assert_eq!(
             hierarchy,
             json!(format!(
-                "G-1 G [backlog]\n  R-2 R (every day) [building]\n    C {} comment: hi",
+                "LIFE-1 G [backlog]\n  LIFE-2 R (every day) [building]\n    C {} comment: hi",
                 comment.as_str().unwrap()
             ))
         );
@@ -1242,190 +1350,205 @@ mod tests {
             .unwrap();
         assert_eq!(deleted, json!({ "id": comment, "deleted": true }));
 
-        let hits = call("search", json!({ "query": "R-2" })).await.unwrap();
-        assert_eq!(hits[0]["key"], "R-2");
-        let tasks = call("search_tasks", json!({ "q": "t-3" })).await.unwrap();
-        assert_eq!(tasks[0]["key"], "T-3");
+        let hits = call("search", json!({ "query": "LIFE-2" })).await.unwrap();
+        assert_eq!(hits[0]["key"], "LIFE-2");
+        let tasks = call("search_tasks", json!({ "q": "life-3" }))
+            .await
+            .unwrap();
+        assert_eq!(tasks[0]["key"], "LIFE-3");
         assert_eq!(
-            call("get_item", json!({ "key": "T-9" }))
+            call("get_item", json!({ "key": "LIFE-9" }))
                 .await
                 .unwrap_err()
                 .1,
-            "T-9 not found"
+            "LIFE-9 not found"
         );
 
         // Writes check the resolved ticket's type, not the prefix.
-        let renamed = call("update_task", json!({ "key": "g-3", "name": "Renamed" }))
+        let renamed = call("update_task", json!({ "key": "life-3", "name": "Renamed" }))
             .await
             .unwrap();
         assert_eq!(
             (&renamed["key"], &renamed["name"]),
-            (&json!("T-3"), &json!("Renamed"))
+            (&json!("LIFE-3"), &json!("Renamed"))
         );
-        let error = call("update_task", json!({ "key": "G-1", "name": "X" })).await;
+        let error = call("update_task", json!({ "key": "LIFE-1", "name": "X" })).await;
         assert_eq!(
             error.unwrap_err().1,
-            "G-1 is a goal, but update_task needs a task"
+            "LIFE-1 is a goal, but update_task needs a task"
         );
-        let task = call("create_task", json!({ "name": "P", "parent": "G-1" }))
+        let task = call("create_task", json!({ "name": "P", "parent": "LIFE-1" }))
             .await
-            .unwrap(); // T-4
-        assert_eq!(task["parent"], json!({ "kind": "goal", "key": "G-1" }));
-        let error = call("create_task", json!({ "name": "X", "parent": "R-2" })).await;
+            .unwrap(); // LIFE-4
+        assert_eq!(task["parent"], json!({ "kind": "goal", "key": "LIFE-1" }));
+        let error = call("create_task", json!({ "name": "X", "parent": "LIFE-2" })).await;
         assert_eq!(
             error.unwrap_err().1,
-            "R-2 is a routine, but parent needs a goal or task"
+            "LIFE-2 is a routine, but parent needs a goal or task"
         );
 
-        let step = call("add_step", json!({ "task_key": "t-3", "text": "S" }))
+        let step = call("add_step", json!({ "task_key": "life-3", "text": "S" }))
             .await
             .unwrap();
-        assert_eq!(step["task_key"], "T-3");
-        let error = call("add_step", json!({ "task_key": "G-1", "text": "S" })).await;
+        assert_eq!(step["task_key"], "LIFE-3");
+        let error = call("add_step", json!({ "task_key": "LIFE-1", "text": "S" })).await;
         assert_eq!(
             error.unwrap_err().1,
-            "G-1 is a goal, but add_step needs a task"
+            "LIFE-1 is a goal, but add_step needs a task"
         );
         call("create_task", json!({ "name": "Other" }))
             .await
-            .unwrap(); // T-5
+            .unwrap(); // LIFE-5
         let moved = call(
             "update_step",
-            json!({ "id": step["id"], "task_key": "T-5" }),
+            json!({ "id": step["id"], "task_key": "LIFE-5" }),
         )
         .await
         .unwrap();
-        assert_eq!(moved["task_key"], "T-5");
+        assert_eq!(moved["task_key"], "LIFE-5");
         let deleted = call("delete_step", json!({ "id": step["id"] }))
             .await
             .unwrap();
         assert_eq!(deleted, json!({ "id": step["id"], "deleted": true }));
 
-        let ticked = call("tick_routine", json!({ "key": "R-2", "value": "success" }))
-            .await
-            .unwrap();
+        let ticked = call(
+            "tick_routine",
+            json!({ "key": "LIFE-2", "value": "success" }),
+        )
+        .await
+        .unwrap();
         assert_eq!(ticked["value"], "success");
-        let error = call("tick_routine", json!({ "key": "T-3", "value": "success" })).await;
+        let error = call(
+            "tick_routine",
+            json!({ "key": "LIFE-3", "value": "success" }),
+        )
+        .await;
         assert_eq!(
             error.unwrap_err().1,
-            "T-3 is a task, but a tick needs a routine"
+            "LIFE-3 is a task, but a tick needs a routine"
         );
 
-        let error = call("delete_item", json!({ "key": "G-1" }))
+        let error = call("delete_item", json!({ "key": "LIFE-1" }))
             .await
             .unwrap_err();
         assert_eq!(
             error.1,
-            "G-1 has 2 tasks, 1 routine; move or delete them first"
+            "LIFE-1 has 2 tasks, 1 routine; move or delete them first"
         );
-        let deleted = call("delete_item", json!({ "key": "R-2" })).await.unwrap();
-        assert_eq!(deleted, json!({ "key": "R-2", "deleted": true }));
-        let error = call("delete_item", json!({ "key": "R-2" })).await;
-        assert_eq!(error.unwrap_err().1, "R-2 not found");
+        let deleted = call("delete_item", json!({ "key": "LIFE-2" }))
+            .await
+            .unwrap();
+        assert_eq!(deleted, json!({ "key": "LIFE-2", "deleted": true }));
+        let error = call("delete_item", json!({ "key": "LIFE-2" })).await;
+        assert_eq!(error.unwrap_err().1, "LIFE-2 not found");
     }
 
     #[tokio::test]
     async fn hierarchy_tools_build_and_change_the_tree() {
         let mcp = mcp().await;
-        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let call = async |name: &str, args: Value| mcp.call(name, life(name, args)).await;
         let error = async |name: &str, args: Value| call(name, args).await.unwrap_err().1;
-        call("create_goal", json!({ "name": "G" })).await.unwrap(); // G-1
+        call("create_goal", json!({ "name": "G" })).await.unwrap(); // LIFE-1
         let parent = call("create_task", json!({ "name": "Spring cleaning" }))
             .await
-            .unwrap(); // T-2
+            .unwrap(); // LIFE-2
         assert_eq!(parent["parent"], Value::Null);
         let child = call(
             "create_child",
-            json!({ "parent_key": "t-2", "name": "Wash the windows", "status": "todo" }),
+            json!({ "parent_key": "life-2", "name": "Wash the windows", "status": "todo" }),
         )
         .await
-        .unwrap(); // T-3
-        assert_eq!(child["parent"], json!({ "kind": "task", "key": "T-2" }));
+        .unwrap(); // LIFE-3
+        assert_eq!(child["parent"], json!({ "kind": "task", "key": "LIFE-2" }));
         call(
             "create_child",
-            json!({ "parent_key": "T-3", "name": "Buckets" }),
+            json!({ "parent_key": "LIFE-3", "name": "Buckets" }),
         )
         .await
-        .unwrap(); // T-4
+        .unwrap(); // LIFE-4
         call("create_task", json!({ "name": "Loose" }))
             .await
-            .unwrap(); // T-5
+            .unwrap(); // LIFE-5
         call(
             "create_routine",
-            json!({ "name": "Air out", "parent": "T-2" }),
+            json!({ "name": "Air out", "parent": "LIFE-2" }),
         )
         .await
-        .unwrap(); // R-6
+        .unwrap(); // LIFE-6
         call(
             "add_step",
-            json!({ "task_key": "T-3", "text": "Rinse", "status": "done" }),
+            json!({ "task_key": "LIFE-3", "text": "Rinse", "status": "done" }),
         )
         .await
         .unwrap();
         assert_eq!(
-            error("create_child", json!({ "parent_key": "R-6", "name": "X" })).await,
-            "R-6 is a routine, but parent needs a goal or task"
+            error(
+                "create_child",
+                json!({ "parent_key": "LIFE-6", "name": "X" })
+            )
+            .await,
+            "LIFE-6 is a routine, but parent needs a goal or task"
         );
         assert_eq!(
             error(
                 "create_child",
-                json!({ "parent_key": "T-2", "parent": "G-1", "name": "X" })
+                json!({ "parent_key": "LIFE-2", "parent": "LIFE-1", "name": "X" })
             )
             .await,
             "Unknown field parent; use parent_key"
         );
 
         let outline = call("get_outline", json!({ "steps": true })).await.unwrap();
-        let step = &call("get_item", json!({ "key": "T-3" })).await.unwrap()["steps"][0]["id"];
+        let step = &call("get_item", json!({ "key": "LIFE-3" })).await.unwrap()["steps"][0]["id"];
         assert_eq!(
             outline,
             json!(
-                "G-1 G [backlog]\nNo goal\n  T-2 Spring cleaning [backlog]\n    T-3 Wash the windows [todo]\n      T-4 Buckets [backlog]\n    R-6 Air out (every day) [building]\n  T-5 Loose [backlog]\n"
+                "Realm LIFE Life\nLIFE-1 G [backlog]\nNo goal\n  LIFE-2 Spring cleaning [backlog]\n    LIFE-3 Wash the windows [todo]\n      LIFE-4 Buckets [backlog]\n    LIFE-6 Air out (every day) [building]\n  LIFE-5 Loose [backlog]\n"
             )
         );
         let outline = call(
             "get_outline",
-            json!({ "steps": true, "include_done": true, "root": "T-3" }),
+            json!({ "steps": true, "include_done": true, "root": "LIFE-3" }),
         )
         .await
         .unwrap();
         assert_eq!(
             outline,
             json!(format!(
-                "T-3 Wash the windows [todo]\n  T-4 Buckets [backlog]\n  S {} Rinse [done]\n",
+                "LIFE-3 Wash the windows [todo]\n  LIFE-4 Buckets [backlog]\n  S {} Rinse [done]\n",
                 step.as_str().unwrap()
             ))
         );
-        let hierarchy = call("get_hierarchy", json!({ "key": "T-4" }))
+        let hierarchy = call("get_hierarchy", json!({ "key": "LIFE-4" }))
             .await
             .unwrap();
         assert_eq!(
             hierarchy,
             json!(
-                "T-2 Spring cleaning [backlog]\n  T-3 Wash the windows [todo]\n    T-4 Buckets [backlog]"
+                "LIFE-2 Spring cleaning [backlog]\n  LIFE-3 Wash the windows [todo]\n    LIFE-4 Buckets [backlog]"
             )
         );
-        // T-3: its done step plus T-4, empty, as one open unit. T-2 counts T-3's roll-up.
-        let item = call("get_item", json!({ "key": "T-2" })).await.unwrap();
+        // LIFE-3: its done step plus LIFE-4, empty, as one open unit. LIFE-2 counts LIFE-3's roll-up.
+        let item = call("get_item", json!({ "key": "LIFE-2" })).await.unwrap();
         assert_eq!(item["progress"], json!({ "done": 1, "total": 2 }));
-        assert_eq!(item["children"][0]["children"][0]["key"], "T-4");
+        assert_eq!(item["children"][0]["children"][0]["key"], "LIFE-4");
         let goals = call("list_goals", json!({})).await.unwrap();
         assert_eq!(goals["no_goal"].as_array().unwrap().len(), 1);
-        assert_eq!(goals["no_goal"][0]["key"], "T-2");
-        // T-3 is todo, so its backlog child shows; T-2's own backlog child T-3 isn't in backlog.
+        assert_eq!(goals["no_goal"][0]["key"], "LIFE-2");
+        // LIFE-3 is todo, so its backlog child shows; LIFE-2's own backlog child LIFE-3 isn't in backlog.
         let backlog = call("get_backlog", json!({})).await.unwrap();
         let keys = (backlog["general"].as_array().unwrap().iter())
             .map(|row| row["key"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
-        assert_eq!(keys, ["T-2", "T-4", "T-5"]);
+        assert_eq!(keys, ["LIFE-2", "LIFE-4", "LIFE-5"]);
 
         // attach_child applies the parent rules and refuses cycles, direct and indirect.
         let cycle = "A ticket cannot be its own ancestor";
         for (key, parent) in [
-            ("T-2", "T-2"),
-            ("T-2", "T-3"),
-            ("T-2", "T-4"),
-            ("T-3", "T-4"),
+            ("LIFE-2", "LIFE-2"),
+            ("LIFE-2", "LIFE-3"),
+            ("LIFE-2", "LIFE-4"),
+            ("LIFE-3", "LIFE-4"),
         ] {
             let args = json!({ "key": key, "parent_key": parent });
             assert_eq!(
@@ -1435,64 +1558,82 @@ mod tests {
             );
         }
         assert_eq!(
-            error("attach_child", json!({ "key": "G-1", "parent_key": "T-2" })).await,
-            "T-2 is a task, but parent needs a goal"
+            error(
+                "attach_child",
+                json!({ "key": "LIFE-1", "parent_key": "LIFE-2" })
+            )
+            .await,
+            "LIFE-2 is a task, but parent needs a goal"
         );
         assert_eq!(
-            error("attach_child", json!({ "key": "T-5", "parent_key": "R-6" })).await,
-            "R-6 is a routine, but parent needs a goal or task"
+            error(
+                "attach_child",
+                json!({ "key": "LIFE-5", "parent_key": "LIFE-6" })
+            )
+            .await,
+            "LIFE-6 is a routine, but parent needs a goal or task"
         );
         assert_eq!(
-            error("attach_child", json!({ "key": "T-5" })).await,
+            error("attach_child", json!({ "key": "LIFE-5" })).await,
             "parent_key is required"
         );
-        let moved = call("attach_child", json!({ "key": "t-2", "parent_key": "G-1" }))
+        let moved = call(
+            "attach_child",
+            json!({ "key": "life-2", "parent_key": "LIFE-1" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved["parent"], json!({ "kind": "goal", "key": "LIFE-1" }));
+        let moved = call(
+            "attach_child",
+            json!({ "key": "LIFE-6", "parent_key": "LIFE-5" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved["parent"], json!({ "kind": "task", "key": "LIFE-5" }));
+        call("create_goal", json!({ "name": "Sub", "parent": "LIFE-1" }))
             .await
-            .unwrap();
-        assert_eq!(moved["parent"], json!({ "kind": "goal", "key": "G-1" }));
-        let moved = call("attach_child", json!({ "key": "R-6", "parent_key": "T-5" }))
-            .await
-            .unwrap();
-        assert_eq!(moved["parent"], json!({ "kind": "task", "key": "T-5" }));
-        call("create_goal", json!({ "name": "Sub", "parent": "G-1" }))
-            .await
-            .unwrap(); // G-7
+            .unwrap(); // LIFE-7
         assert_eq!(
-            error("attach_child", json!({ "key": "G-1", "parent_key": "G-7" })).await,
+            error(
+                "attach_child",
+                json!({ "key": "LIFE-1", "parent_key": "LIFE-7" })
+            )
+            .await,
             cycle
         );
-        let item = call("get_item", json!({ "key": "T-4" })).await.unwrap();
+        let item = call("get_item", json!({ "key": "LIFE-4" })).await.unwrap();
         assert_eq!(
             (item["breadcrumb"].as_array().unwrap().iter())
                 .map(|c| c["key"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["G-1", "T-2", "T-3"]
+            ["LIFE-1", "LIFE-2", "LIFE-3"]
         );
 
         // detach_parent makes a ticket top-level; routines always keep a parent.
-        let detached = call("detach_parent", json!({ "key": "T-3" }))
+        let detached = call("detach_parent", json!({ "key": "LIFE-3" }))
             .await
             .unwrap();
         assert_eq!(detached["parent"], Value::Null);
-        let detached = call("detach_parent", json!({ "key": "G-7" }))
+        let detached = call("detach_parent", json!({ "key": "LIFE-7" }))
             .await
             .unwrap();
         assert_eq!(detached["parent"], Value::Null);
         assert_eq!(
-            error("detach_parent", json!({ "key": "R-6" })).await,
+            error("detach_parent", json!({ "key": "LIFE-6" })).await,
             "Routines need a parent; use attach_child to move one instead"
         );
         assert_eq!(
             error(
                 "detach_parent",
-                json!({ "key": "T-3", "parent_key": "G-1" })
+                json!({ "key": "LIFE-3", "parent_key": "LIFE-1" })
             )
             .await,
             "Unknown field parent_key"
         );
         assert_eq!(
-            error("delete_item", json!({ "key": "T-3" })).await,
-            "T-3 has 1 task; move or delete them first"
+            error("delete_item", json!({ "key": "LIFE-3" })).await,
+            "LIFE-3 has 1 task; move or delete them first"
         );
     }
 
@@ -1528,6 +1669,107 @@ mod tests {
                 },
                 "rail": [{ "week": [{ "from": "2026-12-07", "to": "2026-12-07", "value": "fail" }] }, { "week": [] }],
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn realms_round_trip_and_top_level_creates_need_one() {
+        let mcp = mcp().await;
+        let call = async |name: &str, args: Value| mcp.call(name, args).await;
+        let error = |result: Result<Value>| result.unwrap_err().1;
+
+        let realm = call(
+            "create_realm",
+            json!({ "prefix": "hmlb", "name": "HomeLab" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (realm["prefix"].as_str(), realm["color"].as_str()),
+            (Some("HMLB"), Some("blue"))
+        );
+        assert_eq!(
+            error(call("create_goal", json!({ "name": "G" })).await),
+            "realm is required for a ticket without a parent"
+        );
+        let goal = call("create_goal", json!({ "name": "Rack", "realm": "hmlb" }))
+            .await
+            .unwrap();
+        assert_eq!(goal["key"], "HMLB-1");
+        assert_eq!(
+            error(
+                call(
+                    "create_child",
+                    json!({ "parent_key": "HMLB-1", "name": "NAS", "realm": "LIFE" })
+                )
+                .await
+            ),
+            "Unknown field realm; a child takes its parent's realm"
+        );
+        let child = call(
+            "create_child",
+            json!({ "parent_key": "HMLB-1", "name": "NAS" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(child["key"], "HMLB-2");
+        let life = call("create_task", json!({ "name": "Loose", "realm": "LIFE" }))
+            .await
+            .unwrap();
+        assert_eq!(life["key"], "LIFE-1");
+        assert!(
+            error(
+                call(
+                    "attach_child",
+                    json!({ "parent_key": "HMLB-1", "key": "LIFE-1" })
+                )
+                .await
+            )
+            .ends_with("a parent and its child must be in the same realm")
+        );
+
+        let search = call("search_tasks", json!({ "q": "NAS", "realm": "HMLB" }))
+            .await
+            .unwrap();
+        assert_eq!(search.as_array().unwrap().len(), 1, "{search}");
+        let goals = call("list_goals", json!({ "realm": "LIFE" }))
+            .await
+            .unwrap();
+        assert!(!goals.to_string().contains("HMLB-1"), "{goals}");
+
+        let moved = call("update_goal", json!({ "key": "HMLB-1", "realm": "LIFE" }))
+            .await
+            .unwrap();
+        assert_eq!(moved["key"], "LIFE-2");
+        let comments = call("list_comments", json!({ "key": "LIFE-3" }))
+            .await
+            .unwrap();
+        assert_eq!(comments[0]["body"], "Migrated: HMLB-2 -> LIFE-3");
+
+        let renamed = call(
+            "update_realm",
+            json!({ "prefix": "HMLB", "new_prefix": "LAB", "name": "Lab", "position": 0 }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (renamed["prefix"].as_str(), renamed["position"].as_i64()),
+            (Some("LAB"), Some(0))
+        );
+        let realms = call("list_realms", json!({})).await.unwrap();
+        let prefixes = (realms.as_array().unwrap().iter())
+            .map(|r| r["prefix"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(prefixes, ["LAB", "LIFE"]);
+        assert_eq!(
+            call("delete_realm", json!({ "prefix": "lab" }))
+                .await
+                .unwrap(),
+            json!({ "prefix": "LAB", "deleted": true })
+        );
+        assert!(
+            error(call("create_realm", json!({ "prefix": "HMLB", "name": "Again" })).await)
+                .contains("retired")
         );
     }
 }

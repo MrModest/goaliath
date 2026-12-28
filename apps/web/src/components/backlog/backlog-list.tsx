@@ -18,10 +18,13 @@ import {
 import type { BacklogItem, Crumb, ItemKey, Uuid } from "@/lib/api-types"
 import { DropLine, type Edge } from "@/components/drag"
 import { ItemRowContent } from "@/components/item-row"
+import { RealmField, RealmPrefix } from "@/components/realms"
+import { useRealm } from "@/lib/realm"
 import { InlineName } from "./inline-name"
 import { useListMotion } from "@/lib/motion"
 
-export type List = { id: Uuid | null; name: string; items: BacklogItem[] }
+/** `realm` is a named list's realm; the general Backlog has none. */
+export type List = { id: Uuid | null; name: string; realm?: string; items: BacklogItem[] }
 export type GoalGroup = { goal: Crumb | undefined; items: BacklogItem[] }
 export const listKey = (id: List["id"]) => `list-${id ?? "general"}`
 export const sortKey = (id: List["id"]) => `sort-${listKey(id)}`
@@ -63,6 +66,7 @@ export function BacklogList({
 }) {
   const { setNodeRef } = useDroppable({ id: listKey(list.id) })
   const createTask = useCreateTask()
+  const currentRealm = useRealm()
   const [adding, setAdding] = useState(false)
   const [rows] = useListMotion()
   const destinations = lists.filter(({ id }) => id !== list.id)
@@ -88,6 +92,7 @@ export function BacklogList({
         ) : (
           <ListTitle id={list.id} name={list.name} />
         )}
+        {list.realm && !currentRealm && <RealmPrefix prefix={list.realm} />}
         <span className="text-xs text-muted-foreground">
           {list.items.length} {list.items.length === 1 ? "item" : "items"}
         </span>
@@ -113,11 +118,18 @@ export function BacklogList({
           <InlineName
             label="Task name"
             submitLabel="Add task"
-            onSave={(name) =>
-              createTask.mutateAsync({ name, parent: null, backlog_list_id: list.id })
+            onSave={(name, fields) =>
+              createTask.mutateAsync({
+                name,
+                parent: null,
+                backlog_list_id: list.id,
+                realm: list.realm ?? String(fields.get("realm")),
+              })
             }
             onClose={() => setAdding(false)}
-          />
+          >
+            {!list.realm && <RealmField className="w-auto py-1" />}
+          </InlineName>
         ) : (
           <Button
             size="sm"

@@ -129,46 +129,141 @@ pub fn new_id() -> String {
     Uuid::now_v7().to_string()
 }
 
-/// A ticket's key, such as `T-3`, built in SQL from the `type` and `number` of table alias `t`.
-/// The prefix comes from the type; the number is unique across all tickets (`key_sequences`).
+/// A ticket's key, such as `LIFE-3`, built in SQL from the realm prefix and `number` of table
+/// alias `t`. Numbers are unique within a realm (`key_sequences`).
 pub fn key_sql(t: &str) -> String {
-    format!(
-        "(CASE {t}.type WHEN 'goal' THEN 'G' WHEN 'task' THEN 'T' WHEN 'routine' THEN 'R' END || '-' || {t}.number)"
-    )
+    format!("((SELECT prefix FROM realms WHERE id = {t}.realm_id) || '-' || {t}.number)")
 }
 
-/// The number in a key: `G`, `T` or `R` in any case, `-`, then digits. The prefix is not
-/// checked against the ticket's type, because the number alone is unique.
-pub fn key_number(text: &str) -> Option<i64> {
+/// The type prefixes of keys before realms. They can never be a realm prefix, so an old key
+/// such as `T-31` always fails.
+pub const RETIRED_TYPE_PREFIXES: &[&str] = &["G", "T", "R", "P"];
+
+/// Whether `prefix` has the shape of a realm prefix: 1 to 10 letters A to Z.
+pub fn prefix_shape(prefix: &str) -> bool {
+    (1..=10).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// The uppercase prefix and the number of a key such as `life-31`: 1 to 10 ASCII letters, `-`,
+/// then a positive decimal number without leading zeros. The prefix is not checked here.
+pub fn parse_key(text: &str) -> Option<(String, i64)> {
     let (prefix, digits) = text.split_once('-')?;
-    let valid = matches!(prefix, "G" | "T" | "R" | "g" | "t" | "r")
+    let prefix = prefix.to_ascii_uppercase();
+    let valid = prefix_shape(&prefix)
+        && !digits.starts_with('0')
         && !digits.is_empty()
         && digits.bytes().all(|b| b.is_ascii_digit());
-    valid.then(|| digits.parse().ok()).flatten()
+    Some((prefix, digits.parse().ok().filter(|_| valid)?))
+}
+
+/// A realm id by prefix (any case), or 404.
+pub async fn realm_id(conn: &mut SqliteConnection, prefix: &str) -> Result<String> {
+    let prefix = prefix.trim().to_ascii_uppercase();
+    sqlx::query_scalar("SELECT id FROM realms WHERE prefix = ?")
+        .bind(&prefix)
+        .fetch_optional(conn)
+        .await?
+        .ok_or_else(|| Error::missing(&format!("realm {prefix}")))
+}
+
+/// The realm id of an optional prefix filter; None means every realm.
+pub async fn realm_filter(
+    conn: &mut SqliteConnection,
+    prefix: Option<&str>,
+) -> Result<Option<String>> {
+    match prefix.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(prefix) => realm_id(conn, prefix).await.map(Some),
+        None => Ok(None),
+    }
 }
 
 /// A ticket inside the server: its kind and UUID. The API names it by key instead.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Debug)]
 pub struct TicketRef {
     pub kind: Kind,
     pub id: String,
+    /// The key it was found by, when it was: a write re-checks it in its own transaction
+    /// (see `recheck`), since a realm move may give the ticket a new key in between.
+    pub key: Option<String>,
 }
 
-/// The ticket a key such as `t-3` names, whatever its prefix says.
+impl TicketRef {
+    pub fn new(kind: Kind, id: impl Into<String>) -> Self {
+        Self {
+            kind,
+            id: id.into(),
+            key: None,
+        }
+    }
+}
+
+impl PartialEq for TicketRef {
+    fn eq(&self, other: &Self) -> bool {
+        (self.kind, &self.id) == (other.kind, &other.id)
+    }
+}
+
+impl Eq for TicketRef {}
+
+impl std::hash::Hash for TicketRef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (self.kind, &self.id).hash(state)
+    }
+}
+
+/// Checks, inside a write's transaction, that the key `ticket` was found by still names it.
+/// Keys are resolved before the transaction starts, so a realm move or prefix change can
+/// commit in between; the old key then finds nothing and the write is refused with 404,
+/// rather than landing on the moved ticket under its new key.
+pub async fn recheck(conn: &mut SqliteConnection, ticket: &TicketRef) -> Result<()> {
+    let Some(key) = &ticket.key else {
+        return Ok(());
+    };
+    match find_key(conn, key).await {
+        Ok(found) if found.id == ticket.id => Ok(()),
+        Ok(_) => Err(Error::missing(key)),
+        Err(error) if error.0 == StatusCode::BAD_REQUEST => Err(Error::missing(key)),
+        Err(error) => Err(error),
+    }
+}
+
+/// The ticket a key such as `life-3` names: its realm prefix (any case) and number together.
+/// A malformed key, an old type prefix (G, T, R, P) or a prefix no realm has now is a 400; a
+/// realm's unused number is a 404.
 pub async fn find_key(conn: &mut SqliteConnection, key: &str) -> Result<TicketRef> {
     let key = key.trim();
-    let number = key_number(key).ok_or_else(|| {
+    let (prefix, number) = parse_key(key).ok_or_else(|| {
         Error::invalid(format!(
-            "Invalid key '{key}'; expected a prefix and a number such as G-1, T-2 or R-3"
+            "Invalid key '{key}'; expected a realm prefix and a number such as LIFE-12"
         ))
     })?;
-    let (kind, id) =
-        sqlx::query_as::<_, (Kind, String)>("SELECT type, id FROM tickets WHERE number = ?")
-            .bind(number)
-            .fetch_optional(conn)
-            .await?
-            .ok_or_else(|| Error::missing(&key.to_uppercase()))?;
-    Ok(TicketRef { kind, id })
+    if RETIRED_TYPE_PREFIXES.contains(&prefix.as_str()) {
+        return Err(Error::invalid(format!(
+            "Invalid key '{key}': keys start with a realm prefix such as LIFE-{number}; G-, T-, R- and P- keys are retired"
+        )));
+    }
+    let found = sqlx::query_as::<_, (Kind, String)>(
+        "SELECT t.type, t.id FROM tickets t JOIN realms r ON r.id = t.realm_id
+         WHERE r.prefix = ? AND t.number = ?",
+    )
+    .bind(&prefix)
+    .bind(number)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((kind, id)) = found {
+        let key = Some(format!("{prefix}-{number}"));
+        return Ok(TicketRef { kind, id, key });
+    }
+    let realm: Option<i64> = sqlx::query_scalar("SELECT 1 FROM realms WHERE prefix = ?")
+        .bind(&prefix)
+        .fetch_optional(conn)
+        .await?;
+    Err(match realm {
+        Some(_) => Error::missing(&format!("{prefix}-{number}")),
+        None => Error::invalid(format!(
+            "Invalid key '{key}': no realm has the prefix {prefix}"
+        )),
+    })
 }
 
 /// The ticket `key` names, if its type (not its prefix) is one of `allowed`. `what` names the
@@ -217,10 +312,7 @@ pub struct Parent {
 
 impl Parent {
     pub fn get(&self) -> Option<TicketRef> {
-        Some(TicketRef {
-            kind: self.parent_kind?,
-            id: self.parent_id.clone()?,
-        })
+        Some(TicketRef::new(self.parent_kind?, self.parent_id.clone()?))
     }
 }
 
@@ -240,8 +332,10 @@ pub struct Ticket {
     pub id: String,
     pub kind: Kind,
     pub key: String,
+    /// The realm's prefix; `realm_id` is its UUID.
+    pub realm: String,
     #[serde(skip)]
-    pub number: i64,
+    pub realm_id: String,
     pub name: String,
     pub description: String,
     pub status: String,
@@ -262,10 +356,7 @@ pub struct Ticket {
 
 impl Ticket {
     pub fn reference(&self) -> TicketRef {
-        TicketRef {
-            kind: self.kind,
-            id: self.id.clone(),
-        }
+        TicketRef::new(self.kind, &self.id)
     }
 }
 
@@ -330,7 +421,8 @@ static TICKET_SELECT: LazyLock<String> = LazyLock::new(|| {
         )
     };
     format!(
-        "SELECT t.id, t.type AS kind, t.number, {} AS key, t.name, t.description, t.status,
+        "SELECT t.id, t.type AS kind, t.number, {} AS key, t.realm_id,
+             (SELECT prefix FROM realms WHERE id = t.realm_id) AS realm, t.name, t.description, t.status,
              t.parent_id, p.type AS parent_kind, {} AS parent_key, t.position, t.deadline,
              t.pinned, t.pinned_at, t.created_at, t.updated_at, {} AS labels, {} AS spaces,
              s.weekdays, s.every_n_weeks, s.anchor_date, s.time
@@ -385,7 +477,13 @@ pub struct BacklogList {
     pub id: String,
     name: String,
     position: i64,
+    /// The realm's prefix.
+    realm: String,
 }
+
+/// Every backlog list column, with the realm's prefix as `realm`. Filter on `l`.
+pub const BACKLOG_LIST_SELECT: &str = "SELECT l.id, l.name, l.position,
+    (SELECT prefix FROM realms WHERE id = l.realm_id) AS realm FROM backlog_lists l";
 
 #[derive(FromRow, Serialize)]
 pub struct Comment {
@@ -470,6 +568,20 @@ UNION ALL SELECT 'tick', rowid, row_number() OVER (ORDER BY ticked_at, routine_i
     tx.commit().await
 }
 
+/// Life's id for 0013, which creates the realm. The table stays on this connection; 0013 drops it.
+async fn prepare_default_realm(
+    conn: &mut SqliteConnection,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("CREATE TEMP TABLE realm_seed (id TEXT NOT NULL)")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("INSERT INTO temp.realm_seed (id) VALUES (?)")
+        .bind(new_id())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 async fn run_migrations(
     pool: &SqlitePool,
     migrator: &Migrator,
@@ -480,26 +592,37 @@ async fn run_migrations(
         .execute(&mut *conn)
         .await?;
     let result = async {
-        if migrator.version_exists(11) {
+        // Migrations that need ids from Rust: run everything before them, then prepare the ids.
+        for version in [11, 13] {
+            if !migrator.version_exists(version) {
+                continue;
+            }
             conn.ensure_migrations_table().await?;
             let applied = conn.list_applied_migrations().await?;
-            if !applied.iter().any(|migration| migration.version == 11) {
-                let before_tickets = Migrator {
-                    migrations: migrator
-                        .iter()
-                        .filter(|m| m.version < 11)
-                        .cloned()
-                        .collect(),
-                    ..Migrator::DEFAULT
-                };
-                before_tickets.run(&mut *conn).await?;
-                prepare_ticket_ids(&mut conn).await?;
+            if applied.iter().any(|migration| migration.version == version) {
+                continue;
+            }
+            let before = Migrator {
+                migrations: migrator
+                    .iter()
+                    .filter(|m| m.version < version)
+                    .cloned()
+                    .collect(),
+                ..Migrator::DEFAULT
+            };
+            before.run(&mut *conn).await?;
+            match version {
+                11 => prepare_ticket_ids(&mut conn).await?,
+                _ => prepare_default_realm(&mut conn).await?,
             }
         }
         migrator.run(&mut *conn).await
     }
     .await;
     sqlx::query("DROP TABLE IF EXISTS temp.id_map")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DROP TABLE IF EXISTS temp.realm_seed")
         .execute(&mut *conn)
         .await?;
     sqlx::query("PRAGMA foreign_keys = ON")
@@ -541,6 +664,7 @@ pub async fn entity(conn: &mut SqliteConnection, kind: Kind, id: &str) -> Result
     }
     let sql = match kind {
         Kind::Step => format!("{} WHERE id = ?", *STEP_SELECT),
+        Kind::BacklogList => format!("{BACKLOG_LIST_SELECT} WHERE l.id = ?"),
         _ => format!("SELECT * FROM {} WHERE id = ?", kind.table()),
     };
     macro_rules! read {
@@ -588,6 +712,7 @@ pub fn open(status: &str) -> bool {
 pub struct BacklogMember {
     pub kind: Kind,
     pub id: String,
+    pub realm_id: String,
     pub list_id: Option<String>,
     pub nested: bool,
 }
@@ -596,8 +721,8 @@ pub struct BacklogMember {
 /// general backlog and sorts last. `nested` marks a task whose parent task is in backlog too: the
 /// Backlog shows only the parent's row, but the child keeps its list and position.
 pub async fn backlog_members(conn: &mut SqliteConnection) -> Result<Vec<BacklogMember>> {
-    let rows = sqlx::query_as::<_, (Kind, String, Option<String>, bool)>(
-        "SELECT t.type, t.id, e.list_id, EXISTS (
+    let rows = sqlx::query_as::<_, (Kind, String, String, Option<String>, bool)>(
+        "SELECT t.type, t.id, t.realm_id, e.list_id, EXISTS (
              SELECT 1 FROM tickets p WHERE p.id = t.parent_id AND p.type = 'task' AND p.status = 'backlog'
          ) FROM tickets t
          LEFT JOIN backlog_entries e ON e.ticket_id = t.id
@@ -608,9 +733,10 @@ pub async fn backlog_members(conn: &mut SqliteConnection) -> Result<Vec<BacklogM
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(kind, id, list_id, nested)| BacklogMember {
+        .map(|(kind, id, realm_id, list_id, nested)| BacklogMember {
             kind,
             id,
+            realm_id,
             list_id,
             nested,
         })
@@ -712,9 +838,17 @@ fn rollups(
 
 impl Data {
     pub async fn load(conn: &mut SqliteConnection) -> Result<Self> {
+        Self::load_in(conn, None).await
+    }
+
+    /// Only the tickets of the realm with UUID `realm`, when given. Trees never cross realms, so
+    /// every ancestor and child of a loaded ticket is loaded too.
+    pub async fn load_in(conn: &mut SqliteConnection, realm: Option<&str>) -> Result<Self> {
         let (mut goals, mut tasks) = (BTreeMap::new(), BTreeMap::new());
         let mut routines = BTreeMap::new();
-        for row in sqlx::query_as::<_, TicketRow>(&TICKET_SELECT)
+        let sql = format!("{} WHERE ?1 IS NULL OR t.realm_id = ?1", *TICKET_SELECT);
+        for row in sqlx::query_as::<_, TicketRow>(&sql)
+            .bind(realm)
             .fetch_all(&mut *conn)
             .await?
         {
@@ -954,40 +1088,71 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn find_key_takes_any_prefix_and_case() {
+    async fn keys_are_a_realm_prefix_and_a_number_from_the_realms_sequence() {
         let pool = pool_at(i64::MAX).await;
-        let goal = crate::writes::create(&pool, Kind::Goal, json!({ "name": "Goal" }))
+        let create = async |kind, data| crate::writes::create(&pool, kind, data).await.unwrap();
+        let goal = create(Kind::Goal, json!({ "name": "Goal", "realm": "life" })).await;
+        let routine = create(Kind::Routine, json!({ "name": "R", "parent": goal["key"] })).await;
+        crate::realms::create(&pool, json!({ "prefix": "hmlb", "name": "HomeLab" }))
             .await
             .unwrap();
-        let routine = crate::writes::create(
-            &pool,
-            Kind::Routine,
-            json!({ "name": "Routine", "parent": goal["key"] }),
-        )
-        .await
-        .unwrap();
+        let other = create(Kind::Task, json!({ "name": "Other", "realm": "HMLB" })).await;
+        let task = create(Kind::Task, json!({ "name": "T", "realm": "LIFE" })).await;
+        // Goals, tasks and routines share their realm's sequence; each realm counts from 1.
+        let keys = [&goal, &routine, &other, &task].map(|t| t["key"].as_str().unwrap());
+        assert_eq!(keys, ["LIFE-1", "LIFE-2", "HMLB-1", "LIFE-3"]);
         assert_eq!(
-            (&goal["key"], &routine["key"]),
-            (&json!("G-1"), &json!("R-2"))
+            (&goal["realm"], &other["realm"]),
+            (&json!("LIFE"), &json!("HMLB"))
         );
+
         let mut conn = pool.acquire().await.unwrap();
-        for key in [" r-2 ", "T-2", "g-2"] {
-            assert_eq!(find_key(&mut conn, key).await.unwrap().kind, Kind::Routine);
+        let mut find = async |key: &str| find_key(&mut conn, key).await;
+        assert_eq!(find(" life-2 ").await.unwrap().kind, Kind::Routine);
+        assert_eq!(find("Hmlb-1").await.unwrap().kind, Kind::Task);
+        assert_eq!(find("LIFE-1").await.unwrap().kind, Kind::Goal);
+        let error = find("LIFE-7").await.unwrap_err();
+        assert_eq!(
+            (error.0, error.1.as_str()),
+            (StatusCode::NOT_FOUND, "LIFE-7 not found")
+        );
+        for retired in ["G-1", "t-2", "R-2", "P-1"] {
+            let error = find(retired).await.unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST, "{retired}");
+            assert!(error.1.contains("retired"), "{}", error.1);
         }
+        for invalid in [
+            "LIFE7",
+            "LIFE-0",
+            "LIFE-01",
+            "LIFE--1",
+            "-1",
+            "LIFE-",
+            "ABCDEFGHIJK-1",
+            "LIFE-1x",
+        ] {
+            let error = find(invalid).await.unwrap_err();
+            assert_eq!(
+                error.1,
+                format!(
+                    "Invalid key '{invalid}'; expected a realm prefix and a number such as LIFE-12"
+                )
+            );
+        }
+        let error = find("XYZ-1").await.unwrap_err();
         assert_eq!(
-            find_key(&mut conn, "T-7").await.unwrap_err().1,
-            "T-7 not found"
+            (error.0, error.1.as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                "Invalid key 'XYZ-1': no realm has the prefix XYZ"
+            )
         );
         assert_eq!(
-            find_key(&mut conn, "T7").await.unwrap_err().1,
-            "Invalid key 'T7'; expected a prefix and a number such as G-1, T-2 or R-3"
-        );
-        assert_eq!(
-            resolve(&mut conn, "R-2", "update_task", &[Kind::Task])
+            resolve(&mut conn, "LIFE-2", "update_task", &[Kind::Task])
                 .await
                 .unwrap_err()
                 .1,
-            "R-2 is a routine, but update_task needs a task"
+            "LIFE-2 is a routine, but update_task needs a task"
         );
     }
 
@@ -1329,18 +1494,19 @@ mod tests {
         // After 0012 (the three projects take 15 to 17), Focus still renders with a parentless
         // routine, and numbers are never reused.
         migrate(&pool).await.unwrap();
-        crate::pages::focus(&pool, None, false, false)
+        crate::pages::focus(&pool, None, false, false, None)
             .await
             .unwrap();
-        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
+        let new = |name| json!({ "name": name, "realm": "LIFE" });
+        let task = crate::writes::create(&pool, Kind::Task, new("New"))
             .await
             .unwrap();
-        assert_eq!(task["key"], "T-18");
+        assert_eq!(task["key"], "LIFE-18");
         run(&pool, &["DELETE FROM tickets WHERE number = 18"]).await;
-        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "Next" }))
+        let task = crate::writes::create(&pool, Kind::Task, new("Next"))
             .await
             .unwrap();
-        assert_eq!(task["key"], "T-19");
+        assert_eq!(task["key"], "LIFE-19");
     }
 
     #[tokio::test]
@@ -1386,12 +1552,12 @@ mod tests {
         assert_eq!(violations(&pool).await, 0);
         let mut conn = pool.acquire().await.unwrap();
         assert_eq!(
-            find_key(&mut conn, "T-13").await.unwrap().id,
+            find_key(&mut conn, "LIFE-13").await.unwrap().id,
             "project-proxy"
         );
         assert_eq!(
-            find_key(&mut conn, "T-2").await.unwrap_err().1,
-            "T-2 not found"
+            find_key(&mut conn, "LIFE-2").await.unwrap_err().1,
+            "LIFE-2 not found"
         );
         let error = find_key(&mut conn, "P-2").await.unwrap_err();
         assert_eq!(
@@ -1408,49 +1574,53 @@ mod tests {
             crate::pages::detail(&pool, &ticket).await.unwrap()
         };
         let progress = async |key: &str| detail(key).await["progress"].clone();
-        // T-14 Certificates: T-4 with one of two steps done. T-13 Proxy adds T-5, done and empty.
-        assert_eq!(progress("T-4").await, json!({ "done": 1, "total": 2 }));
-        assert_eq!(progress("T-14").await, json!({ "done": 1, "total": 2 }));
-        assert_eq!(progress("T-13").await, json!({ "done": 2, "total": 3 }));
-        assert_eq!(progress("G-1").await, json!({ "done": 2, "total": 3 }));
-        let proxy = detail("T-13").await;
+        // LIFE-14 Certificates: LIFE-4 with one of two steps done. LIFE-13 Proxy adds LIFE-5, done and empty.
+        assert_eq!(progress("LIFE-4").await, json!({ "done": 1, "total": 2 }));
+        assert_eq!(progress("LIFE-14").await, json!({ "done": 1, "total": 2 }));
+        assert_eq!(progress("LIFE-13").await, json!({ "done": 2, "total": 3 }));
+        assert_eq!(progress("LIFE-1").await, json!({ "done": 2, "total": 3 }));
+        let proxy = detail("LIFE-13").await;
         let children = |item: &Value| {
             (item["children"].as_array().unwrap().iter())
                 .map(|c| c["key"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(children(&proxy), ["T-14", "T-5", "R-6"]);
-        assert_eq!(children(&proxy["children"][0]), ["T-4"]);
-        assert_eq!(proxy["breadcrumb"][0]["key"], "G-1");
+        assert_eq!(children(&proxy), ["LIFE-14", "LIFE-5", "LIFE-6"]);
+        assert_eq!(children(&proxy["children"][0]), ["LIFE-4"]);
+        assert_eq!(proxy["breadcrumb"][0]["key"], "LIFE-1");
         assert_eq!(proxy["labels"], json!(["infra"]));
-        assert_eq!(proxy["links"][0]["item"]["key"], "T-4");
+        assert_eq!(proxy["links"][0]["item"]["key"], "LIFE-4");
         assert_eq!(
-            detail("R-6").await["parent"],
-            json!({ "kind": "task", "key": "T-13" })
+            detail("LIFE-6").await["parent"],
+            json!({ "kind": "task", "key": "LIFE-13" })
         );
-        assert_eq!(detail("T-4").await["effective_spaces"], json!(["homelab"]));
+        assert_eq!(
+            detail("LIFE-4").await["effective_spaces"],
+            json!(["homelab"])
+        );
 
         // The pinned project is a Board card; the nested backlog task hides behind its parent.
-        let board = crate::pages::board(&pool, true, &Default::default(), None)
+        let board = crate::pages::board(&pool, true, &Default::default(), None, None)
             .await
             .unwrap();
-        assert_eq!(board["columns"][1]["items"][0]["task"]["key"], "T-13");
-        let backlog = crate::pages::backlog(&pool, None).await.unwrap();
+        assert_eq!(board["columns"][1]["items"][0]["task"]["key"], "LIFE-13");
+        let backlog = crate::pages::backlog(&pool, None, None).await.unwrap();
         assert_eq!(backlog["lists"][0]["items"].as_array().unwrap().len(), 1);
-        assert_eq!(backlog["lists"][0]["items"][0]["key"], "T-15");
+        assert_eq!(backlog["lists"][0]["items"][0]["key"], "LIFE-15");
         let general = (backlog["general"].as_array().unwrap().iter())
             .map(|row| row["key"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
-        assert_eq!(general, ["T-16", "T-10"]);
-        let goals = crate::pages::goals(&pool).await.unwrap();
+        assert_eq!(general, ["LIFE-16", "LIFE-10"]);
+        let goals = crate::pages::goals(&pool, None).await.unwrap();
         assert_eq!(goals["no_goal"].as_array().unwrap().len(), 1);
-        assert_eq!(goals["no_goal"][0]["key"], "T-15");
+        assert_eq!(goals["no_goal"][0]["key"], "LIFE-15");
 
         // New numbers continue above every old and new one, and a second run changes nothing.
-        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
-            .await
-            .unwrap();
-        assert_eq!(task["key"], "T-17");
+        let task =
+            crate::writes::create(&pool, Kind::Task, json!({ "name": "New", "realm": "LIFE" }))
+                .await
+                .unwrap();
+        assert_eq!(task["key"], "LIFE-17");
         run(&pool, &["DELETE FROM tickets WHERE number = 17"]).await;
         migrate(&pool).await.unwrap();
         assert_eq!(facts(&pool, script).await, after);
@@ -1473,14 +1643,171 @@ mod tests {
         .await;
         migrate(&pool).await.unwrap();
 
-        let board = crate::pages::board(&pool, true, &Default::default(), None)
+        let board = crate::pages::board(&pool, true, &Default::default(), None, None)
             .await
             .unwrap();
-        assert_eq!(board["columns"][3]["items"][0]["task"]["key"], "T-26");
-        let task = crate::writes::create(&pool, Kind::Task, json!({ "name": "New" }))
+        assert_eq!(board["columns"][3]["items"][0]["task"]["key"], "LIFE-26");
+        let task =
+            crate::writes::create(&pool, Kind::Task, json!({ "name": "New", "realm": "LIFE" }))
+                .await
+                .unwrap();
+        assert_eq!(task["key"], "LIFE-30");
+    }
+
+    #[tokio::test]
+    async fn realms_migration_moves_everything_into_life_and_keeps_every_number() {
+        let pool = pool_at(12).await;
+        sqlx::raw_sql(include_str!("../tests/fixtures/0012_realms.sql"))
+            .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(task["key"], "T-30");
+        let script = include_str!("../tests/fixtures/0013_facts.sql");
+        let before = facts(&pool, script).await;
+        assert_eq!(
+            before.iter().filter(|l| l.starts_with("ticket|")).count(),
+            7
+        );
+        migrate(&pool).await.unwrap();
+        // Ids, numbers, relationships and text don't change, old keys in text included.
+        assert_eq!(facts(&pool, script).await, before);
+        assert_eq!(violations(&pool).await, 0);
+
+        let realms = crate::realms::list(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(realms.len(), 1);
+        let life = &realms[0];
+        assert_eq!(
+            (
+                &*life.prefix,
+                &*life.name,
+                &*life.color,
+                life.position,
+                life.ticket_count
+            ),
+            ("LIFE", "Life", "lavender", 0, 7)
+        );
+        assert_eq!(Uuid::parse_str(&life.id).unwrap().get_version_num(), 7);
+        let count = async |sql: &str| -> i64 {
+            sqlx::query_scalar(sql)
+                .bind(&life.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            count("SELECT count(*) FROM tickets WHERE realm_id <> ?").await,
+            0
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM backlog_lists WHERE realm_id = ?").await,
+            2
+        );
+        // The sequence keeps its high-water mark above the deleted numbers.
+        assert_eq!(
+            count("SELECT last_number FROM key_sequences WHERE realm = ?").await,
+            11
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM key_sequences WHERE realm <> ?").await,
+            0
+        );
+
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(find_key(&mut conn, "LIFE-3").await.unwrap().id, "task-beds");
+        assert_eq!(
+            find_key(&mut conn, "life-5").await.unwrap().kind,
+            Kind::Routine
+        );
+        assert_eq!(
+            find_key(&mut conn, "LIFE-6").await.unwrap_err().0,
+            StatusCode::NOT_FOUND
+        );
+        for old in ["T-3", "G-1", "R-5"] {
+            assert_eq!(
+                find_key(&mut conn, old).await.unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        drop(conn);
+        let beds = crate::pages::detail(&pool, &TicketRef::new(Kind::Task, "task-beds"))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&beds["key"], &beds["realm"], &beds["parent"]["key"]),
+            (&json!("LIFE-3"), &json!("LIFE"), &json!("LIFE-2"))
+        );
+        assert_eq!(beds["links"][0]["item"]["key"], "LIFE-4");
+        let backlog = crate::pages::backlog(&pool, None, Some("LIFE"))
+            .await
+            .unwrap();
+        assert_eq!(backlog["lists"][0]["realm"], "LIFE");
+        assert_eq!(backlog["lists"][0]["items"][0]["key"], "LIFE-7");
+
+        // New tickets take Life's next number; inserts must name a realm.
+        let task =
+            crate::writes::create(&pool, Kind::Task, json!({ "name": "New", "realm": "LIFE" }))
+                .await
+                .unwrap();
+        assert_eq!(task["key"], "LIFE-12");
+        assert!(
+            sqlx::query(
+                "INSERT INTO tickets (id, type, name, status) VALUES ('x', 'task', 'x', 'todo')"
+            )
+            .execute(&pool)
+            .await
+            .is_err(),
+            "the '' default names no realm"
+        );
+        // A second run changes nothing.
+        migrate(&pool).await.unwrap();
+        assert_eq!(
+            crate::realms::list(&mut pool.acquire().await.unwrap())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_database_starts_with_life_and_the_schema_guards_prefixes() {
+        let pool = pool_at(i64::MAX).await;
+        let realms = crate::realms::list(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            realms.iter().map(|r| &*r.prefix).collect::<Vec<_>>(),
+            ["LIFE"]
+        );
+        let task = crate::writes::create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "First", "realm": "LIFE" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(task["key"], "LIFE-1");
+        let insert = async |prefix: &str| {
+            sqlx::query("INSERT INTO realms (id, prefix, name, color) VALUES (?, ?, 'x', 'blue')")
+                .bind(new_id())
+                .bind(prefix)
+                .execute(&pool)
+                .await
+        };
+        for bad in ["T", "G", "life", "TOOLONGPREFIX", "", "A1", "LIFE"] {
+            assert!(insert(bad).await.is_err(), "{bad}");
+        }
+        insert("WORK").await.unwrap();
+        run(
+            &pool,
+            &["UPDATE realms SET prefix = 'JOB' WHERE prefix = 'WORK'"],
+        )
+        .await;
+        // The old prefix is retired by the schema too.
+        assert!(insert("WORK").await.is_err());
+        run(&pool, &["DELETE FROM realms WHERE prefix = 'JOB'"]).await;
+        assert!(insert("JOB").await.is_err());
     }
 
     #[tokio::test]

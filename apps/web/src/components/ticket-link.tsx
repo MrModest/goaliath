@@ -23,7 +23,7 @@ export function TicketLink({
 }
 
 /**
- * The loaded ticket when it is of the route's kind. Otherwise, such as `/tasks/G-14` (a key's
+ * The loaded ticket when it is of the route's kind. Otherwise, such as `/tasks/LIFE-14` (a key's
  * prefix doesn't decide its type), redirects to the ticket's own route and returns undefined.
  */
 export function useTicketRoute<T extends ItemRef>(kind: TicketKind, ticket: T | undefined): T | undefined {

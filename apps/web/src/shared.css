@@ -651,7 +651,7 @@ dialog {
 .detail-title:hover {
   background: var(--control-hover);
 }
-/* Jira-style item key ("T-3"): small, muted, never wraps. */
+/* Jira-style item key ("LIFE-3"): small, muted, never wraps. */
 .item-key {
   flex-shrink: 0;
   color: var(--muted-foreground);

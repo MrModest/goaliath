@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { Button } from "@workspace/ui/components/button"
 
 export function InlineName({
@@ -7,12 +7,16 @@ export function InlineName({
   submitLabel,
   onSave,
   onClose,
+  children,
 }: {
   label: string
   value?: string
   submitLabel: string
-  onSave: (name: string) => Promise<unknown>
+  /** Gets the form's other fields too, such as `children`'s inputs. */
+  onSave: (name: string, fields: FormData) => Promise<unknown>
   onClose: () => void
+  /** More fields, shown after the name. */
+  children?: ReactNode
 }) {
   const [name, setName] = useState(value)
   const [saving, setSaving] = useState(false)
@@ -27,7 +31,7 @@ export function InlineName({
         setSaving(true)
         setError("")
         try {
-          await onSave(name.trim())
+          await onSave(name.trim(), new FormData(event.currentTarget))
           onClose()
         } catch (error) {
           setError(error instanceof Error ? error.message : "Could not save")
@@ -47,6 +51,7 @@ export function InlineName({
         }}
         className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-sm"
       />
+      {children}
       <Button size="sm" type="submit" disabled={!name.trim() || saving}>
         {submitLabel}
       </Button>
