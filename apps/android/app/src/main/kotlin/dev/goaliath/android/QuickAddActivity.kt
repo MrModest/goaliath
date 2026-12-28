@@ -74,6 +74,10 @@ class QuickAddActivity : ComponentActivity() {
         val keyboard = LocalSoftwareKeyboardController.current
         var name by rememberSaveable { mutableStateOf("") }
         var base by remember { mutableStateOf<String?>(null) }
+        var topLevel by rememberSaveable { mutableStateOf(false) }
+        var realm by remember { mutableStateOf<String?>(null) }
+        var chosenRealm by rememberSaveable { mutableStateOf<String?>(null) }
+        var realms by remember { mutableStateOf(emptyList<RealmOption>()) }
         var task by remember { mutableStateOf<TaskOption?>(null) }
         var focusTasks by remember { mutableStateOf(emptyList<TaskOption>()) }
         var environments by remember { mutableStateOf(emptyList<Environment>()) }
@@ -92,19 +96,27 @@ class QuickAddActivity : ComponentActivity() {
                 val id = runCatching { GlanceAppWidgetManager(this@QuickAddActivity).getGlanceIdBy(widgetId) }.getOrNull()
                 val prefs = id?.let { getAppWidgetState(this@QuickAddActivity, PreferencesGlanceStateDefinition, it) }
                 val matchingPrefs = prefs?.takeIf { it[WidgetKeys.baseUrl] == url }
-                val current = cachedOrFetch<Focus>(matchingPrefs?.get(WidgetKeys.focus)) {
-                    request(url, "GET", "/api/focus")
+                realms = json.decodeFromString(request(url, "GET", "/api/realms"))
+                val storedRealm = matchingPrefs?.get(WidgetKeys.realm)
+                realm = availableRealm(storedRealm, realms)
+                if (storedRealm != null && realm == null) {
+                    scheduleRefresh(this@QuickAddActivity, now = true)
+                    error = "The widget’s realm is unavailable. Showing all realms."
                 }
+                val current = parseFocus(request(url, "GET", focusPath(matchingPrefs?.get(WidgetKeys.env), realm)))
                 focusTasks = (current.due + current.pinned)
                     .filter { it.steps.isNotEmpty() }
                     .map { TaskOption(it.task.key, it.task.name) }
                     .distinctBy { it.key }
                 val lastKey = loadQuickTask(this@QuickAddActivity, url)
-                val lastTask = focusTasks.firstOrNull { it.key == lastKey } ?: lastKey?.let {
+                val lastTask = focusTasks.firstOrNull { it.key == lastKey } ?: lastKey?.takeIf { realm == null || it.substringBefore('-') == realm }?.let {
                     try {
                         val detail = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tickets/$it"))
                         TaskOption(detail.key, detail.name, detail.breadcrumb)
-                    } catch (_: ApiException) {
+                    } catch (e: ApiException) {
+                        if (!e.unresolvedKey) throw e
+                        clearQuickTask(this@QuickAddActivity, url, it)
+                        invalidateFocus(this@QuickAddActivity)
                         null
                     }
                 }
@@ -128,11 +140,14 @@ class QuickAddActivity : ComponentActivity() {
             }
         }
 
-        val canSend = loaded && !sending && name.isNotBlank() && task != null && base != null
+        val createRealm = realm ?: availableRealm(chosenRealm, realms)
+        val canSend = loaded && !sending && name.isNotBlank() && base != null &&
+            (if (topLevel) createRealm != null else task != null)
         fun submit() {
             if (!canSend || sending) return
             val url = base ?: return
-            val parent = task ?: return
+            val parent = task
+            val creatingTask = topLevel
             val body = buildJsonObject {
                 put("text", name.trim())
                 due?.let { put("due", it) }
@@ -143,15 +158,27 @@ class QuickAddActivity : ComponentActivity() {
             error = null
             scope.launch {
                 try {
-                    request(url, "POST", "/api/tickets/${parent.key}/steps", body.toString())
+                    if (creatingTask) {
+                        val prefix = createRealm ?: return@launch
+                        request(url, "POST", "/api/tickets", newTaskBody(name, prefix, due, pinned).toString())
+                    } else {
+                        val key = parent?.key ?: return@launch
+                        request(url, "POST", "/api/tickets/$key/steps", body.toString())
+                        saveQuickTask(this@QuickAddActivity, url, key)
+                    }
                     name = ""
                     scheduleRefresh(this@QuickAddActivity, now = true)
-                    saveQuickTask(this@QuickAddActivity, url, parent.key)
                     focus.requestFocus()
                     keyboard?.show()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if (!creatingTask && parent != null && e is ApiException && e.unresolvedKey) {
+                        clearQuickTask(this@QuickAddActivity, url, parent.key)
+                        focusTasks = focusTasks.filter { it.key != parent.key }
+                        task = null
+                        invalidateFocus(this@QuickAddActivity)
+                    }
                     error = if (isLocalNetworkPermissionMissing()) LocalNetworkHint else e.message ?: e.javaClass.simpleName
                 } finally {
                     sending = false
@@ -161,11 +188,15 @@ class QuickAddActivity : ComponentActivity() {
 
         BackHandler(enabled = dialog == null) { finish() }
         Sheet(onClose = ::finish) {
+            Row {
+                TextButton(onClick = { topLevel = false }, enabled = topLevel && !sending) { Text("New step") }
+                TextButton(onClick = { topLevel = true }, enabled = !topLevel && !sending) { Text("New task") }
+            }
             TextField(
                 value = name,
                 onValueChange = { name = it },
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                placeholder = { Text("Step name") },
+                placeholder = { Text(if (topLevel) "Task name" else "Step name") },
                 singleLine = true,
                 readOnly = sending,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -192,26 +223,34 @@ class QuickAddActivity : ComponentActivity() {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val parent = task
-                    Box(
-                        Modifier.clip(RoundedCornerShape(10.dp)).background(MenuColor)
-                            .clickable(enabled = loaded && !sending) { dialog = "task" }
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            parent?.let { "${it.key} ${it.name.take(20)}${if (it.name.length > 20) "…" else ""}" } ?: "Choose task",
-                            color = InkColor,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (topLevel) {
+                        TextButton(onClick = { dialog = "realm" }, enabled = loaded && !sending && realm == null) {
+                            Text(createRealm ?: "Choose realm")
+                        }
+                    } else {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(10.dp)).background(MenuColor)
+                                .clickable(enabled = loaded && !sending) { dialog = "task" }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                parent?.let { "${it.key} ${it.name.take(20)}${if (it.name.length > 20) "…" else ""}" } ?: "Choose task",
+                                color = InkColor,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        QuickChip(R.drawable.ph_map_pin, "Environments", selectedEnvironments.isNotEmpty(), !sending) {
+                            dialog = "env"
+                        }
                     }
-                    QuickChip(R.drawable.ph_map_pin, "Environments", selectedEnvironments.isNotEmpty(), !sending) {
-                        dialog = "env"
-                    }
-                    QuickChip(R.drawable.ph_calendar_blank, due?.let { "Due $it" } ?: "Due date", due != null, !sending) {
+                    val dateLabel = if (topLevel) "Deadline" else "Due date"
+                    QuickChip(R.drawable.ph_calendar_blank, due?.let { "$dateLabel $it" } ?: dateLabel, due != null, !sending) {
                         dialog = "due"
                     }
-                    QuickChip(R.drawable.ph_push_pin, if (pinned) "Unpin from Focus" else "Pin to Focus", pinned, !sending) {
+                    val pinTarget = if (topLevel) "Board" else "Focus"
+                    QuickChip(R.drawable.ph_push_pin, if (pinned) "Unpin from $pinTarget" else "Pin to $pinTarget", pinned, !sending) {
                         pinned = !pinned
                     }
                 }
@@ -220,13 +259,28 @@ class QuickAddActivity : ComponentActivity() {
                         .clickable(enabled = canSend, onClick = ::submit),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(painterResource(R.drawable.ph_arrow_right), "Send step", tint = if (canSend) PageColor else MutedColor)
+                    Icon(painterResource(R.drawable.ph_arrow_right), if (topLevel) "Send task" else "Send step", tint = if (canSend) PageColor else MutedColor)
                 }
             }
         }
 
         when (dialog) {
-            "task" -> TaskPickerDialog("Choose task", base, focusTasks, onDismiss = { dialog = null }) {
+            "realm" -> AlertDialog(
+                onDismissRequest = { dialog = null },
+                title = { Text("Choose realm") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        realms.forEach { option ->
+                            PickerRow("${option.prefix} · ${option.name}", null, createRealm == option.prefix) {
+                                chosenRealm = option.prefix
+                                dialog = null
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton({ dialog = null }) { Text("Cancel") } },
+            )
+            "task" -> TaskPickerDialog("Choose task", base, focusTasks, realm = realm, onDismiss = { dialog = null }) {
                 task = it
                 dialog = null
             }

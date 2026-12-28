@@ -106,11 +106,12 @@ private fun Content(prefs: Preferences, appWidgetId: Int) {
     val focus = decodeWidgetCache<Focus>(prefs[WidgetKeys.focus])
     val environments = decodeWidgetCache<List<Environment>>(prefs[WidgetKeys.environments]).orEmpty()
     val env = prefs[WidgetKeys.env]
+    val realm = prefs[WidgetKeys.realm]
     val updatedAt = prefs[WidgetKeys.updatedAt]
     val offline = prefs[WidgetKeys.offline] == true
 
     Column(GlanceModifier.fillMaxSize().background(Page).cornerRadius(22.dp).padding(12.dp, 12.dp, 12.dp, 10.dp)) {
-        Header(focus, environments.firstOrNull { it.id == env }?.name ?: "Anywhere", appWidgetId)
+        Header(focus, realm, environments.firstOrNull { it.id == env }?.name ?: "Anywhere", appWidgetId)
         Box(GlanceModifier.defaultWeight().fillMaxWidth().padding(top = 8.dp)) {
             when {
                 base == null -> Message(
@@ -118,8 +119,11 @@ private fun Content(prefs: Preferences, appWidgetId: Int) {
                     actionStartActivity(Intent().setClassName(PACKAGE, "$PACKAGE.SettingsActivity")),
                 )
                 focus == null -> Message(if (offline) "Can't reach the server." else "Loading…")
-                else -> Feed(focus, base, environments)
+                else -> Feed(focus, base, environments, realm)
             }
+        }
+        if (prefs[WidgetKeys.realmUnavailable] == true) {
+            Text("Realm unavailable · showing all realms", style = style(Muted, 11.sp))
         }
         Footer(base, updatedAt, offline, prefs[WidgetKeys.localNetworkPermissionMissing] == true, appWidgetId)
     }
@@ -128,14 +132,14 @@ private fun Content(prefs: Preferences, appWidgetId: Int) {
 private const val PACKAGE = "dev.goaliath.android"
 
 @Composable
-private fun Header(focus: Focus?, envName: String, appWidgetId: Int) {
+private fun Header(focus: Focus?, realm: String?, envName: String, appWidgetId: Int) {
     Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(GlanceModifier.size(20.dp).background(Lavender).cornerRadius(10.dp), contentAlignment = Alignment.Center) {
             Text("G", style = style(Page, 11.sp, bold = true))
         }
         Spacer(GlanceModifier.width(8.dp))
         Column(GlanceModifier.defaultWeight()) {
-            Text("Focus", style = style(Ink, 14.sp, bold = true))
+            Text("Focus · ${realm ?: "All realms"}", style = style(Ink, 14.sp, bold = true))
             if (focus != null) {
                 val open = openCount(focus.due) + openCount(focus.pinned)
                 Text("${headerDate(focus.today)} · $open open", style = style(Muted, 11.sp), maxLines = 1)
@@ -176,7 +180,7 @@ private fun Icon(res: Int, tint: Color, size: Dp, description: String? = null) {
 }
 
 @Composable
-private fun Feed(focus: Focus, base: String, environments: List<Environment>) {
+private fun Feed(focus: Focus, base: String, environments: List<Environment>, realm: String?) {
     val dueCount = openCount(focus.due)
     val pinnedCount = openCount(focus.pinned)
     val routineCount = focus.routines.sumOf { it.routines.size }
@@ -187,7 +191,7 @@ private fun Feed(focus: Focus, base: String, environments: List<Environment>) {
     LazyColumn(GlanceModifier.fillMaxSize()) {
         if (focus.due.isNotEmpty()) {
             item { SectionTitle("Due · $dueCount") }
-            focus.due.forEach { group -> item { TaskCard(group, focus.today, base, environments, pinAge = false) } }
+            focus.due.forEach { group -> item { TaskCard(group, focus.today, base, environments, realm, pinAge = false) } }
         }
         if (focus.routines.isNotEmpty()) {
             item { SectionTitle("Routines today · $routineCount") }
@@ -195,7 +199,7 @@ private fun Feed(focus: Focus, base: String, environments: List<Environment>) {
         }
         if (focus.pinned.isNotEmpty()) {
             item { SectionTitle("Pinned · $pinnedCount") }
-            focus.pinned.forEach { group -> item { TaskCard(group, focus.today, base, environments, pinAge = true) } }
+            focus.pinned.forEach { group -> item { TaskCard(group, focus.today, base, environments, realm, pinAge = true) } }
         }
     }
 }
@@ -224,7 +228,7 @@ private fun RuleLine() {
 }
 
 @Composable
-private fun TaskCard(group: TaskGroup, today: String, base: String, environments: List<Environment>, pinAge: Boolean) {
+private fun TaskCard(group: TaskGroup, today: String, base: String, environments: List<Environment>, realm: String?, pinAge: Boolean) {
     val task = group.task
     Card {
         Row(
@@ -238,18 +242,19 @@ private fun TaskCard(group: TaskGroup, today: String, base: String, environments
         }
         group.steps.forEachIndexed { index, step ->
             if (index > 0) RuleLine()
-            StepRow(step, today, environments, pinAge)
+            StepRow(step, today, environments, realm, pinAge)
         }
     }
 }
 
 @Composable
-private fun StepRow(step: Step, today: String, environments: List<Environment>, pinAge: Boolean) {
+private fun StepRow(step: Step, today: String, environments: List<Environment>, realm: String?, pinAge: Boolean) {
     val sheet = actionStartActivity(
         Intent().setClassName(PACKAGE, "$PACKAGE.StepSheetActivity")
             .putExtra(StepSheetActivity.STEP, step.id)
             .putExtra(StepSheetActivity.TASK, step.taskKey)
             .putExtra(StepSheetActivity.TODAY, today)
+            .putExtra(StepSheetActivity.REALM, realm)
             .setData("goaliath://step/${step.id}".toUri()),
     )
     Row(GlanceModifier.fillMaxWidth().clickable(sheet), verticalAlignment = Alignment.Top) {
@@ -375,7 +380,7 @@ private fun Footer(base: String?, updatedAt: Long?, offline: Boolean, permission
                     )),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("+ Step", style = style(Page, 11.sp, bold = true))
+                Text("+ Add", style = style(Page, 11.sp, bold = true))
             }
         }
     }
@@ -405,10 +410,17 @@ class TickAction : ActionCallback {
         optimistic(context, glanceId) { focus -> today = focus.today; focus.withTodayTick(routine, value) }
         // The server's date, not the phone's: ticks belong to the server-local day (docs/API.md).
         val date = today ?: return refresh(context, glanceId)
-        runCatching {
-            val base = loadBaseUrl(context) ?: return@runCatching
+        try {
+            val base = loadBaseUrl(context) ?: return
             val path = "/api/tickets/$routine/ticks/$date"
             if (value == null) request(base, "DELETE", path) else request(base, "PUT", path, """{"value":"$value"}""")
+        } catch (e: ApiException) {
+            if (e.unresolvedKey) {
+                invalidateFocus(context)
+                return
+            }
+        } catch (_: java.io.IOException) {
+            // Refresh marks the widget offline if the server is still unreachable.
         }
         refresh(context, glanceId)
     }

@@ -83,7 +83,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.net.URLEncoder
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -107,6 +106,7 @@ class StepSheetActivity : ComponentActivity() {
         const val STEP = "step"
         const val TASK = "task"
         const val TODAY = "today"
+        const val REALM = "realm"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -151,6 +151,7 @@ class StepSheetActivity : ComponentActivity() {
                 task = json.decodeFromString<TaskDetail>(request(url, "GET", "/api/tickets/$taskKey"))
                 environments = json.decodeFromString(request(url, "GET", "/api/environments"))
             } catch (e: Exception) {
+                if (e is ApiException && e.unresolvedKey) invalidateFocus(this@StepSheetActivity)
                 message = false to if (isLocalNetworkPermissionMissing()) {
                     LocalNetworkHint
                 } else {
@@ -161,6 +162,7 @@ class StepSheetActivity : ComponentActivity() {
         LaunchedEffect(Unit) { load() }
 
         fun failed(e: Exception) {
+            if (e is ApiException && e.unresolvedKey) scope.launch { invalidateFocus(this@StepSheetActivity) }
             message = false to (if (isLocalNetworkPermissionMissing()) LocalNetworkHint else e.message ?: e.javaClass.simpleName)
         }
 
@@ -416,7 +418,7 @@ class StepSheetActivity : ComponentActivity() {
                 dialog = null
                 setDue(step, due)
             }
-            "move" -> TaskPickerDialog("Move to task", base, excludedTask = taskKey, onDismiss = { dialog = null }) { target ->
+            "move" -> TaskPickerDialog("Move to task", base, excludedTask = taskKey, realm = intent.getStringExtra(REALM), onDismiss = { dialog = null }) { target ->
                 dialog = null
                 send(task) { url ->
                     request(url, "PATCH", "/api/steps/${step!!.id}", buildJsonObject { put("task_key", target.key) }.toString())
@@ -673,17 +675,18 @@ internal fun TaskPickerDialog(
     base: String?,
     focusTasks: List<TaskOption> = emptyList(),
     excludedTask: String? = null,
+    realm: String? = null,
     onDismiss: () -> Unit,
     onPick: (TaskOption) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<TaskOption>>(emptyList()) }
-    LaunchedEffect(base, query) {
+    LaunchedEffect(base, query, realm) {
         delay(250)
         val url = base ?: return@LaunchedEffect
         results = runCatching {
             json.decodeFromString<List<TaskOption>>(
-                request(url, "GET", "/api/tasks/search?q=" + URLEncoder.encode(query, "UTF-8")),
+                request(url, "GET", taskSearchPath(query, realm)),
             ).filter { it.key != excludedTask }
         }.getOrDefault(emptyList())
     }
