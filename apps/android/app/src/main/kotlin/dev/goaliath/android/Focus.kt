@@ -13,7 +13,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNamingStrategy
 
 // The parts of `GET /api/focus` (docs/API.md) that the widget shows. Unknown keys are ignored.
-// Tickets (tasks, routines) are named by key such as T-3; steps and environments by UUID.
+// Tickets (tasks, routines) are named by key such as LIFE-3; steps and environments by UUID.
 
 @Serializable
 data class Focus(

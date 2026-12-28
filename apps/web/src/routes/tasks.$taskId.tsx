@@ -1,4 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router"
+import { createFileRoute, useNavigate } from "@tanstack/react-router"
+import { RealmProperty } from "@/components/realms"
 import { Button } from "@workspace/ui/components/button"
 import { Pin } from "lucide-react"
 import { DatePicker, ItemKey, LabelPicker, ParentPicker } from "@/components"
@@ -37,6 +38,7 @@ function TaskPage() {
   const sidebar = useSidebar()
   const update = useUpdateTask(key)
   const remove = useDeleteTicket(key)
+  const navigate = useNavigate()
   if (!task) return <p className="p-5">{error?.message ?? "Loading task…"}</p>
 
   const status = (
@@ -101,6 +103,15 @@ function TaskPage() {
       properties={
         <PropertiesPanel>
           <PropRow label="Status">{status}</PropRow>
+          <PropRow label="Realm">
+            <RealmProperty
+              ticket={task}
+              busy={update.isPending}
+              onMove={(realm) =>
+                update.mutate({ realm }, { onSuccess: (moved) => void navigate({ to: "/tasks/$taskId", params: { taskId: moved.key }, replace: true }) })
+              }
+            />
+          </PropRow>
           <PropRow label="Board">{boardPin}</PropRow>
           <PropRow label="In Focus">
             {task.pinned_step_count
@@ -111,6 +122,7 @@ function TaskPage() {
             <ParentPicker
               allowNone
               exclude={key}
+              realm={task.realm}
               value={task.parent && (task.breadcrumb.at(-1) ?? null)}
               onChange={(parent) => update.mutate({ parent })}
               className="w-full"
@@ -176,7 +188,7 @@ function TaskPage() {
           nodes={task.children}
           empty="No subtasks yet. Add one below, or move an existing task here."
         />
-        <AddChild parent={key} />
+        <AddChild parent={key} realm={task.realm} />
       </section>
       <Links key={`links:${key}`} owner={key} links={task.links} />
     </DetailLayout>

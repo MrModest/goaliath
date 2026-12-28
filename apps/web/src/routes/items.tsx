@@ -23,7 +23,7 @@ type Filters = {
   pinned?: boolean
 }
 
-/** A ticket key such as G-1; anything else (an old numeric id) is dropped. */
+/** A ticket key such as LIFE-1; anything else (an old numeric id) is dropped. */
 function filterKey(value: unknown) {
   return typeof value === "string" && /^[A-Z]+-[1-9]\d*$/.test(value) ? value : undefined
 }

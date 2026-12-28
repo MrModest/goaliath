@@ -103,9 +103,13 @@ mod tests {
             .await
             .unwrap();
         crate::db::migrate(&pool).await.unwrap();
-        let goal = crate::writes::create(&pool, Kind::Goal, json!({ "name": "Goal" }))
-            .await
-            .unwrap();
+        let goal = crate::writes::create(
+            &pool,
+            Kind::Goal,
+            json!({ "name": "Goal", "realm": "LIFE" }),
+        )
+        .await
+        .unwrap();
         for (name, status, weekdays) in [
             ("Scheduled", "building", json!([1, 2])),
             ("Unscheduled", "building", json!([3])),
@@ -127,7 +131,11 @@ mod tests {
             };
             sqlx::query("UPDATE tickets SET created_at = ? WHERE number = ?")
                 .bind(created)
-                .bind(crate::db::key_number(routine["key"].as_str().unwrap()))
+                .bind(
+                    crate::db::parse_key(routine["key"].as_str().unwrap())
+                        .unwrap()
+                        .1,
+                )
                 .execute(&pool)
                 .await
                 .unwrap();

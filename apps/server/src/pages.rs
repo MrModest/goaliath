@@ -7,8 +7,8 @@ use sqlx::{FromRow, SqlitePool};
 
 use crate::{
     db::{
-        BacklogList, Data, Kind, Result, Routine, Step, Ticket, TicketRef, backlog_members,
-        environments_in, key_number, key_sql, open,
+        BACKLOG_LIST_SELECT, BacklogList, Data, Kind, Result, Routine, Step, Ticket, TicketRef,
+        backlog_members, environments_in, key_sql, open, parse_key, realm_filter,
     },
     logic::{Progress, local_date, success},
 };
@@ -252,7 +252,7 @@ fn step_open(step: &Step) -> bool {
 }
 
 pub async fn detail(pool: &SqlitePool, ticket: &TicketRef) -> Result<Value> {
-    let data = snapshot(pool).await?;
+    let data = snapshot(pool, None).await?;
     let id = ticket.id.as_str();
     let missing = || ticket.kind.missing(id);
     let links = crate::links::of(&mut *pool.acquire().await?, id).await?;
@@ -302,13 +302,15 @@ pub async fn detail(pool: &SqlitePool, ticket: &TicketRef) -> Result<Value> {
     Ok(detail)
 }
 
-async fn snapshot(pool: &SqlitePool) -> Result<Data> {
+/// Every ticket, or only those of the realm with prefix `realm`.
+async fn snapshot(pool: &SqlitePool, realm: Option<&str>) -> Result<Data> {
     let mut tx = pool.begin().await?;
-    Data::load(&mut tx).await
+    let realm = realm_filter(&mut tx, realm).await?;
+    Data::load_in(&mut tx, realm.as_deref()).await
 }
 
-pub async fn goals(pool: &SqlitePool) -> Result<Value> {
-    let data = snapshot(pool).await?;
+pub async fn goals(pool: &SqlitePool, realm: Option<&str>) -> Result<Value> {
+    let data = snapshot(pool, realm).await?;
     let groups = ["in_progress", "formalized", "backlog", "paused", "blocked", "done", "cancelled"]
         .into_iter().filter_map(|status| {
             let goals = data.goals.values().filter(|goal| goal.status == status).map(|goal| {
@@ -352,8 +354,8 @@ pub async fn goals(pool: &SqlitePool) -> Result<Value> {
     Ok(json!({ "groups": groups, "no_goal": no_goal }))
 }
 
-pub async fn routines(pool: &SqlitePool) -> Result<Value> {
-    let data = snapshot(pool).await?;
+pub async fn routines(pool: &SqlitePool, realm: Option<&str>) -> Result<Value> {
+    let data = snapshot(pool, realm).await?;
     let groups = ["building", "backlog", "paused", "accomplished", "failed"]
         .into_iter().filter_map(|status| {
             let routines = data.routines.values().filter(|routine| routine.status == status)
@@ -366,7 +368,7 @@ pub async fn routines(pool: &SqlitePool) -> Result<Value> {
 }
 
 fn picker_option(ticket: &Ticket, breadcrumb: &[Crumb<'_>]) -> Value {
-    json!({ "kind": ticket.kind, "key": ticket.key, "name": ticket.name, "status": ticket.status, "breadcrumb": breadcrumb })
+    json!({ "kind": ticket.kind, "key": ticket.key, "realm": ticket.realm, "name": ticket.name, "status": ticket.status, "breadcrumb": breadcrumb })
 }
 
 pub struct ParentSearch {
@@ -375,6 +377,9 @@ pub struct ParentSearch {
     /// A key whose ticket and subtree are left out, so it can't become its own ancestor.
     pub exclude: Option<String>,
     pub limit: Option<usize>,
+    /// A realm prefix whose tickets rank first. Other realms' tickets are still listed, so the
+    /// web can show them as unavailable.
+    pub realm: Option<String>,
 }
 
 #[derive(FromRow, Serialize)]
@@ -383,6 +388,8 @@ struct ParentOption {
     #[serde(skip)]
     id: String,
     key: String,
+    /// The realm's prefix.
+    realm: String,
     name: String,
     path: String,
 }
@@ -407,15 +414,28 @@ pub async fn search_parents(pool: &SqlitePool, search: ParentSearch) -> Result<V
         ),
         None => None,
     };
-    search_ticket_options(pool, &search.q, &kinds, exclude, search.limit).await
+    let realm = search.realm.map(|r| r.trim().to_ascii_uppercase());
+    search_ticket_options(
+        pool,
+        &search.q,
+        &kinds,
+        exclude,
+        search.limit,
+        realm.as_deref(),
+    )
+    .await
 }
 
+/// Every ticket, those of the realm `realm` (a prefix) first: links can cross realms.
 pub async fn search_link_targets(
     pool: &SqlitePool,
     q: &str,
     limit: Option<usize>,
+    realm: Option<&str>,
 ) -> Result<Value> {
-    search_ticket_options(pool, q, &["goal", "task", "routine"], None, limit).await
+    let realm = realm.map(|r| r.trim().to_ascii_uppercase());
+    let kinds = ["goal", "task", "routine"];
+    search_ticket_options(pool, q, &kinds, None, limit, realm.as_deref()).await
 }
 
 async fn search_ticket_options(
@@ -424,15 +444,18 @@ async fn search_ticket_options(
     kinds: &[&str],
     exclude: Option<String>,
     limit: Option<usize>,
+    realm: Option<&str>,
 ) -> Result<Value> {
     let (key, ckey) = (key_sql("t"), key_sql("c"));
     let path = "CASE WHEN a.path = '' THEN a.name ELSE a.path || ' › ' || a.name END";
+    let prefix = |t: &str| format!("(SELECT prefix FROM realms WHERE id = {t}.realm_id)");
+    let (realm_t, realm_c) = (prefix("t"), prefix("c"));
     let parents = sqlx::query_as::<_, ParentOption>(&format!(
-        "WITH RECURSIVE parents(kind, id, key, name, path) AS (
-            SELECT t.type, t.id, {key}, t.name, '' FROM tickets t
+        "WITH RECURSIVE parents(kind, id, key, realm, name, path) AS (
+            SELECT t.type, t.id, {key}, {realm_t}, t.name, '' FROM tickets t
             WHERE t.parent_id IS NULL AND t.id IS NOT ?1
             UNION ALL
-            SELECT c.type, c.id, {ckey}, c.name, {path}
+            SELECT c.type, c.id, {ckey}, {realm_c}, c.name, {path}
             FROM parents a JOIN tickets c ON c.parent_id = a.id
             -- Routines are never parents.
             WHERE a.kind != 'routine' AND c.id IS NOT ?1
@@ -444,14 +467,12 @@ async fn search_ticket_options(
     .await?;
 
     let q = q.to_lowercase();
-    let number = key_number(q.trim()).map(|n| format!("-{n}"));
+    let wanted = parse_key(q.trim()).map(|(prefix, number)| format!("{prefix}-{number}"));
     let mut matches = parents
         .into_iter()
         .filter(|parent| kinds.contains(&parent.kind.as_str()))
         .filter_map(|parent| {
-            let exact = number
-                .as_ref()
-                .is_some_and(|n| parent.key.ends_with(n.as_str()));
+            let exact = wanted.as_ref().is_some_and(|key| *key == parent.key);
             let name = parent.name.to_lowercase();
             let prefix = name.starts_with(&q);
             (exact || prefix || name.contains(&q) || parent.path.to_lowercase().contains(&q)).then(
@@ -459,7 +480,8 @@ async fn search_ticket_options(
                     let kind = ["goal", "task", "routine"]
                         .iter()
                         .position(|k| *k == parent.kind);
-                    let rank = (!exact, !prefix, kind, name, parent.id.clone());
+                    let elsewhere = realm.is_some_and(|realm| realm != parent.realm);
+                    let rank = (!exact, elsewhere, !prefix, kind, name, parent.id.clone());
                     (rank, parent)
                 },
             )
@@ -480,15 +502,28 @@ fn like_escape(q: &str) -> String {
 
 /// Labels in use whose name contains `q` (case-insensitive): prefix matches first, then by usage.
 pub async fn search_labels(pool: &SqlitePool, q: &str, limit: Option<i64>) -> Result<Value> {
-    search_tags(pool, "labels", q, limit).await
+    search_tags(pool, "labels", q, limit, None).await
 }
 
-/// Spaces in use, ranked like labels. `count` is the tickets that set the space themselves.
-pub async fn search_spaces(pool: &SqlitePool, q: &str, limit: Option<i64>) -> Result<Value> {
-    search_tags(pool, "spaces", q, limit).await
+/// Spaces in use, ranked like labels. `count` is the tickets that set the space themselves, in
+/// the realm `realm` (a prefix) when given.
+pub async fn search_spaces(
+    pool: &SqlitePool,
+    q: &str,
+    limit: Option<i64>,
+    realm: Option<&str>,
+) -> Result<Value> {
+    let realm = realm_filter(&mut *pool.acquire().await?, realm).await?;
+    search_tags(pool, "spaces", q, limit, realm).await
 }
 
-async fn search_tags(pool: &SqlitePool, table: &str, q: &str, limit: Option<i64>) -> Result<Value> {
+async fn search_tags(
+    pool: &SqlitePool,
+    table: &str,
+    q: &str,
+    limit: Option<i64>,
+    realm: Option<String>,
+) -> Result<Value> {
     let escaped = like_escape(q.trim());
     let tag_id = if table == "spaces" {
         "space_id"
@@ -498,7 +533,8 @@ async fn search_tags(pool: &SqlitePool, table: &str, q: &str, limit: Option<i64>
     let labels = sqlx::query_as::<_, (String, i64)>(&format!(
         "SELECT {table}.name, count(*) AS uses FROM {table}
          JOIN ticket_{table} ON ticket_{table}.{tag_id} = {table}.id
-         WHERE {table}.name LIKE ?1 ESCAPE '!'
+         JOIN tickets ON tickets.id = ticket_{table}.ticket_id
+         WHERE {table}.name LIKE ?1 ESCAPE '!' AND (?4 IS NULL OR tickets.realm_id = ?4)
          GROUP BY {table}.id
          ORDER BY {table}.name LIKE ?2 ESCAPE '!' DESC, uses DESC, {table}.name
          LIMIT ?3"
@@ -506,6 +542,7 @@ async fn search_tags(pool: &SqlitePool, table: &str, q: &str, limit: Option<i64>
     .bind(format!("%{escaped}%"))
     .bind(format!("{escaped}%"))
     .bind(limit.unwrap_or(20))
+    .bind(realm)
     .fetch_all(pool)
     .await?;
     Ok(json!(
@@ -518,8 +555,8 @@ async fn search_tags(pool: &SqlitePool, table: &str, q: &str, limit: Option<i64>
 
 /// Every space in use with `count` (tickets that set it themselves) and `inherited_count`
 /// (tickets that only inherit it), most used first.
-pub async fn spaces(pool: &SqlitePool) -> Result<Value> {
-    let data = snapshot(pool).await?;
+pub async fn spaces(pool: &SqlitePool, realm: Option<&str>) -> Result<Value> {
+    let data = snapshot(pool, realm).await?;
     let mut counts = std::collections::BTreeMap::<String, (usize, usize)>::new();
     for ticket in data.tickets() {
         for name in data.ticket_spaces(ticket) {
@@ -541,21 +578,27 @@ pub async fn spaces(pool: &SqlitePool) -> Result<Value> {
     ))
 }
 
-pub async fn search_tasks(pool: &SqlitePool, q: &str, space: Option<&str>) -> Result<Value> {
-    let mut tx = pool.begin().await?;
-    let escaped = like_escape(q);
-    let ids = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM tickets WHERE type = 'task' AND status NOT IN ('done', 'cancelled')
-         AND (name LIKE ?1 ESCAPE '!' OR number = ?2)
-         ORDER BY number = ?2 DESC, updated_at DESC, id DESC",
-    )
-    .bind(format!("%{escaped}%"))
-    .bind(key_number(q.trim()))
-    .fetch_all(&mut *tx)
-    .await?;
-    let data = Data::load(&mut tx).await?;
+/// Open tasks whose name contains `q` (case-insensitive), or whose key is `q`, which comes first;
+/// then most recently updated first.
+pub async fn search_tasks(
+    pool: &SqlitePool,
+    q: &str,
+    space: Option<&str>,
+    realm: Option<&str>,
+) -> Result<Value> {
+    let data = snapshot(pool, realm).await?;
+    let key = parse_key(q.trim()).map(|(prefix, number)| format!("{prefix}-{number}"));
+    let q = q.to_lowercase();
+    let mut tasks = (data.tasks.values())
+        .filter(|task| open(&task.status))
+        .filter(|task| key.as_ref() == Some(&task.key) || task.name.to_lowercase().contains(&q))
+        .collect::<Vec<_>>();
+    tasks.sort_by_key(|task| {
+        let exact = key.as_ref() == Some(&task.key);
+        std::cmp::Reverse((exact, &task.updated_at, &task.id))
+    });
     Ok(json!(
-        (ids.iter().map(|id| &data.tasks[id]))
+        (tasks.into_iter())
             .filter(|task| data.in_space(task, space))
             .take(20)
             .map(|task| picker_option(task, &data.breadcrumb(task.parent.get())))
@@ -573,8 +616,8 @@ fn row(data: &Data, ticket: &Ticket) -> Value {
 }
 
 /// Tasks in every status, newest update first.
-pub async fn all_items(pool: &SqlitePool) -> Result<Value> {
-    let data = snapshot(pool).await?;
+pub async fn all_items(pool: &SqlitePool, realm: Option<&str>) -> Result<Value> {
+    let data = snapshot(pool, realm).await?;
     let mut items = data.tasks.values().collect::<Vec<_>>();
     items
         .sort_unstable_by_key(|ticket| (std::cmp::Reverse(ticket.updated_at.as_str()), &ticket.id));
@@ -588,9 +631,10 @@ pub async fn all_items(pool: &SqlitePool) -> Result<Value> {
 
 /// Backlog rows, only those whose effective spaces include `space` when given. A task whose
 /// parent task is in backlog too is left out: the parent's row stands for it.
-pub async fn backlog(pool: &SqlitePool, space: Option<&str>) -> Result<Value> {
+pub async fn backlog(pool: &SqlitePool, space: Option<&str>, realm: Option<&str>) -> Result<Value> {
     let mut tx = pool.begin().await?;
-    let data = Data::load(&mut tx).await?;
+    let realm = realm_filter(&mut tx, realm).await?;
+    let data = Data::load_in(&mut tx, realm.as_deref()).await?;
     let mut sections = HashMap::<_, Vec<Value>>::new();
     for member in backlog_members(&mut tx)
         .await?
@@ -607,22 +651,26 @@ pub async fn backlog(pool: &SqlitePool, space: Option<&str>) -> Result<Value> {
                 .push(row(&data, ticket));
         }
     }
-    let lists =
-        sqlx::query_as::<_, BacklogList>("SELECT * FROM backlog_lists ORDER BY position, id")
-            .fetch_all(&mut *tx)
-            .await?
-            .into_iter()
-            .map(|list| {
-                let items = sections.remove(&Some(list.id.clone())).unwrap_or_default();
-                extend(list, json!({ "items": items }))
-            })
-            .collect::<Vec<_>>();
+    let lists = sqlx::query_as::<_, BacklogList>(&format!(
+        "{BACKLOG_LIST_SELECT} WHERE ?1 IS NULL OR l.realm_id = ?1
+         ORDER BY (SELECT position FROM realms WHERE id = l.realm_id), l.position, l.id"
+    ))
+    .bind(realm)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|list| {
+        let items = sections.remove(&Some(list.id.clone())).unwrap_or_default();
+        extend(list, json!({ "items": items }))
+    })
+    .collect::<Vec<_>>();
     Ok(json!({ "general": sections.remove(&None).unwrap_or_default(), "lists": lists }))
 }
 
-pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
+pub async fn sidebar(pool: &SqlitePool, realm: Option<&str>) -> Result<Value> {
     let mut tx = pool.begin().await?;
-    let data = Data::load(&mut tx).await?;
+    let realm = realm_filter(&mut tx, realm).await?;
+    let data = Data::load_in(&mut tx, realm.as_deref()).await?;
     let mut environment_counts = HashMap::<_, usize>::new();
     let mut focus = 0;
     for (_, step) in data.focus_steps(None).filter(|(_, step)| step_open(step)) {
@@ -661,7 +709,7 @@ pub async fn sidebar(pool: &SqlitePool) -> Result<Value> {
             "focus": focus, "board": data.tasks.values().filter(|t| t.pin.pinned && open(&t.status)).count(),
             "goals": data.goals.values().filter(|g| open(&g.status)).count(),
             "routines": data.routines.values().filter(|r| r.status == "building").count(),
-            "backlog": backlog_members(&mut tx).await?.iter().filter(|m| !m.nested).count(),
+            "backlog": backlog_members(&mut tx).await?.iter().filter(|m| !m.nested && data.tasks.contains_key(&m.id)).count(),
         },
         "pinned": pinned, "environments": environments,
     }))
@@ -672,8 +720,9 @@ pub async fn focus(
     env: Option<&str>,
     show_done: bool,
     compact: bool,
+    realm: Option<&str>,
 ) -> Result<Value> {
-    let data = snapshot(pool).await?;
+    let data = snapshot(pool, realm).await?;
     let mut due = Vec::new();
     let mut pinned = Vec::new();
     let mut coming_up = Vec::new();
@@ -812,14 +861,15 @@ fn focus_groups<K: Ord>(
     }).collect()
 }
 
-/// The Board. `goals` holds key numbers: a task shows when any ancestor goal has one of them.
+/// The Board. `goals` holds goal keys: a task shows when any ancestor goal has one of them.
 pub async fn board(
     pool: &SqlitePool,
     pinned: bool,
-    goals: &BTreeSet<i64>,
+    goals: &BTreeSet<String>,
     space: Option<&str>,
+    realm: Option<&str>,
 ) -> Result<Value> {
-    let data = snapshot(pool).await?;
+    let data = snapshot(pool, realm).await?;
     let mut tasks = data
         .tasks
         .values()
@@ -831,7 +881,7 @@ pub async fn board(
                         .iter()
                         .filter(|crumb| crumb.kind == Kind::Goal)
                         .filter_map(|crumb| data.goals.get(crumb.id))
-                        .any(|goal| goals.contains(&goal.number)))
+                        .any(|goal| goals.contains(&goal.key)))
                 && data.in_space(task, space)
                 && (task.pin.pinned
                     || open(&task.status)
@@ -861,12 +911,13 @@ mod tests {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         crate::db::migrate(&pool).await.unwrap();
         sqlx::query(
-            "INSERT INTO tickets (id, type, number, name, status, parent_id) VALUES
+            "INSERT INTO tickets (id, type, number, name, status, parent_id, realm_id)
+             SELECT column1, column2, column3, column4, column5, column6, (SELECT id FROM realms) FROM (VALUES
                 ('goal', 'goal', 1, 'Garden', 'backlog', NULL),
                 ('parent', 'task', 2, 'Plant herbs', 'done', 'goal'),
-                ('task', 'task', 3, 'R-4 seed order', 'cancelled', 'parent'),
+                ('task', 'task', 3, 'Seed order for LIFE-4', 'cancelled', 'parent'),
                 ('routine', 'routine', 4, 'Water herbs', 'backlog', 'parent'),
-                ('root-routine', 'routine', 5, 'Check forecast', 'backlog', NULL)",
+                ('root-routine', 'routine', 5, 'Check forecast', 'backlog', NULL))",
         )
         .execute(&pool)
         .await
@@ -881,30 +932,36 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let targets = search_link_targets(&pool, "", None).await.unwrap();
-        assert_eq!(keys(targets), ["G-1", "T-2", "T-3", "R-5", "R-4"]);
+        let targets = search_link_targets(&pool, "", None, None).await.unwrap();
+        assert_eq!(
+            keys(targets),
+            ["LIFE-1", "LIFE-2", "LIFE-3", "LIFE-5", "LIFE-4"]
+        );
 
-        let ranked = search_link_targets(&pool, "R-4", None).await.unwrap();
-        assert_eq!(keys(ranked), ["R-4", "T-3"]);
+        let ranked = search_link_targets(&pool, "LIFE-4", None, None)
+            .await
+            .unwrap();
+        assert_eq!(keys(ranked), ["LIFE-4", "LIFE-3"]);
 
         let parents = |exclude| ParentSearch {
             q: String::new(),
             kinds: Some("goal,task".into()),
             exclude,
             limit: None,
+            realm: None,
         };
         let candidates = search_parents(&pool, parents(None)).await.unwrap();
-        assert_eq!(keys(candidates), ["G-1", "T-2", "T-3"]);
+        assert_eq!(keys(candidates), ["LIFE-1", "LIFE-2", "LIFE-3"]);
 
         // A task's own subtree is left out, so it can't become its own ancestor.
-        let remaining = search_parents(&pool, parents(Some("T-2".into())))
+        let remaining = search_parents(&pool, parents(Some("LIFE-2".into())))
             .await
             .unwrap();
-        assert_eq!(keys(remaining), ["G-1"]);
-        let remaining = search_parents(&pool, parents(Some("t-3".into())))
+        assert_eq!(keys(remaining), ["LIFE-1"]);
+        let remaining = search_parents(&pool, parents(Some("life-3".into())))
             .await
             .unwrap();
-        assert_eq!(keys(remaining), ["G-1", "T-2"]);
+        assert_eq!(keys(remaining), ["LIFE-1", "LIFE-2"]);
         let error = search_parents(
             &pool,
             ParentSearch {
@@ -928,7 +985,9 @@ mod tests {
 
     /// Creates a ticket and returns its key.
     async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> String {
-        let ticket = crate::writes::create(pool, kind, data).await.unwrap();
+        let ticket = crate::writes::create(pool, kind, crate::writes::in_life(data))
+            .await
+            .unwrap();
         ticket["key"].as_str().unwrap().to_owned()
     }
 
@@ -1026,7 +1085,7 @@ mod tests {
             json!({ "done": 1, "total": 3 })
         );
         assert_eq!(item["progress"], json!({ "done": 2, "total": 4 }));
-        let goals = goals(&pool).await.unwrap();
+        let goals = goals(&pool, None).await.unwrap();
         let rows = goals["groups"][0]["goals"].as_array().unwrap();
         let row = rows.iter().find(|row| row["key"] == top).unwrap();
         assert_eq!(row["progress"], json!({ "done": 5, "total": 11 }));
@@ -1118,79 +1177,256 @@ mod tests {
     #[tokio::test]
     async fn backlog_hides_children_of_backlog_tasks_and_keeps_their_place() {
         let pool = pool().await;
-        let parent = create(&pool, Kind::Task, json!({ "name": "Parent" })).await; // T-1
+        let parent = create(&pool, Kind::Task, json!({ "name": "Parent" })).await; // LIFE-1
         create(
             &pool,
             Kind::Task,
             json!({ "name": "Child", "parent": parent }),
         )
-        .await; // T-2
-        create(&pool, Kind::Task, json!({ "name": "Other" })).await; // T-3
+        .await; // LIFE-2
+        create(&pool, Kind::Task, json!({ "name": "Other" })).await; // LIFE-3
         let rows = async || {
-            let backlog = backlog(&pool, None).await.unwrap();
+            let backlog = backlog(&pool, None, None).await.unwrap();
             (backlog["general"].as_array().unwrap().iter())
                 .map(|row| row["key"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(rows().await, ["T-1", "T-3"]);
-        assert_eq!(sidebar(&pool).await.unwrap()["counts"]["backlog"], 2);
-        // The index counts shown rows. Moving T-1 leaves T-2 in the middle slot.
-        crate::writes::move_backlog(&pool, json!({ "key": "T-1", "index": 1, "list_id": null }))
-            .await
-            .unwrap();
-        assert_eq!(rows().await, ["T-3", "T-1"]);
-        crate::writes::move_backlog(&pool, json!({ "key": "T-1", "index": 0, "list_id": null }))
-            .await
-            .unwrap();
-        assert_eq!(rows().await, ["T-1", "T-3"]);
+        assert_eq!(rows().await, ["LIFE-1", "LIFE-3"]);
+        assert_eq!(sidebar(&pool, None).await.unwrap()["counts"]["backlog"], 2);
+        // The index counts shown rows. Moving LIFE-1 leaves LIFE-2 in the middle slot.
+        crate::writes::move_backlog(
+            &pool,
+            json!({ "key": "LIFE-1", "index": 1, "list_id": null }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows().await, ["LIFE-3", "LIFE-1"]);
+        crate::writes::move_backlog(
+            &pool,
+            json!({ "key": "LIFE-1", "index": 0, "list_id": null }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows().await, ["LIFE-1", "LIFE-3"]);
         crate::writes::update(
             &pool,
             Kind::Task,
-            &reference(&pool, "T-2").await.id,
+            &reference(&pool, "LIFE-2").await.id,
             json!({ "parent": null }),
         )
         .await
         .unwrap();
-        assert_eq!(rows().await, ["T-1", "T-2", "T-3"]);
+        assert_eq!(rows().await, ["LIFE-1", "LIFE-2", "LIFE-3"]);
     }
 
     #[tokio::test]
     async fn board_and_sidebar_show_pinned_tasks_and_goals() {
         let pool = pool().await;
-        let goal = create(&pool, Kind::Goal, json!({ "name": "G", "pinned": true })).await; // G-1
-        create(&pool, Kind::Goal, json!({ "name": "Other" })).await; // G-2
+        let goal = create(&pool, Kind::Goal, json!({ "name": "G", "pinned": true })).await; // LIFE-1
+        create(&pool, Kind::Goal, json!({ "name": "Other" })).await; // LIFE-2
         let parent = create(
             &pool,
             Kind::Task,
             json!({ "name": "P", "parent": goal, "pinned": true }),
         )
-        .await; // T-3
+        .await; // LIFE-3
         create(
             &pool,
             Kind::Task,
             json!({ "name": "C", "parent": parent, "pinned": true }),
         )
-        .await; // T-4
-        let board = board(&pool, true, &BTreeSet::new(), None).await.unwrap();
+        .await; // LIFE-4
+        let board = board(&pool, true, &BTreeSet::new(), None, None)
+            .await
+            .unwrap();
         let todo = &board["columns"][0];
         assert_eq!(todo["task_count"], 2);
         assert_eq!(
             todo["items"][1],
             json!({
                 "kind": "task", "task": todo["items"][1]["task"],
-                "breadcrumb": [{ "kind": "goal", "key": "G-1", "name": "G" }, { "kind": "task", "key": "T-3", "name": "P" }],
+                "breadcrumb": [{ "kind": "goal", "key": "LIFE-1", "name": "G" }, { "kind": "task", "key": "LIFE-3", "name": "P" }],
             })
         );
         assert_eq!(
             todo["items"][0]["task"]["progress"],
             json!({ "done": 0, "total": 1 })
         );
-        let sidebar = sidebar(&pool).await.unwrap();
+        let sidebar = sidebar(&pool, None).await.unwrap();
         assert_eq!(
             sidebar["pinned"],
-            json!([{ "kind": "goal", "key": "G-1", "name": "G", "progress": { "done": 0, "total": 1 } }])
+            json!([{ "kind": "goal", "key": "LIFE-1", "name": "G", "progress": { "done": 0, "total": 1 } }])
         );
         assert!(sidebar.get("pinned_projects").is_none());
         assert_eq!(sidebar["counts"]["board"], 2);
+    }
+
+    #[tokio::test]
+    async fn list_reads_filter_by_realm() {
+        let pool = pool().await;
+        crate::realms::create(&pool, json!({ "prefix": "HMLB", "name": "HomeLab" }))
+            .await
+            .unwrap();
+        let today = crate::logic::today();
+        for realm in ["LIFE", "HMLB"] {
+            let goal = create(&pool, Kind::Goal, json!({ "name": "Goal", "realm": realm, "pinned": true, "spaces": [realm.to_lowercase()] })).await;
+            let task = create(
+                &pool,
+                Kind::Task,
+                json!({ "name": format!("{realm} task"), "parent": goal, "pinned": true }),
+            )
+            .await;
+            let step = json!({ "text": "Due", "due": today });
+            crate::writes::add_step(&pool, &reference(&pool, &task).await, step)
+                .await
+                .unwrap();
+            create(
+                &pool,
+                Kind::Routine,
+                json!({ "name": "R", "parent": goal, "pinned": true }),
+            )
+            .await;
+            create(
+                &pool,
+                Kind::Task,
+                json!({ "name": format!("{realm} later"), "realm": realm }),
+            )
+            .await;
+            crate::writes::create(
+                &pool,
+                Kind::BacklogList,
+                json!({ "name": realm, "realm": realm }),
+            )
+            .await
+            .unwrap();
+        }
+        // The same numbers in both realms: LIFE-1..4 and HMLB-1..4.
+        let keys = |rows: &Value| {
+            (rows.as_array().unwrap().iter())
+                .map(|row| {
+                    row["key"]
+                        .as_str()
+                        .or(row["task"]["key"].as_str())
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        let sidebar_in = async |realm| sidebar(&pool, realm).await.unwrap();
+        let life = sidebar_in(Some("life")).await;
+        assert_eq!(
+            life["counts"],
+            json!({ "focus": 2, "board": 1, "goals": 1, "routines": 1, "backlog": 1 })
+        );
+        assert_eq!(keys(&life["pinned"]), ["LIFE-1"]);
+        assert_eq!(sidebar_in(None).await["counts"]["focus"], 4);
+        assert_eq!(sidebar_in(None).await["counts"]["board"], 2);
+
+        let page = goals(&pool, Some("HMLB")).await.unwrap();
+        assert_eq!(keys(&page["groups"][0]["goals"]), ["HMLB-1"]);
+        let routines = routines(&pool, Some("HMLB")).await.unwrap();
+        assert_eq!(keys(&routines["groups"][0]["routines"]), ["HMLB-3"]);
+        let board_of = async |goals: &[&str], realm| {
+            let goals = goals.iter().map(|g| g.to_string()).collect();
+            let board = board(&pool, true, &goals, None, realm).await.unwrap();
+            keys(&board["columns"][0]["items"])
+        };
+        assert_eq!(board_of(&[], Some("HMLB")).await, ["HMLB-2"]);
+        assert_eq!(board_of(&[], None).await.len(), 2);
+        // Goal filters match whole keys: LIFE-1 and HMLB-1 share a number.
+        assert_eq!(board_of(&["HMLB-1"], None).await, ["HMLB-2"]);
+        assert_eq!(board_of(&["LIFE-1"], None).await, ["LIFE-2"]);
+
+        let page = backlog(&pool, None, Some("LIFE")).await.unwrap();
+        assert_eq!(keys(&page["general"]), ["LIFE-4"]);
+        assert_eq!(page["lists"].as_array().unwrap().len(), 1);
+        let page = backlog(&pool, None, None).await.unwrap();
+        assert_eq!(keys(&page["general"]), ["LIFE-4", "HMLB-4"]);
+        let lists = (page["lists"].as_array().unwrap().iter())
+            .map(|l| l["realm"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(lists, ["LIFE", "HMLB"]);
+        // A move counts the rows the filtered page shows.
+        crate::writes::move_backlog(
+            &pool,
+            json!({ "key": "HMLB-4", "index": 0, "list_id": null, "realm": "HMLB" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            keys(&backlog(&pool, None, Some("HMLB")).await.unwrap()["general"]),
+            ["HMLB-4"]
+        );
+        crate::writes::move_backlog(
+            &pool,
+            json!({ "key": "HMLB-4", "index": 0, "list_id": null }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            keys(&backlog(&pool, None, None).await.unwrap()["general"]),
+            ["HMLB-4", "LIFE-4"]
+        );
+
+        assert_eq!(
+            keys(&all_items(&pool, Some("HMLB")).await.unwrap()).len(),
+            2
+        );
+        let tasks = search_tasks(&pool, "", None, Some("HMLB")).await.unwrap();
+        assert!(keys(&tasks).iter().all(|key| key.starts_with("HMLB-")));
+        assert_eq!(tasks[0]["realm"], "HMLB");
+        let tasks = search_tasks(&pool, "hmlb-2", None, None).await.unwrap();
+        assert_eq!(keys(&tasks)[0], "HMLB-2");
+        let focus_in = async |realm| focus(&pool, None, false, false, realm).await.unwrap();
+        assert_eq!(keys(&focus_in(Some("LIFE")).await["due"]), ["LIFE-2"]);
+        assert_eq!(focus_in(None).await["due"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            focus_in(Some("HMLB")).await["routines"][0]["routines"][0]["key"],
+            "HMLB-3"
+        );
+        let names = |value: Value| {
+            (value.as_array().unwrap().iter())
+                .map(|s| s["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(spaces(&pool, Some("HMLB")).await.unwrap()), ["hmlb"]);
+        assert_eq!(
+            names(search_spaces(&pool, "", None, Some("LIFE")).await.unwrap()),
+            ["life"]
+        );
+        assert_eq!(
+            names(search_spaces(&pool, "", None, None).await.unwrap()).len(),
+            2
+        );
+
+        // Pickers list every realm, the preferred one first, and say which realm each is in.
+        let targets = search_link_targets(&pool, "goal", None, Some("hmlb"))
+            .await
+            .unwrap();
+        let found = keys(&targets["items"]);
+        let realms = found
+            .iter()
+            .map(|key| key.split('-').next().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(realms, ["HMLB", "HMLB", "HMLB", "LIFE", "LIFE", "LIFE"]);
+        let parents = |realm: &str| ParentSearch {
+            q: "task".into(),
+            kinds: None,
+            exclude: None,
+            limit: None,
+            realm: Some(realm.into()),
+        };
+        let found = search_parents(&pool, parents("LIFE")).await.unwrap();
+        assert_eq!(found["items"][0]["realm"], "LIFE");
+        assert_eq!(
+            found["items"].as_array().unwrap().last().unwrap()["realm"],
+            "HMLB"
+        );
+
+        let error = goals(&pool, Some("NOPE")).await.unwrap_err();
+        assert_eq!(
+            (error.0.as_u16(), error.1.as_str()),
+            (404, "realm NOPE not found")
+        );
     }
 }

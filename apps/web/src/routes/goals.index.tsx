@@ -3,6 +3,8 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ChevronRight } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { ItemKey, KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, SpaceChips, StatusBadge } from "@/components"
+import { RealmField } from "@/components/realms"
+import { useRealm } from "@/lib/realm"
 import { useCreateGoal, useGoals, useUpdateGoal, useUpdateTask } from "@/lib/api"
 import type { GoalRow, GoalStatus, TaskSummary } from "@/lib/api-types"
 
@@ -97,7 +99,8 @@ function NewGoal({ close }: { close: () => void }) {
           e.preventDefault()
           if (!name.trim() || create.isPending) return
           try {
-            const goal = await create.mutateAsync({ name: name.trim(), labels })
+            const realm = String(new FormData(e.currentTarget).get("realm"))
+            const goal = await create.mutateAsync({ name: name.trim(), labels, realm })
             close()
             void navigate({ to: "/goals/$goalId", params: { goalId: goal.key } })
           } catch {
@@ -116,6 +119,7 @@ function NewGoal({ close }: { close: () => void }) {
             autoFocus
           />
         </label>
+        <RealmChoice />
         <div className="space-y-1">
           <span>Labels</span>
           <LabelPicker value={labels} onChange={setLabels} />
@@ -131,6 +135,19 @@ function NewGoal({ close }: { close: () => void }) {
         </div>
       </form>
     </div>
+  )
+}
+
+/** In All realms the user picks the new goal's realm; otherwise it goes into the current one. */
+function RealmChoice() {
+  const realm = useRealm()
+  return realm ? (
+    <RealmField />
+  ) : (
+    <label className="block space-y-1">
+      <span>Realm</span>
+      <RealmField />
+    </label>
   )
 }
 

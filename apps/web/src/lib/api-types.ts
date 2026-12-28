@@ -20,8 +20,14 @@ export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 export type TicketKind = 'goal' | 'task' | 'routine';
 export type ParentKind = 'goal' | 'task';
 
-/** A ticket's key, such as "G-1", "T-2" or "R-3": the API names tickets by key (see Ticket keys). */
+/** A ticket's key: its realm's prefix and a number from that realm's sequence, such as "LIFE-31" or "HMLB-5". The API names tickets by key (see Ticket keys). */
 export type ItemKey = string;
+
+/** A realm's key prefix: 1 to 10 capital letters, never G, T, R or P. */
+export type RealmPrefix = string;
+export type RealmColor = 'lavender' | 'blue' | 'green' | 'amber' | 'red' | 'teal' | 'pink' | 'slate';
+/** GET /api/realms lists them by `position`. A ticket's realm is its prefix. */
+export interface Realm { prefix: RealmPrefix; name: string; color: RealmColor; position: number; ticket_count: number }
 
 /** A ticket's parent as responses give it. Requests pass the parent's key instead. */
 export interface ParentRef { kind: ParentKind; key: ItemKey }
@@ -37,11 +43,11 @@ export interface ApiError { error: string }
 
 // ---------- entities (returned by create / update) ----------
 export interface Goal {
-  kind: 'goal'; key: ItemKey; name: string; description: string; status: GoalStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
+  kind: 'goal'; key: ItemKey; realm: RealmPrefix; name: string; description: string; status: GoalStatus; parent: ParentRef | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Task {
-  kind: 'task'; key: ItemKey; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
+  kind: 'task'; key: ItemKey; realm: RealmPrefix; name: string; description: string; status: TaskStatus; parent: ParentRef | null;
   deadline: DateStr | null; labels: string[]; spaces: string[];
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
@@ -51,7 +57,7 @@ export interface Step {
   pinned: boolean; pinned_at: Timestamp | null; created_at: Timestamp; updated_at: Timestamp;
 }
 export interface Routine {
-  kind: 'routine'; key: ItemKey; name: string; description: string; status: RoutineStatus;
+  kind: 'routine'; key: ItemKey; realm: RealmPrefix; name: string; description: string; status: RoutineStatus;
   /** Null only when the parent was removed outside the API. */
   parent: ParentRef | null; labels: string[]; spaces: string[];
   weekdays: Weekday[];          // sorted ascending
@@ -63,7 +69,7 @@ export interface Routine {
 export interface Comment { id: Uuid; body: string; created_at: Timestamp; updated_at: Timestamp }
 export type EnvironmentColor = 'orange' | 'blue' | 'teal' | 'violet' | 'slate' | 'amber' | 'rose' | 'green';
 export interface Environment { id: Uuid; name: string; icon: string | null; color: EnvironmentColor | null }
-export interface BacklogList { id: Uuid; name: string; position: number }
+export interface BacklogList { id: Uuid; realm: RealmPrefix; name: string; position: number }
 
 /** A stored routine tick. Lists hold only these: a missing past date is skip, and today without one is pending when `scheduled_today`. */
 export interface TickRecord { date: DateStr; value: 'success' | 'fail'; ticked_at: Timestamp }
@@ -71,12 +77,13 @@ export interface TickRecord { date: DateStr; value: 'success' | 'fail'; ticked_a
 export interface DayTick { date: DateStr; value: EffectiveTick; ticked_at: Timestamp | null }
 
 // ---------- request bodies ----------
-/** `labels` and `spaces` (own spaces) replace the whole set (see Labels below). `parent` is a goal's key for a goal, and a goal's or task's key otherwise. */
-export interface CreateGoal { name: string; parent?: ItemKey | null; description?: string; status?: GoalStatus; pinned?: boolean; labels?: string[]; spaces?: string[] }
+/** `labels` and `spaces` (own spaces) replace the whole set (see Labels below). `parent` is a goal's key for a goal, and a goal's or task's key otherwise.
+ * `realm` is required without a parent; a child always takes its parent's realm. On update it moves a top-level ticket and its whole tree (see Realms). */
+export interface CreateGoal { name: string; parent?: ItemKey | null; realm?: RealmPrefix; description?: string; status?: GoalStatus; pinned?: boolean; labels?: string[]; spaces?: string[] }
 export type UpdateGoal = Partial<CreateGoal>;
 
 export interface CreateTask {
-  name: string; parent?: ItemKey | null; description?: string; status?: TaskStatus;
+  name: string; parent?: ItemKey | null; realm?: RealmPrefix; description?: string; status?: TaskStatus;
   deadline?: DateStr | null; pinned?: boolean; labels?: string[]; spaces?: string[];
   backlog_list_id?: Uuid | null;   // create only: drop the new task into a backlog list (appended at the end)
 }
@@ -103,13 +110,18 @@ export type UpdateComment = CreateComment;
 export interface CreateEnvironment { name: string; icon?: string | null; color?: EnvironmentColor | null }
 export type UpdateEnvironment = Partial<CreateEnvironment>;
 
-export interface CreateBacklogList { name: string }
+export interface CreateBacklogList { name: string; realm: RealmPrefix }
 export type UpdateBacklogList = Partial<{ name: string; position: number }>;
 export interface BacklogMove {
   key: ItemKey;          // a task
   list_id: Uuid | null;   // null = the general Backlog
   index: number;        // 0-based index among the target list's visible items, after removing the moved item
+  realm?: RealmPrefix;   // the realm the Backlog is filtered to, so the index counts the rows it shows
 }
+
+export interface CreateRealm { prefix: RealmPrefix; name: string; color?: RealmColor }
+/** A new `prefix` gives every ticket in the realm a new key and retires the old prefix for good; `position` is the realm's new index. */
+export type UpdateRealm = Partial<CreateRealm & { position: number }>;
 
 // ---------- shared summaries ----------
 export interface TaskSummary {
@@ -138,11 +150,11 @@ export type TreeNode =
   | (Pick<Goal, "kind" | "key" | "name" | "status" | "pinned" | "spaces"> & { progress: Progress; effective_spaces: string[] });
 
 /** For pickers. */
-export interface TaskOption { kind: 'task'; key: ItemKey; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
+export interface TaskOption { kind: 'task'; key: ItemKey; realm: RealmPrefix; name: string; status: TaskStatus; breadcrumb: Breadcrumb }
 
 // ---------- GET /api/parents and GET /api/links/targets ----------
-/** `exclude` is a key: that ticket and everything under it are left out. */
-export interface ParentOption { kind: TicketKind; key: ItemKey; name: string; path: string }
+/** `exclude` is a key: that ticket and everything under it are left out. `realm` ranks that realm's tickets first; others still show. */
+export interface ParentOption { kind: TicketKind; key: ItemKey; realm: RealmPrefix; name: string; path: string }
 export interface Parents { items: ParentOption[] }
 
 // ---------- GET /api/sidebar ----------

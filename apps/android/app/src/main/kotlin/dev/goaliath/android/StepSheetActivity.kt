@@ -692,7 +692,7 @@ internal fun TaskPickerDialog(
         title = { Text(title) },
         text = {
             Column {
-                OutlinedTextField(query, { query = it }, placeholder = { Text("Search tasks or T-12") }, singleLine = true)
+                OutlinedTextField(query, { query = it }, placeholder = { Text("Search tasks or LIFE-12") }, singleLine = true)
                 Column(Modifier.padding(top = 8.dp).height(260.dp).verticalScroll(rememberScrollState())) {
                     val matchingFocus = focusTasks.filter {
                     "${it.key} ${it.name}".contains(query.trim(), ignoreCase = true)

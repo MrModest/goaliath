@@ -16,7 +16,7 @@ const pinKey = "goaliath:pin-new-step"
 
 function readLastTask() {
   try {
-    // A key such as T-3; an old numeric id from before keys is ignored.
+    // A key such as LIFE-3; an old numeric id from before keys is ignored.
     const key = localStorage.getItem(lastTaskKey)
     return key && /^[A-Z]+-[1-9]\d*$/.test(key) ? key : null
   } catch {
@@ -138,7 +138,7 @@ function NewStepForm({
         className="field-control"
         type="search"
         autoComplete="off"
-        placeholder="Search open tasks or a key like T-3…"
+        placeholder="Search open tasks or a key like LIFE-3…"
         value={search}
         readOnly={create.isPending}
         onChange={(event) => setSearch(event.target.value)}

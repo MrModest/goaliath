@@ -209,7 +209,7 @@ function Node({ node, parent, depth, folded, drop, busy }: Omit<LevelProps, "nod
 }
 
 /** Adds a child task or routine under `parent`, or moves an existing task there. */
-export function AddChild({ parent }: { parent: Key }) {
+export function AddChild({ parent, realm }: { parent: Key; realm: string }) {
   const [open, setOpen] = useState(false), [kind, setKind] = useState("task"), [name, setName] = useState(""), [error, setError] = useState("")
   const task = useCreateTask(), routine = useCreateRoutine(), attach = useAttachChild()
   const busy = task.isPending || routine.isPending || attach.isPending
@@ -223,6 +223,7 @@ export function AddChild({ parent }: { parent: Key }) {
       kinds={["task"]}
       value={null}
       exclude={parent}
+      realm={realm}
       label="Move a task here"
       placeholder="Move a task here…"
       disabled={busy}

@@ -7,6 +7,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query"
 import type * as Api from "./api-types"
+import { setRealm, useRealm } from "./realm"
 
 export async function apiRequest<T>(
   path: string,
@@ -41,6 +42,17 @@ function withSearch(
   }
   return search.size ? `${path}?${search}` : path
 }
+
+/** A list read filtered to the current realm, unless All realms is chosen. */
+function useRealmPath(
+  path: string,
+  params: Record<string, string | number | boolean | undefined> = {}
+) {
+  return withSearch(path, { ...params, realm: useRealm() ?? undefined })
+}
+
+/** The Backlog page's cache paths, with or without a realm filter. */
+const isBacklogPath = (path: string) => /^\/backlog(\?|$)/.test(path)
 
 function useRead<T, Wire = T>(
   path: string,
@@ -196,7 +208,7 @@ function patchCache(
     const path = String(key[1])
     let next = patchEntity(data, undefined, target, update)
     if (extra) next = extra(path, next)
-    if (path === "/backlog" && next !== data) next = keepBacklog(next as Api.Backlog)
+    if (isBacklogPath(path) && next !== data) next = keepBacklog(next as Api.Backlog)
     if (next !== data) client.setQueryData(key, next)
   }
 }
@@ -257,27 +269,27 @@ function optimisticUpdate<T extends object>(kind: EntityKind, ref: string) {
 const ticketPath = (key: Api.ItemKey) => `/tickets/${key}`
 
 export function useSidebar() {
-  return useRead<Api.Sidebar>("/sidebar")
+  return useRead<Api.Sidebar>(useRealmPath("/sidebar"))
 }
 export function useBoard(
   filters: { pinned?: boolean; goals?: string; space?: string } = {}
 ) {
-  return useRead<Api.Board>(withSearch("/board", filters))
+  return useRead<Api.Board>(useRealmPath("/board", filters))
 }
 export function useBacklog() {
-  return useRead<Api.Backlog>("/backlog")
+  return useRead<Api.Backlog>(useRealmPath("/backlog"))
 }
 export function useAllItems() {
-  return useRead<Api.BacklogItem[]>("/items")
+  return useRead<Api.BacklogItem[]>(useRealmPath("/items"))
 }
 export function useGoals(enabled = true) {
-  return useRead<Api.GoalsPage>("/goals", enabled)
+  return useRead<Api.GoalsPage>(useRealmPath("/goals"), enabled)
 }
 export function useGoal(key: Api.ItemKey) {
   return useRead<Api.GoalDetail>(ticketPath(key))
 }
 export function useTaskSearch(q = "", enabled = true) {
-  return useRead<Api.TaskOption[]>(withSearch("/tasks/search", { q }), enabled)
+  return useRead<Api.TaskOption[]>(useRealmPath("/tasks/search", { q }), enabled)
 }
 export function useEnvironments() {
   return useRead<Api.Environment[]>("/environments")
@@ -491,6 +503,38 @@ export function useUpdateEnvironment(id: Api.Uuid) {
 export function useDeleteEnvironment(id: Api.Uuid) {
   return useWrite<void, void>("DELETE", `/environments/${id}`)
 }
+export function useRealms() {
+  return useRead<Api.Realm[]>("/realms")
+}
+// Cache the answer before switching, so the switcher never sees a prefix its list lacks (and falls back to All realms).
+export function useCreateRealm() {
+  return useWrite<Api.CreateRealm, Api.Realm>("POST", "/realms", {
+    applyResult: (client, realm) => {
+      client.setQueryData<Api.Realm[]>(["api", "/realms"], (realms) => realms && [...realms, realm])
+      setRealm(realm.prefix)
+    },
+  })
+}
+/** Following a prefix change when it renames the current realm. */
+export function useUpdateRealm(prefix: Api.RealmPrefix) {
+  const current = useRealm()
+  return useWrite<Api.UpdateRealm, Api.Realm>("PATCH", `/realms/${prefix}`, {
+    applyResult: (client, realm) => {
+      client.setQueryData<Api.Realm[]>(["api", "/realms"], (realms) =>
+        realms?.map((old) => (old.prefix === prefix ? realm : old))
+      )
+      if (current === prefix && realm.prefix !== prefix) setRealm(realm.prefix)
+    },
+  })
+}
+export function useDeleteRealm(prefix: Api.RealmPrefix) {
+  const current = useRealm()
+  return useWrite<void, void>("DELETE", `/realms/${prefix}`, {
+    applyResult: () => {
+      if (current === prefix) setRealm(null)
+    },
+  })
+}
 export function useCreateBacklogList() {
   return useWrite<Api.CreateBacklogList, Api.BacklogList>(
     "POST",
@@ -506,15 +550,18 @@ export function useUpdateBacklogList(id: Api.Uuid) {
 export function useDeleteBacklogList(id: Api.Uuid) {
   return useWrite<void, void>("DELETE", `/backlog/lists/${id}`)
 }
+/** `realm` ranks that realm's tickets first (the current realm by default); the others are still listed. */
 export function useParents(
   q: string,
-  options: { kinds?: string; exclude?: Api.ItemKey; enabled?: boolean } = {}
+  options: { kinds?: string; exclude?: Api.ItemKey; enabled?: boolean; realm?: Api.RealmPrefix } = {}
 ) {
+  const current = useRealm()
   const path = withSearch("/parents", {
     q,
     kinds: options.kinds ?? "goal,task",
     exclude: options.exclude,
     limit: 20,
+    realm: options.realm ?? current ?? undefined,
   })
   return useQuery({
     queryKey: ["api", path],
@@ -524,7 +571,7 @@ export function useParents(
   })
 }
 export function useLinkTargets(q: string, enabled: boolean) {
-  const path = withSearch("/links/targets", { q, limit: 20 })
+  const path = useRealmPath("/links/targets", { q, limit: 20 })
   return useQuery({
     queryKey: ["api", path],
     queryFn: ({ signal }) => apiRequest<Api.Parents>(path, { signal }),
@@ -534,7 +581,9 @@ export function useLinkTargets(q: string, enabled: boolean) {
 }
 /** Label suggestions, or space suggestions with `source` "/spaces". */
 export function useLabels(q: string, enabled: boolean, source = "/labels") {
-  const path = withSearch(source, { q, limit: 20 })
+  const realm = useRealm()
+  // Spaces are suggested from the current realm; labels are shared by every realm.
+  const path = withSearch(source, { q, limit: 20, realm: source === "/spaces" ? (realm ?? undefined) : undefined })
   return useQuery({
     queryKey: ["api", path],
     queryFn: ({ signal }) => apiRequest<Api.LabelOption[]>(path, { signal }),
@@ -543,9 +592,12 @@ export function useLabels(q: string, enabled: boolean, source = "/labels") {
   })
 }
 export function useMoveBacklogItem() {
+  const realm = useRealm() ?? undefined
+  const path = useRealmPath("/backlog")
   return useWrite<Api.BacklogMove, void>("POST", "/backlog/move", {
+    body: (input) => ({ ...input, realm }),
     optimistic: (client, { key, list_id, index }) =>
-      client.setQueryData<Api.Backlog>(["api", "/backlog"], (data) => {
+      client.setQueryData<Api.Backlog>(["api", path], (data) => {
         if (!data) return data
         let moved: Api.BacklogItem | undefined
         const take = (items: Api.BacklogItem[]) =>
@@ -676,7 +728,7 @@ export function useFocus(filters: { env?: Api.Uuid; show_done?: boolean } = {}) 
     }
   }
   return useRead<FocusView, Api.Focus>(
-    withSearch("/focus", filters),
+    useRealmPath("/focus", filters),
     true,
     select,
     normalizeFocus
@@ -701,7 +753,7 @@ export function useRoutines() {
       })),
     }
   }
-  return useRead<RoutinesView, Api.RoutinesPage>("/routines", true, select, (page) => ({
+  return useRead<RoutinesView, Api.RoutinesPage>(useRealmPath("/routines"), true, select, (page) => ({
     ...page,
     groups: page.groups.map((group) => ({
       ...group,

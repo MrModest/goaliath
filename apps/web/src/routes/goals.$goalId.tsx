@@ -1,4 +1,5 @@
-import { createFileRoute, Link } from "@tanstack/react-router"
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
+import { RealmProperty } from "@/components/realms"
 import { ItemKey, LabelPicker } from "@/components"
 import {
   AddChild,
@@ -26,6 +27,7 @@ function GoalPage() {
   const goal = useTicketRoute("goal", data)
   const update = useUpdateGoal(key)
   const remove = useDeleteTicket(key)
+  const navigate = useNavigate()
   if (!goal)
     return <p className="p-8 text-sm text-muted-foreground">{error ? String(error) : "Loading…"}</p>
 
@@ -79,6 +81,15 @@ function GoalPage() {
       properties={
         <PropertiesPanel>
           <PropRow label="Status">{status}</PropRow>
+          <PropRow label="Realm">
+            <RealmProperty
+              ticket={goal}
+              busy={update.isPending}
+              onMove={(realm) =>
+                update.mutate({ realm }, { onSuccess: (moved) => void navigate({ to: "/goals/$goalId", params: { goalId: moved.key }, replace: true }) })
+              }
+            />
+          </PropRow>
           <PropRow label="Sidebar pin">{pin}</PropRow>
           <PropRow label="Labels">
             <LabelPicker inlineEdit value={goal.labels} onChange={(labels) => update.mutate({ labels })} />
@@ -106,7 +117,7 @@ function GoalPage() {
         </p>
       </div>
       <Contents parent={key} nodes={goal.children} folded />
-      <AddChild parent={key} />
+      <AddChild parent={key} realm={goal.realm} />
       <Links key={key} owner={key} links={goal.links} />
     </DetailLayout>
   )

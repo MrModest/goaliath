@@ -1,7 +1,7 @@
 import { toast } from "sonner"
 import type { ItemKey as Key } from "@/lib/api-types"
 
-/** The muted Jira-style key ("T-3"). `copy` makes it a button that copies the key. */
+/** The muted Jira-style key ("LIFE-3"). `copy` makes it a button that copies the key. */
 export function ItemKey({ value, copy = false }: { value: Key; copy?: boolean }) {
   if (!copy) return <span className="item-key">{value}</span>
   return (

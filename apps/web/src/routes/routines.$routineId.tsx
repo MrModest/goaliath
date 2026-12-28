@@ -16,6 +16,7 @@ import {
   useTicketRoute,
 } from "@/components/detail"
 import { LabelPicker, ParentPicker } from "@/components"
+import { RealmProperty } from "@/components/realms"
 import { ScheduleEditor } from "@/components/routine/schedule-editor"
 import {
   tickLabels,
@@ -119,9 +120,13 @@ function RoutinePage() {
             saving={update.isPending}
             onSave={(patch) => update.mutate(patch)}
           />
+          <PropRow label="Realm">
+            <RealmProperty ticket={{ ...routine, parent: true }} onMove={() => {}} />
+          </PropRow>
           <PropRow label="Belongs to">
             <ParentPicker
               label="Belongs to"
+              realm={routine.realm}
               value={routine.breadcrumb.at(-1) ?? null}
               onChange={(parent) => {
                 if (parent) update.mutate({ parent })

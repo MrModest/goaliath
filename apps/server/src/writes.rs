@@ -9,7 +9,7 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use crate::{
     db::{
         BacklogMember, Error, Kind, Result, TICKETS, TicketRef, backlog_members, entity, exists,
-        find_key, key_sql, new_id, resolve,
+        find_key, key_sql, new_id, realm_id, resolve,
     },
     logic::{Calendar, DayTick, Schedule, today},
 };
@@ -70,6 +70,8 @@ enum Input {
     TaskKey,
     /// A backlog list's UUID.
     BacklogList,
+    /// A realm's prefix; stored as `realm_id`.
+    Realm,
     Weekdays,
     EnvironmentIds,
     /// `labels` or `spaces`: the field name is also the table.
@@ -83,9 +85,10 @@ impl Input {
             Self::Flag => "a boolean",
             Self::Integer => "an integer",
             Self::Positive => "a positive integer",
-            Self::Parent => "a key such as T-2",
-            Self::TaskKey => "a key such as T-3",
+            Self::Parent => "a key such as LIFE-2",
+            Self::TaskKey => "a key such as LIFE-3",
             Self::BacklogList => "a UUID",
+            Self::Realm => "a realm prefix such as LIFE",
             Self::Weekdays => "an array of integers from 1 to 7",
             Self::EnvironmentIds => "an array of UUIDs",
             Self::Tags => "an array of strings",
@@ -153,7 +156,9 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
         ],
         Kind::BacklogList => {
             let mut fields = vec![required("name", Text)];
-            if !creating {
+            if creating {
+                fields.push(required("realm", Realm));
+            } else {
                 fields.push(field("position", Integer));
             }
             fields
@@ -174,6 +179,8 @@ fn fields(kind: Kind, creating: bool) -> Vec<Field> {
                 nullable("parent", Parent)
             },
             required("name", Text),
+            // Required for a ticket without a parent; checked in insert.
+            field("realm", Realm),
             field("description", Text),
             field("pinned", Flag),
             nullable("deadline", Date),
@@ -194,7 +201,7 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
     let mut required = Vec::new();
     for field in fields(kind, creating) {
         let mut schema = match field.input {
-            Text | Parent | TaskKey | BacklogList => json!({ "type": "string" }),
+            Text | Parent | TaskKey | BacklogList | Realm => json!({ "type": "string" }),
             Icon => json!({ "type": "string", "pattern": ICON_PATTERN }),
             Choice(options) => json!({ "type": "string", "enum": options }),
             Flag => json!({ "type": "boolean" }),
@@ -210,12 +217,19 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
         };
         if let Some(description) = match field.name {
             "parent" if field.nullable && kind == Kind::Goal => {
-                Some("The parent goal's key, such as G-1, or null to remove the parent.")
+                Some("The parent goal's key, such as LIFE-1, or null to remove the parent.")
             }
-            "parent" if field.nullable => {
-                Some("The parent goal's or task's key, such as T-2, or null to remove the parent.")
-            }
-            "parent" => Some("The parent goal's or task's key, such as T-2."),
+            "parent" if field.nullable => Some(
+                "The parent goal's or task's key, such as LIFE-2, or null to remove the parent. The parent must be in the same realm.",
+            ),
+            "parent" => Some("The parent goal's or task's key, such as LIFE-2."),
+            "realm" if kind == Kind::BacklogList => Some("The realm's prefix, such as LIFE."),
+            "realm" if creating => Some(
+                "The realm's prefix, such as LIFE. Required for a ticket without a parent; a child always takes its parent's realm, so leave it out or pass the same one.",
+            ),
+            "realm" => Some(
+                "Move this top-level ticket and its whole tree to the realm with this prefix. Every ticket in the tree gets a new key from that realm, and a comment recording the old key; the old keys stop working. A ticket with a parent can't move on its own: move its root.",
+            ),
             "due" | "deadline" | "anchor_date" => Some("Date in YYYY-MM-DD format."),
             "environment_ids" => {
                 Some("Replaces the whole set of environment ids. Send [] to clear it.")
@@ -223,7 +237,7 @@ pub fn entity_schema(kind: Kind, creating: bool) -> Value {
             "backlog_list_id" => {
                 Some("Append to this backlog list (its id). Use null for the general backlog.")
             }
-            "task_key" => Some("Move the step to the end of this task (its key, such as T-3)."),
+            "task_key" => Some("Move the step to the end of this task (its key, such as LIFE-3)."),
             "labels" => Some(
                 "Replaces the whole set of labels. Whitespace inside a label becomes '-'; labels match case-insensitively and reuse the existing casing. Send [] to clear it.",
             ),
@@ -422,6 +436,10 @@ async fn columns(
             continue;
         };
         let invalid = || Error::expected(name, field.input.expected());
+        if matches!(field.input, Input::Realm) && !field.required && value.is_null() {
+            // No realm: a child takes its parent's, and insert asks for one otherwise.
+            continue;
+        }
         if field.required && value.is_null() {
             return Err(Error::required(name));
         }
@@ -489,6 +507,11 @@ async fn columns(
                 }
                 Input::BacklogList => {
                     exists(conn, Kind::BacklogList, value.as_str().ok_or_else(invalid)?).await?;
+                }
+                Input::Realm => {
+                    let realm = realm_id(conn, value.as_str().ok_or_else(invalid)?).await?;
+                    columns.push(("realm_id", json!(realm)));
+                    continue;
                 }
                 Input::EnvironmentIds => {
                     relations.environment_ids =
@@ -690,6 +713,124 @@ async fn start_pinned_task(conn: &mut SqliteConnection, id: &str) -> Result<()> 
     Ok(())
 }
 
+/// A ticket's realm UUID and key.
+async fn ticket_realm(conn: &mut SqliteConnection, id: &str) -> Result<(String, String)> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT t.realm_id, {} FROM tickets t WHERE t.id = ?",
+        key_sql("t")
+    ))
+    .bind(id)
+    .fetch_one(conn)
+    .await?)
+}
+
+async fn realm_name(conn: &mut SqliteConnection, realm: &str) -> Result<String> {
+    Ok(sqlx::query_scalar("SELECT name FROM realms WHERE id = ?")
+        .bind(realm)
+        .fetch_one(conn)
+        .await?)
+}
+
+/// Refuses a parent outside the realm `realm` of the ticket `key` (None: a new ticket).
+async fn check_parent_realm(
+    conn: &mut SqliteConnection,
+    parent: &str,
+    realm: &str,
+    key: Option<&str>,
+) -> Result<()> {
+    let (parent_realm, parent_key) = ticket_realm(conn, parent).await?;
+    if parent_realm == realm {
+        return Ok(());
+    }
+    let (theirs, ours) = (
+        realm_name(conn, &parent_realm).await?,
+        realm_name(conn, realm).await?,
+    );
+    let ticket = key.unwrap_or("The new ticket");
+    Err(Error(
+        StatusCode::CONFLICT,
+        format!(
+            "{parent_key} is in {theirs}, but {ticket} is in {ours}: a parent and its child must be in the same realm"
+        ),
+    ))
+}
+
+/// Refuses a list of another realm than the task's.
+async fn check_list_realm(conn: &mut SqliteConnection, list: &str, realm: &str) -> Result<()> {
+    let list_realm: String = sqlx::query_scalar("SELECT realm_id FROM backlog_lists WHERE id = ?")
+        .bind(list)
+        .fetch_one(&mut *conn)
+        .await?;
+    if list_realm != realm {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            format!(
+                "That backlog list is in {}; a task can only go into a list of its own realm",
+                realm_name(conn, &list_realm).await?
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Moves the top-level ticket `root` and its whole tree to the realm `realm`. Parents first, each
+/// ticket takes the next number of the new realm and gets a comment with its old key. Tasks leave
+/// their named backlog lists, which belong to the old realm, for the end of the general Backlog.
+async fn move_tree(
+    conn: &mut SqliteConnection,
+    root: &str,
+    realm: &str,
+    timestamp: &str,
+) -> Result<()> {
+    let tree: Vec<(String, String)> = sqlx::query_as(&format!(
+        "WITH RECURSIVE tree(id, depth) AS (
+             SELECT ?, 0 UNION ALL
+             SELECT t.id, tree.depth + 1 FROM tickets t JOIN tree ON t.parent_id = tree.id
+         )
+         SELECT t.id, {} FROM tree JOIN tickets t ON t.id = tree.id
+         ORDER BY tree.depth, t.position, t.number",
+        key_sql("t")
+    ))
+    .bind(root)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (id, old_key) in tree {
+        sqlx::query("UPDATE key_sequences SET last_number = last_number + 1 WHERE realm = ?")
+            .bind(realm)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "UPDATE tickets SET realm_id = ?1, updated_at = ?2,
+                 number = (SELECT last_number FROM key_sequences WHERE realm = ?1)
+             WHERE id = ?3",
+        )
+        .bind(realm)
+        .bind(timestamp)
+        .bind(&id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            "UPDATE backlog_entries SET list_id = NULL, position = NULL
+             WHERE ticket_id = ? AND list_id IS NOT NULL",
+        )
+        .bind(&id)
+        .execute(&mut *conn)
+        .await?;
+        let (_, new_key) = ticket_realm(conn, &id).await?;
+        sqlx::query(
+            "INSERT INTO ticket_comments (id, ticket_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(new_id())
+        .bind(&id)
+        .bind(format!("Migrated: {old_key} -> {new_key}"))
+        .bind(timestamp)
+        .bind(timestamp)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> Result<Value> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let (_, item) = insert(&mut tx, kind, data, None).await?;
@@ -743,12 +884,37 @@ pub async fn insert(
             };
             columns.push(("status", json!(status)));
         }
-        if let Some(Value::String(parent)) = column(&columns, "parent_id") {
-            let parent = parent.clone();
-            columns.push(("position", json!(next_child_position(conn, &parent).await?)));
-        }
+        let realm = take(&mut columns, &["realm_id"])
+            .pop()
+            .map(|(_, realm)| realm);
+        let realm = match column(&columns, "parent_id").cloned() {
+            Some(Value::String(parent)) => {
+                columns.push(("position", json!(next_child_position(conn, &parent).await?)));
+                let (parent_realm, parent_key) = ticket_realm(conn, &parent).await?;
+                if let Some(Value::String(realm)) = &realm {
+                    check_parent_realm(conn, &parent, realm, None).await.map_err(|_| {
+                        Error::invalid(format!(
+                            "realm must be {parent_key}'s realm: a child always takes its parent's realm"
+                        ))
+                    })?;
+                }
+                parent_realm
+            }
+            _ => match realm {
+                Some(Value::String(realm)) => realm,
+                _ => {
+                    return Err(Error::invalid(
+                        "realm is required for a ticket without a parent",
+                    ));
+                }
+            },
+        };
+        columns.push(("realm_id", json!(realm)));
         if kind == Kind::Task {
             let list = list.and_then(|(_, list)| list.as_str().map(str::to_owned));
+            if let Some(list) = &list {
+                check_list_realm(conn, list, &realm).await?;
+            }
             let position = append_backlog(conn, list.as_deref()).await?;
             backlog = Some((list, position));
         }
@@ -793,6 +959,34 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: &str, data: Value) -> Res
             columns.push(("position", json!(next_step_position(&mut tx, &task).await?)));
         }
     }
+    let mut move_to = None;
+    if kind.is_ticket() {
+        let (realm, key) = ticket_realm(&mut tx, id).await?;
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT parent_id FROM tickets WHERE id = ?")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let parent = column(&columns, "parent_id").cloned();
+        if let Some((_, Value::String(new_realm))) = take(&mut columns, &["realm_id"]).pop()
+            && new_realm != realm
+        {
+            if parent.is_some() {
+                return Err(Error::invalid(
+                    "Change the realm and the parent in separate requests",
+                ));
+            }
+            if current.is_some() {
+                return Err(Error::invalid(format!(
+                    "{key} belongs to its parent's realm; move the top-level ticket to move the whole tree"
+                )));
+            }
+            move_to = Some(new_realm);
+        }
+        if let Some(Value::String(parent)) = &parent {
+            check_parent_realm(&mut tx, parent, &realm, Some(&key)).await?;
+        }
+    }
     if kind.is_ticket()
         && let Some(Value::String(parent)) = column(&columns, "parent_id").cloned()
     {
@@ -808,8 +1002,15 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: &str, data: Value) -> Res
             ));
         }
     }
+    if let Some(realm) = &move_to {
+        move_tree(&mut tx, id, realm, &timestamp).await?;
+    }
     if let Some((_, list)) = take(&mut columns, &["backlog_list_id"]).pop() {
         let list = list.as_str().map(str::to_owned);
+        if let Some(list) = &list {
+            let (realm, _) = ticket_realm(&mut tx, id).await?;
+            check_list_realm(&mut tx, list, &realm).await?;
+        }
         let current: Option<String> =
             sqlx::query_scalar("SELECT list_id FROM backlog_entries WHERE ticket_id = ?")
                 .bind(id)
@@ -1044,8 +1245,10 @@ async fn set_backlog_positions(
     Ok(())
 }
 
+/// Moves a backlog task to `index` among the rows `list_id` shows: its rows in the realm
+/// `realm` (a prefix) when the page is filtered to one, or in every realm.
 pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
-    let key: String = argument(&data, "key", "a key such as T-3")?;
+    let key: String = argument(&data, "key", "a key such as LIFE-3")?;
     let index: i64 = argument(&data, "index", "an integer")?;
     let list_id = match data.get("list_id") {
         None => return Err(Error::required("list_id")),
@@ -1058,17 +1261,26 @@ pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
         ),
     };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let view = match data.get("realm") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(prefix)) => Some(realm_id(&mut tx, prefix).await?),
+        Some(_) => return Err(Error::expected("realm", "a realm prefix or null")),
+    };
     let ticket = find_key(&mut tx, &key).await?;
     if let Some(id) = &list_id {
         exists(&mut tx, Kind::BacklogList, id).await?;
+        let (realm, _) = ticket_realm(&mut tx, &ticket.id).await?;
+        check_list_realm(&mut tx, id, &realm).await?;
     }
+    let shown =
+        |item: &BacklogMember| !item.nested && view.as_ref().is_none_or(|r| *r == item.realm_id);
     let mut members = backlog_members(&mut tx).await?;
     let source = members
         .iter()
         .position(|item| item.id == ticket.id)
         .ok_or_else(|| Error::invalid("Only tasks in backlog status belong to the backlog"))?;
     let mut moved = members.remove(source);
-    if moved.list_id == list_id && !moved.nested {
+    if moved.list_id == list_id && shown(&moved) {
         members.insert(source, moved);
         let mut target = members
             .into_iter()
@@ -1077,7 +1289,7 @@ pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
         let slots = target
             .iter()
             .enumerate()
-            .filter_map(|(i, item)| (!item.nested).then_some(i))
+            .filter_map(|(i, item)| shown(item).then_some(i))
             .collect::<Vec<_>>();
         let from = slots
             .iter()
@@ -1101,7 +1313,7 @@ pub async fn move_backlog(pool: &SqlitePool, data: Value) -> Result<()> {
         .collect::<Vec<_>>();
     // `index` counts the rows the Backlog shows, which leave out nested tasks.
     let shown = (target.iter().enumerate())
-        .filter(|(_, item)| !item.nested)
+        .filter(|(_, item)| shown(item))
         .map(|(i, _)| i)
         .collect::<Vec<_>>();
     let index = index.clamp(0, shown.len() as i64) as usize;
@@ -1187,9 +1399,32 @@ pub async fn tick(
     Ok(result)
 }
 
+/// Test bodies: a ticket without a parent goes into Life, the realm every new database has.
+#[cfg(test)]
+pub fn in_life(mut data: Value) -> Value {
+    if data.get("parent").is_none_or(Value::is_null) && data.get("realm").is_none() {
+        data["realm"] = json!("LIFE");
+    }
+    data
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `super::create` with the ticket in Life unless it has a parent.
+    async fn create(pool: &SqlitePool, kind: Kind, data: Value) -> Result<Value> {
+        super::create(
+            pool,
+            kind,
+            if kind.is_ticket() {
+                in_life(data)
+            } else {
+                data
+            },
+        )
+        .await
+    }
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use uuid::Uuid;
 
@@ -1337,26 +1572,41 @@ mod tests {
     #[tokio::test]
     async fn delete_refuses_any_ticket_with_children_and_cascades_what_it_owns() {
         let pool = pool().await;
-        let goal = ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // G-1
-        let parent = ticket(&pool, Kind::Task, json!({ "name": "P", "parent": "G-1" })).await; // T-2
-        let a = ticket(&pool, Kind::Task, json!({ "name": "A", "parent": "G-1" })).await; // T-3
-        let b = ticket(&pool, Kind::Task, json!({ "name": "B", "parent": "G-1" })).await; // T-4
+        let goal = ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // LIFE-1
+        let parent = ticket(
+            &pool,
+            Kind::Task,
+            json!({ "name": "P", "parent": "LIFE-1" }),
+        )
+        .await; // LIFE-2
+        let a = ticket(
+            &pool,
+            Kind::Task,
+            json!({ "name": "A", "parent": "LIFE-1" }),
+        )
+        .await; // LIFE-3
+        let b = ticket(
+            &pool,
+            Kind::Task,
+            json!({ "name": "B", "parent": "LIFE-1" }),
+        )
+        .await; // LIFE-4
         let routine = ticket(
             &pool,
             Kind::Routine,
-            json!({ "name": "R", "parent": "T-2" }),
+            json!({ "name": "R", "parent": "LIFE-2" }),
         )
-        .await; // R-5
+        .await; // LIFE-5
         let child = ticket(
             &pool,
             Kind::Task,
-            json!({ "name": "Child", "parent": "T-3" }),
+            json!({ "name": "Child", "parent": "LIFE-3" }),
         )
-        .await; // T-6
+        .await; // LIFE-6
         for (ticket, message) in [
-            (&goal, "G-1 has 3 tasks; move or delete them first"),
-            (&parent, "T-2 has 1 routine; move or delete them first"),
-            (&a, "T-3 has 1 task; move or delete them first"),
+            (&goal, "LIFE-1 has 3 tasks; move or delete them first"),
+            (&parent, "LIFE-2 has 1 routine; move or delete them first"),
+            (&a, "LIFE-3 has 1 task; move or delete them first"),
         ] {
             let error = delete(&pool, ticket.kind, &ticket.id).await.unwrap_err();
             assert_eq!(error.0, StatusCode::CONFLICT);
@@ -1387,10 +1637,10 @@ mod tests {
         )
         .await
         .unwrap();
-        tick(&pool, "R-5", None, "success").await.unwrap();
+        tick(&pool, "LIFE-5", None, "success").await.unwrap();
         crate::links::create(
             &pool,
-            json!({ "type": "blocks", "from": "T-4", "to": "R-5" }),
+            json!({ "type": "blocks", "from": "LIFE-4", "to": "LIFE-5" }),
         )
         .await
         .unwrap();
@@ -1416,72 +1666,113 @@ mod tests {
     #[tokio::test]
     async fn parents_follow_the_rules_and_refuse_cycles() {
         let pool = pool().await;
-        let top = ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // G-1
-        let goal = ticket(&pool, Kind::Goal, json!({ "name": "Sub", "parent": "G-1" })).await; // G-2
-        let outer = ticket(&pool, Kind::Task, json!({ "name": "A", "parent": "G-2" })).await; // T-3
-        let middle = ticket(&pool, Kind::Task, json!({ "name": "B", "parent": "T-3" })).await; // T-4
-        let inner = ticket(&pool, Kind::Task, json!({ "name": "C", "parent": "T-4" })).await; // T-5
+        let top = ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // LIFE-1
+        let goal = ticket(
+            &pool,
+            Kind::Goal,
+            json!({ "name": "Sub", "parent": "LIFE-1" }),
+        )
+        .await; // LIFE-2
+        let outer = ticket(
+            &pool,
+            Kind::Task,
+            json!({ "name": "A", "parent": "LIFE-2" }),
+        )
+        .await; // LIFE-3
+        let middle = ticket(
+            &pool,
+            Kind::Task,
+            json!({ "name": "B", "parent": "LIFE-3" }),
+        )
+        .await; // LIFE-4
+        let inner = ticket(
+            &pool,
+            Kind::Task,
+            json!({ "name": "C", "parent": "LIFE-4" }),
+        )
+        .await; // LIFE-5
         ticket(
             &pool,
             Kind::Routine,
-            json!({ "name": "R", "parent": "T-5" }),
+            json!({ "name": "R", "parent": "LIFE-5" }),
         )
-        .await; // R-6
+        .await; // LIFE-6
         let error = |result: Result<Value>| result.unwrap_err().1;
         let cycle = "A ticket cannot be its own ancestor";
         for (ticket, parent) in [
-            (&outer, "T-3"),  // itself
-            (&outer, "T-4"),  // its child
-            (&outer, "t-5"),  // a deeper task
-            (&top, "G-2"),    // goal under its own subgoal
-            (&middle, "T-5"), // a task under its child
+            (&outer, "LIFE-3"),  // itself
+            (&outer, "LIFE-4"),  // its child
+            (&outer, "life-5"),  // a deeper task
+            (&top, "LIFE-2"),    // goal under its own subgoal
+            (&middle, "LIFE-5"), // a task under its child
         ] {
             let result = update(&pool, ticket.kind, &ticket.id, json!({ "parent": parent }));
             assert_eq!(error(result.await), cycle, "{parent}");
         }
         assert_eq!(
-            error(update(&pool, Kind::Goal, &goal.id, json!({ "parent": "T-3" })).await),
-            "T-3 is a task, but parent needs a goal"
+            error(update(&pool, Kind::Goal, &goal.id, json!({ "parent": "LIFE-3" })).await),
+            "LIFE-3 is a task, but parent needs a goal"
         );
         assert_eq!(
-            error(create(&pool, Kind::Goal, json!({ "name": "x", "parent": "T-5" })).await),
-            "T-5 is a task, but parent needs a goal"
+            error(
+                create(
+                    &pool,
+                    Kind::Goal,
+                    json!({ "name": "x", "parent": "LIFE-5" })
+                )
+                .await
+            ),
+            "LIFE-5 is a task, but parent needs a goal"
         );
         assert_eq!(
-            error(create(&pool, Kind::Task, json!({ "name": "x", "parent": "R-6" })).await),
-            "R-6 is a routine, but parent needs a goal or task"
+            error(
+                create(
+                    &pool,
+                    Kind::Task,
+                    json!({ "name": "x", "parent": "LIFE-6" })
+                )
+                .await
+            ),
+            "LIFE-6 is a routine, but parent needs a goal or task"
         );
         assert!(
             error(create(&pool, Kind::Routine, json!({ "name": "x" })).await).contains("parent")
         );
 
         // Unlimited depth, and steps and child tasks on one task.
-        let deep = create(&pool, Kind::Task, json!({ "name": "D", "parent": "T-5" }))
-            .await
-            .unwrap();
-        assert_eq!(deep["parent"], json!({ "kind": "task", "key": "T-5" }));
+        let deep = create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "D", "parent": "LIFE-5" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(deep["parent"], json!({ "kind": "task", "key": "LIFE-5" }));
         add_step(&pool, &middle, json!({ "text": "Own step" }))
             .await
             .unwrap();
         let routine = create(
             &pool,
             Kind::Routine,
-            json!({ "name": "R2", "parent": "T-4" }),
+            json!({ "name": "R2", "parent": "LIFE-4" }),
         )
         .await
         .unwrap();
-        assert_eq!(routine["parent"], json!({ "kind": "task", "key": "T-4" }));
+        assert_eq!(
+            routine["parent"],
+            json!({ "kind": "task", "key": "LIFE-4" })
+        );
 
         // Moving a subtree elsewhere is fine; the moved task goes last under its new parent.
-        let moved = update(&pool, Kind::Task, &inner.id, json!({ "parent": "g-1" }))
+        let moved = update(&pool, Kind::Task, &inner.id, json!({ "parent": "life-1" }))
             .await
             .unwrap();
-        assert_eq!(moved["parent"], json!({ "kind": "goal", "key": "G-1" }));
+        assert_eq!(moved["parent"], json!({ "kind": "goal", "key": "LIFE-1" }));
         assert_eq!(moved["position"], 1);
-        let moved = update(&pool, Kind::Task, &middle.id, json!({ "parent": "T-5" }))
+        let moved = update(&pool, Kind::Task, &middle.id, json!({ "parent": "LIFE-5" }))
             .await
             .unwrap();
-        assert_eq!(moved["parent"], json!({ "kind": "task", "key": "T-5" }));
+        assert_eq!(moved["parent"], json!({ "kind": "task", "key": "LIFE-5" }));
         let moved = update(&pool, Kind::Goal, &goal.id, json!({ "parent": null }))
             .await
             .unwrap();
@@ -1495,11 +1786,11 @@ mod tests {
     #[tokio::test]
     async fn routines_use_backlog_and_ticks_need_a_routine() {
         let pool = pool().await;
-        ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // G-1
+        ticket(&pool, Kind::Goal, json!({ "name": "Goal" })).await; // LIFE-1
         let routine = create(
             &pool,
             Kind::Routine,
-            json!({ "name": "R", "parent": "G-1", "status": "backlog", "labels": ["l"], "spaces": ["s"] }),
+            json!({ "name": "R", "parent": "LIFE-1", "status": "backlog", "labels": ["l"], "spaces": ["s"] }),
         )
         .await
         .unwrap();
@@ -1510,23 +1801,23 @@ mod tests {
         let error = create(
             &pool,
             Kind::Routine,
-            json!({ "name": "R", "parent": "G-1", "status": "draft" }),
+            json!({ "name": "R", "parent": "LIFE-1", "status": "draft" }),
         )
         .await
         .unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert!(error.1.contains("'draft'"), "{}", error.1);
 
-        let error = tick(&pool, "G-1", None, "success").await.err().unwrap();
+        let error = tick(&pool, "LIFE-1", None, "success").await.err().unwrap();
         assert_eq!(
             (error.0, error.1.as_str()),
             (
                 StatusCode::BAD_REQUEST,
-                "G-1 is a goal, but a tick needs a routine"
+                "LIFE-1 is a goal, but a tick needs a routine"
             )
         );
-        let first = tick(&pool, "R-2", None, "success").await.unwrap();
-        let second = tick(&pool, "R-2", None, "fail").await.unwrap();
+        let first = tick(&pool, "LIFE-2", None, "success").await.unwrap();
+        let second = tick(&pool, "LIFE-2", None, "fail").await.unwrap();
         assert_eq!(second.tick.value, "fail");
         assert_eq!(first.tick.date, second.tick.date);
         assert_eq!(
@@ -1534,7 +1825,333 @@ mod tests {
             1,
             "a second tick on a day updates it"
         );
-        tick(&pool, "R-2", None, "skip").await.unwrap();
+        tick(&pool, "LIFE-2", None, "skip").await.unwrap();
         assert_eq!(count(&pool, "routine_ticks").await, 0);
+    }
+
+    async fn realm(pool: &SqlitePool, prefix: &str) {
+        crate::realms::create(pool, json!({ "prefix": prefix, "name": prefix }))
+            .await
+            .unwrap();
+    }
+
+    async fn key(pool: &SqlitePool, kind: Kind, data: Value) -> String {
+        super::create(pool, kind, data).await.unwrap()["key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn reference(pool: &SqlitePool, key: &str) -> TicketRef {
+        find_key(&mut pool.acquire().await.unwrap(), key)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn top_level_tickets_need_a_realm_and_children_take_their_parents() {
+        let pool = pool().await;
+        let error = super::create(&pool, Kind::Goal, json!({ "name": "G" }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.0, error.1.as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                "realm is required for a ticket without a parent"
+            )
+        );
+        let error = super::create(&pool, Kind::Task, json!({ "name": "T", "parent": null }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.1, "realm is required for a ticket without a parent");
+        let error = super::create(&pool, Kind::Task, json!({ "name": "T", "realm": "NOPE" }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.0, error.1.as_str()),
+            (StatusCode::NOT_FOUND, "realm NOPE not found")
+        );
+        let error = super::create(&pool, Kind::Task, json!({ "name": "T", "realm": 3 }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.1, "realm must be a realm prefix such as LIFE");
+
+        realm(&pool, "HMLB").await;
+        let goal = key(&pool, Kind::Goal, json!({ "name": "G", "realm": "hmlb" })).await;
+        let child = super::create(&pool, Kind::Task, json!({ "name": "C", "parent": goal }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&child["key"], &child["realm"]),
+            (&json!("HMLB-2"), &json!("HMLB"))
+        );
+        let same = json!({ "name": "C2", "parent": "HMLB-2", "realm": "HMLB" });
+        assert_eq!(key(&pool, Kind::Task, same).await, "HMLB-3");
+        let error = super::create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "X", "parent": "HMLB-2", "realm": "LIFE" }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            (error.0, error.1.as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                "realm must be HMLB-2's realm: a child always takes its parent's realm"
+            )
+        );
+        let routine = json!({ "name": "R", "parent": "HMLB-1" });
+        assert_eq!(key(&pool, Kind::Routine, routine).await, "HMLB-4");
+        let life = key(&pool, Kind::Task, json!({ "name": "L", "realm": "LIFE" })).await;
+        assert_eq!(life, "LIFE-1", "each realm numbers from 1");
+
+        // Parents stay within a realm, on update as on create.
+        let task = reference(&pool, &life).await;
+        let error = update(&pool, Kind::Task, &task.id, json!({ "parent": "HMLB-2" }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.0, error.1.as_str()),
+            (
+                StatusCode::CONFLICT,
+                "HMLB-2 is in HMLB, but LIFE-1 is in Life: a parent and its child must be in the same realm"
+            )
+        );
+        let moved = update(
+            &pool,
+            Kind::Task,
+            &reference(&pool, "HMLB-3").await.id,
+            json!({ "parent": "HMLB-1" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved["parent"]["key"], "HMLB-1", "same-realm attach works");
+
+        // Backlog lists belong to a realm too.
+        let error = create(&pool, Kind::BacklogList, json!({ "name": "No realm" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.1, "realm is required");
+        let list = create(
+            &pool,
+            Kind::BacklogList,
+            json!({ "name": "Life list", "realm": "LIFE" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(list["realm"], "LIFE");
+        let error = super::create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "X", "realm": "HMLB", "backlog_list_id": list["id"] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        let hmlb = reference(&pool, "HMLB-2").await;
+        let error = update(
+            &pool,
+            Kind::Task,
+            &hmlb.id,
+            json!({ "backlog_list_id": list["id"] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        let error = move_backlog(
+            &pool,
+            json!({ "key": "HMLB-2", "index": 0, "list_id": list["id"] }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn moving_a_root_rekeys_its_whole_tree_and_comments_each_old_key() {
+        let pool = pool().await;
+        realm(&pool, "HMLB").await;
+        key(
+            &pool,
+            Kind::Task,
+            json!({ "name": "Already there", "realm": "HMLB" }),
+        )
+        .await; // HMLB-1
+        let goal = key(&pool, Kind::Goal, json!({ "name": "G", "realm": "LIFE" })).await; // LIFE-1
+        let parent = key(&pool, Kind::Task, json!({ "name": "P", "parent": goal })).await; // LIFE-2
+        let leaf = key(
+            &pool,
+            Kind::Task,
+            json!({ "name": "Leaf", "parent": parent }),
+        )
+        .await; // LIFE-3
+        key(
+            &pool,
+            Kind::Routine,
+            json!({ "name": "R", "parent": parent }),
+        )
+        .await; // LIFE-4
+        let other = key(
+            &pool,
+            Kind::Task,
+            json!({ "name": "Other", "realm": "LIFE" }),
+        )
+        .await; // LIFE-5
+        let list = create(
+            &pool,
+            Kind::BacklogList,
+            json!({ "name": "L", "realm": "LIFE" }),
+        )
+        .await
+        .unwrap();
+        let leaf_ref = reference(&pool, &leaf).await;
+        update(
+            &pool,
+            Kind::Task,
+            &leaf_ref.id,
+            json!({ "backlog_list_id": list["id"] }),
+        )
+        .await
+        .unwrap();
+        add_step(&pool, &leaf_ref, json!({ "text": "Step" }))
+            .await
+            .unwrap();
+        crate::links::create(
+            &pool,
+            json!({ "type": "blocks", "from": other, "to": leaf }),
+        )
+        .await
+        .unwrap();
+        let ids = async |keys: &[&str]| {
+            let mut ids = Vec::new();
+            for key in keys {
+                ids.push(reference(&pool, key).await.id);
+            }
+            ids
+        };
+        let before = ids(&["LIFE-1", "LIFE-2", "LIFE-3", "LIFE-4"]).await;
+        let goal_ref = reference(&pool, &goal).await;
+
+        // Only a root moves, alone, and never with a parent change.
+        let child = reference(&pool, &parent).await;
+        let error = update(&pool, Kind::Task, &child.id, json!({ "realm": "HMLB" }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.0, error.1.as_str()),
+            (
+                StatusCode::BAD_REQUEST,
+                "LIFE-2 belongs to its parent's realm; move the top-level ticket to move the whole tree"
+            )
+        );
+        let error = update(
+            &pool,
+            Kind::Goal,
+            &goal_ref.id,
+            json!({ "realm": "HMLB", "parent": null }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.1,
+            "Change the realm and the parent in separate requests"
+        );
+        let same = update(
+            &pool,
+            Kind::Task,
+            &child.id,
+            json!({ "realm": "LIFE", "name": "P2" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            same["key"], "LIFE-2",
+            "naming the current realm moves nothing"
+        );
+
+        let moved = update(&pool, Kind::Goal, &goal_ref.id, json!({ "realm": "hmlb" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&moved["key"], &moved["realm"]),
+            (&json!("HMLB-2"), &json!("HMLB"))
+        );
+        // Parents first, then children in their order: the same ids under new keys.
+        assert_eq!(ids(&["HMLB-2", "HMLB-3", "HMLB-4", "HMLB-5"]).await, before);
+        for old in ["LIFE-1", "LIFE-2", "LIFE-3", "LIFE-4"] {
+            let error = find_key(&mut pool.acquire().await.unwrap(), old)
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::NOT_FOUND, "{old}");
+        }
+        let bodies: Vec<String> =
+            sqlx::query_scalar("SELECT body FROM ticket_comments ORDER BY body")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            bodies,
+            [
+                "Migrated: LIFE-1 -> HMLB-2",
+                "Migrated: LIFE-2 -> HMLB-3",
+                "Migrated: LIFE-3 -> HMLB-4",
+                "Migrated: LIFE-4 -> HMLB-5",
+            ]
+        );
+        let entry: (Option<String>, Option<i64>) =
+            sqlx::query_as("SELECT list_id, position FROM backlog_entries WHERE ticket_id = ?")
+                .bind(&leaf_ref.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            entry,
+            (None, None),
+            "the leaf leaves Life's list for the general Backlog"
+        );
+        let detail = crate::pages::detail(&pool, &leaf_ref).await.unwrap();
+        assert_eq!(detail["steps"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            detail["links"][0]["item"]["key"], "LIFE-5",
+            "links can cross realms"
+        );
+        assert_eq!(detail["breadcrumb"][0]["key"], "HMLB-2");
+        // Life's numbers are never handed out again.
+        assert_eq!(
+            key(
+                &pool,
+                Kind::Task,
+                json!({ "name": "Next", "realm": "LIFE" })
+            )
+            .await,
+            "LIFE-6"
+        );
+
+        // A failure part-way through leaves the whole tree where it was.
+        sqlx::query(
+            "CREATE TRIGGER fail_move BEFORE INSERT ON ticket_comments
+             WHEN NEW.body = 'Migrated: HMLB-4 -> LIFE-9' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let sequences = async || -> Vec<i64> {
+            sqlx::query_scalar("SELECT last_number FROM key_sequences ORDER BY realm")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let (numbers, comments) = (sequences().await, count(&pool, "ticket_comments").await);
+        let error = update(&pool, Kind::Goal, &goal_ref.id, json!({ "realm": "LIFE" }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(ids(&["HMLB-2", "HMLB-3", "HMLB-4", "HMLB-5"]).await, before);
+        assert_eq!(
+            (sequences().await, count(&pool, "ticket_comments").await),
+            (numbers, comments)
+        );
     }
 }

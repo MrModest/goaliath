@@ -34,7 +34,10 @@ const kindList = (kinds: readonly TicketKind[]) =>
     .replace(/, ([^,]*)$/, " and $1")
 
 type Item = ParentOption | typeof none
-const none = { kind: "none", key: "", name: "No parent", path: "" } as const
+const none = { kind: "none", key: "", realm: "", name: "No parent", path: "" } as const
+
+export const crossRealmParent =
+  "Choose a parent in this ticket's realm. Tickets can only be attached to a parent in the same realm."
 
 const same = (a: { key: Key } | null, b: { key: Key } | null) => a?.key === b?.key
 
@@ -46,6 +49,7 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
   allowNone = false,
   linkTargets = false,
   exclude,
+  realm,
   disabled,
   label = "Parent",
   placeholder,
@@ -59,6 +63,8 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
   linkTargets?: boolean
   /** Leave out this ticket and everything under it. */
   exclude?: Key
+  /** The ticket's realm: its tickets rank first, and other realms' show but can't be picked. */
+  realm?: string
   disabled?: boolean
   label?: string
   /** What the trigger shows with nothing picked. */
@@ -75,7 +81,7 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
   const [query] = useDebouncedValue(search.trim(), { wait: 150 })
-  const parents = useParents(query, { kinds: kinds.join(","), exclude, enabled: open && !linkTargets })
+  const parents = useParents(query, { kinds: kinds.join(","), exclude, realm, enabled: open && !linkTargets })
   const targets = useLinkTargets(query, open && linkTargets)
   const results = linkTargets ? targets : parents
   const names = kindList(kinds)
@@ -92,7 +98,7 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
   }, [results.data, allowNone, kinds])
 
   const selected: Item | null = shown
-    ? { ...shown, path: "" }
+    ? { ...shown, realm: realm ?? "", path: "" }
     : allowNone
       ? none
       : null
@@ -139,7 +145,7 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
         )}
       </ComboboxTrigger>
       <ComboboxContent className="w-[min(22rem,var(--available-width))]" aria-label={label}>
-        <ComboboxSearch placeholder={`Search ${names}, or a key like T-2…`} aria-label={`Search ${names}`} />
+        <ComboboxSearch placeholder={`Search ${names}, or a key like LIFE-2…`} aria-label={`Search ${names}`} />
         <ComboboxEmpty>
           {results.isFetching || search.trim() !== query
             ? "Searching…"
@@ -152,8 +158,16 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
             <ComboboxGroup key={group.value || "none"} items={group.items}>
               {group.value && <ComboboxLabel>{group.value}</ComboboxLabel>}
               <ComboboxCollection>
-                {(item: Item) => (
-                  <ComboboxItem key={item.key || "none"} value={item}>
+                {(item: Item) => {
+                  const elsewhere = Boolean(realm && item.kind !== "none" && item.realm !== realm)
+                  return (
+                  <ComboboxItem
+                    key={item.key || "none"}
+                    value={item}
+                    disabled={elsewhere}
+                    title={elsewhere ? crossRealmParent : undefined}
+                    className={elsewhere ? "opacity-45" : undefined}
+                  >
                     {item.kind === "none" ? (
                       <span className="text-muted-foreground">No parent</span>
                     ) : (
@@ -169,7 +183,8 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
                       </>
                     )}
                   </ComboboxItem>
-                )}
+                  )
+                }}
               </ComboboxCollection>
             </ComboboxGroup>
           )}

@@ -4,6 +4,7 @@ mod links;
 mod logic;
 mod mcp;
 mod pages;
+mod realms;
 mod routine_job;
 mod search;
 mod seed;
@@ -57,7 +58,7 @@ fn body(value: Body) -> Result<Value> {
 fn path<T>(value: RoutePath<T>) -> Result<T> {
     value
         .map(|Path(value)| value)
-        .map_err(|_| Error::invalid("Invalid path: expected a key such as T-3 or a UUID"))
+        .map_err(|_| Error::invalid("Invalid path: expected a key such as LIFE-3 or a UUID"))
 }
 
 fn uuid_path(value: RoutePath<String>) -> Result<String> {
@@ -84,26 +85,41 @@ fn query_field<T: FromStr>(
         .transpose()
 }
 
-/// The key numbers in `goals`, a comma-separated list of goal keys such as `G-1,G-4`.
-fn board_goals(value: &str) -> Result<BTreeSet<i64>> {
+/// The goal keys in `goals`, a comma-separated list such as `LIFE-1,HMLB-4`, uppercased.
+fn board_goals(value: &str) -> Result<BTreeSet<String>> {
     if value.is_empty() {
         return Ok(BTreeSet::new());
     }
     value
         .split(',')
         .map(|key| {
-            db::key_number(key.trim()).ok_or_else(|| {
-                Error::expected("goals", "a comma-separated list of keys such as G-1,G-4")
-            })
+            let (prefix, number) = db::parse_key(key.trim()).ok_or_else(|| {
+                Error::expected(
+                    "goals",
+                    "a comma-separated list of keys such as LIFE-1,HMLB-4",
+                )
+            })?;
+            Ok(format!("{prefix}-{number}"))
         })
         .collect()
+}
+
+/// The optional `realm` filter, a realm prefix; blank means every realm.
+fn realm(params: &HashMap<String, String>) -> Option<&str> {
+    params
+        .get("realm")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 #[test]
 fn board_goal_query_accepts_keys() {
     assert!(board_goals("").unwrap().is_empty());
-    assert_eq!(board_goals("G-4,g-1,G-4").unwrap(), BTreeSet::from([1, 4]));
-    for invalid in ["G-1,", "G-1,x", "4", "G-"] {
+    assert_eq!(
+        board_goals("LIFE-4,life-1,LIFE-4,HMLB-1").unwrap(),
+        BTreeSet::from(["HMLB-1".into(), "LIFE-1".into(), "LIFE-4".into()])
+    );
+    for invalid in ["LIFE-1,", "LIFE-1,x", "4", "LIFE-", "LIFE-0"] {
         assert!(board_goals(invalid).is_err());
     }
 }
@@ -118,7 +134,7 @@ async fn board_filter_matches_both_ancestor_goals() {
         .await
         .unwrap();
     db::migrate(&pool).await.unwrap();
-    let outer = writes::create(&pool, Kind::Goal, json!({"name": "Outer"}))
+    let outer = writes::create(&pool, Kind::Goal, json!({"name": "Outer", "realm": "LIFE"}))
         .await
         .unwrap();
     let inner = writes::create(
@@ -138,7 +154,9 @@ async fn board_filter_matches_both_ancestor_goals() {
 
     for goal in [outer, inner] {
         let goals = board_goals(goal["key"].as_str().unwrap()).unwrap();
-        let board = pages::board(&pool, false, &goals, None).await.unwrap();
+        let board = pages::board(&pool, false, &goals, None, None)
+            .await
+            .unwrap();
         assert_eq!(board["columns"][0]["task_count"], 1);
         assert_eq!(board["columns"][0]["items"][0]["task"]["key"], task["key"]);
     }
@@ -161,7 +179,39 @@ fn api() -> Router<SqlitePool> {
         )
         .route(
             "/sidebar",
-            get(async |State(pool): State<SqlitePool>| pages::sidebar(&pool).await.map(Json)),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                pages::sidebar(&pool, realm(&query(params)?))
+                    .await
+                    .map(Json)
+            }),
+        )
+        .route(
+            "/realms",
+            get(async |State(pool): State<SqlitePool>| {
+                realms::list(&mut *pool.acquire().await?).await.map(Json)
+            })
+            .post(
+                async |State(pool): State<SqlitePool>, data: Body| -> Result<_> {
+                    let realm = realms::create(&pool, body(data)?).await?;
+                    Ok((StatusCode::CREATED, Json(realm)))
+                },
+            ),
+        )
+        .route(
+            "/realms/{prefix}",
+            patch(
+                async |State(pool): State<SqlitePool>, prefix: RoutePath<String>, data: Body| {
+                    realms::update(&pool, &path(prefix)?, body(data)?)
+                        .await
+                        .map(Json)
+                },
+            )
+            .delete(
+                async |State(pool): State<SqlitePool>, prefix: RoutePath<String>| -> Result<_> {
+                    realms::delete(&pool, &path(prefix)?).await?;
+                    Ok(StatusCode::NO_CONTENT)
+                },
+            ),
         )
         .route(
             "/focus",
@@ -173,7 +223,9 @@ fn api() -> Router<SqlitePool> {
                     .filter(|s| !s.is_empty());
                 let show_done =
                     query_field::<bool>(&params, "show_done", "a boolean")?.unwrap_or_default();
-                pages::focus(&pool, env, show_done, false).await.map(Json)
+                pages::focus(&pool, env, show_done, false, realm(&params))
+                    .await
+                    .map(Json)
             }),
         )
         .route(
@@ -187,7 +239,9 @@ fn api() -> Router<SqlitePool> {
                     .get("space")
                     .map(String::as_str)
                     .filter(|s| !s.is_empty());
-                pages::board(&pool, pinned, &goals, space).await.map(Json)
+                pages::board(&pool, pinned, &goals, space, realm(&params))
+                    .await
+                    .map(Json)
             }),
         )
         .route(
@@ -198,16 +252,22 @@ fn api() -> Router<SqlitePool> {
                     .get("space")
                     .map(String::as_str)
                     .filter(|s| !s.is_empty());
-                pages::backlog(&pool, space).await.map(Json)
+                pages::backlog(&pool, space, realm(&params)).await.map(Json)
             }),
         )
         .route(
             "/items",
-            get(async |State(pool): State<SqlitePool>| pages::all_items(&pool).await.map(Json)),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                pages::all_items(&pool, realm(&query(params)?))
+                    .await
+                    .map(Json)
+            }),
         )
         .route(
             "/goals",
-            get(async |State(pool): State<SqlitePool>| pages::goals(&pool).await.map(Json)),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                pages::goals(&pool, realm(&query(params)?)).await.map(Json)
+            }),
         )
         .route(
             "/links/targets",
@@ -215,7 +275,9 @@ fn api() -> Router<SqlitePool> {
                 let params = query(params)?;
                 let q = params.get("q").map_or("", String::as_str);
                 let limit = query_field(&params, "limit", "a non-negative integer")?;
-                pages::search_link_targets(&pool, q, limit).await.map(Json)
+                pages::search_link_targets(&pool, q, limit, realm(&params))
+                    .await
+                    .map(Json)
             }),
         )
         .route(
@@ -227,13 +289,18 @@ fn api() -> Router<SqlitePool> {
                     kinds: params.remove("kinds"),
                     exclude: params.remove("exclude"),
                     limit: query_field(&params, "limit", "a non-negative integer")?,
+                    realm: params.remove("realm").filter(|s| !s.is_empty()),
                 };
                 pages::search_parents(&pool, search).await.map(Json)
             }),
         )
         .route(
             "/routines",
-            get(async |State(pool): State<SqlitePool>| pages::routines(&pool).await.map(Json)),
+            get(async |State(pool): State<SqlitePool>, params: Params| {
+                pages::routines(&pool, realm(&query(params)?))
+                    .await
+                    .map(Json)
+            }),
         )
         .route(
             "/environments",
@@ -254,7 +321,8 @@ fn api() -> Router<SqlitePool> {
             get(async |State(pool): State<SqlitePool>, params: Params| {
                 let params = query(params)?;
                 let limit = query_field(&params, "limit", "an integer")?;
-                pages::search_spaces(&pool, params.get("q").map_or("", String::as_str), limit)
+                let q = params.get("q").map_or("", String::as_str);
+                pages::search_spaces(&pool, q, limit, realm(&params))
                     .await
                     .map(Json)
             }),
@@ -262,13 +330,11 @@ fn api() -> Router<SqlitePool> {
         .route(
             "/tasks/search",
             get(async |State(pool): State<SqlitePool>, params: Params| {
-                pages::search_tasks(
-                    &pool,
-                    query(params)?.get("q").map_or("", String::as_str),
-                    None,
-                )
-                .await
-                .map(Json)
+                let params = query(params)?;
+                let q = params.get("q").map_or("", String::as_str);
+                pages::search_tasks(&pool, q, None, realm(&params))
+                    .await
+                    .map(Json)
             }),
         )
         .route(
