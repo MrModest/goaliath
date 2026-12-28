@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type ReactNode,
@@ -44,7 +45,9 @@ export function RealmMark({
 }) {
   return (
     <span
-      className={["realm-mark", small && "sm", !realm && "all"].filter(Boolean).join(" ")}
+      className={["realm-mark", small && "sm", !realm && "all"]
+        .filter(Boolean)
+        .join(" ")}
       style={
         realm
           ? ({ "--c": realmColors[realm.color] } as React.CSSProperties)
@@ -530,12 +533,16 @@ function RealmRow({
         >
           Save
         </Button>
-        <span title={deleteBlock}>
+        {deleteBlock ? (
+          <Locked hint={deleteBlock} className="h-6 px-2 text-xs">
+            Delete
+          </Locked>
+        ) : (
           <Button
             type="button"
             size="sm"
             variant="ghost"
-            disabled={busy || Boolean(deleteBlock)}
+            disabled={busy}
             onClick={() => {
               if (
                 window.confirm(
@@ -547,7 +554,7 @@ function RealmRow({
           >
             Delete
           </Button>
-        </span>
+        )}
       </div>
       {problem && (
         <p className="field-error" role="alert">
@@ -564,8 +571,40 @@ function RealmRow({
 }
 
 /**
- * The realm for a new top-level ticket or list: the current realm, or, in All realms, a choice
- * the user must make. Reads as the form field `realm`.
+ * A control that can't be used, with its reason: it stays focusable, and the reason shows on
+ * hover and keyboard focus and is read as its description.
+ */
+export function Locked({
+  hint,
+  className,
+  children,
+}: {
+  hint: string
+  className?: string
+  children: ReactNode
+}) {
+  const id = useId()
+  return (
+    <span className="locked">
+      <button
+        type="button"
+        aria-disabled="true"
+        aria-describedby={id}
+        className={["locked-control", className].filter(Boolean).join(" ")}
+      >
+        {children}
+      </button>
+      <span role="tooltip" id={id} className="locked-hint">
+        {hint}
+      </span>
+    </span>
+  )
+}
+
+/**
+ * The realm for a new top-level ticket or list, shown so the user sees where it goes: the
+ * current realm preselected, or, in All realms, a choice they must make. Reads as the form
+ * field `realm`.
  */
 export function RealmField({
   className,
@@ -575,13 +614,13 @@ export function RealmField({
   disabled?: boolean
 }) {
   const { realms, realm } = useCurrentRealm()
-  if (realm) return <input type="hidden" name="realm" value={realm.prefix} />
   return (
     <select
+      key={realm?.prefix ?? "all"}
       name="realm"
       aria-label="Realm"
       required
-      defaultValue=""
+      defaultValue={realm?.prefix ?? ""}
       className={`field-control ${className ?? ""}`}
       disabled={disabled}
     >
@@ -617,15 +656,11 @@ export function RealmProperty({
   const own = realms.find((r) => r.prefix === ticket.realm)
   if (ticket.parent)
     return (
-      <span
-        className="inline-flex cursor-not-allowed items-center gap-2 opacity-55"
-        title={childRealm}
-        aria-disabled="true"
-      >
+      <Locked hint={childRealm} className="inline-flex items-center gap-2">
         {own && <RealmMark realm={own} small />}
         {own?.name ?? ticket.realm}
         <RealmPrefix prefix={ticket.realm} />
-      </span>
+      </Locked>
     )
   return (
     <span className="inline-flex w-full items-center gap-2">

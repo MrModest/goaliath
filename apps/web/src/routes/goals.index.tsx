@@ -4,7 +4,6 @@ import { ChevronRight } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { ItemKey, KindIcon, LabelChips, LabelPicker, PinButton, ProgressBar, SpaceChips, StatusBadge } from "@/components"
 import { RealmField } from "@/components/realms"
-import { useRealm } from "@/lib/realm"
 import { useCreateGoal, useGoals, useUpdateGoal, useUpdateTask } from "@/lib/api"
 import type { GoalRow, GoalStatus, TaskSummary } from "@/lib/api-types"
 
@@ -138,12 +137,9 @@ function NewGoal({ close }: { close: () => void }) {
   )
 }
 
-/** In All realms the user picks the new goal's realm; otherwise it goes into the current one. */
+/** The new goal's realm: the current one preselected, or a required choice in All realms. */
 function RealmChoice() {
-  const realm = useRealm()
-  return realm ? (
-    <RealmField />
-  ) : (
+  return (
     <label className="block space-y-1">
       <span>Realm</span>
       <RealmField />

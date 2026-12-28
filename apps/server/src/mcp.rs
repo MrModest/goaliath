@@ -466,12 +466,12 @@ impl Mcp {
     async fn call(&self, name: &str, mut args: Value) -> Result<Value> {
         let pool = &self.0;
         if let Some(&(_, kind, _)) = UPDATES.iter().find(|&&(tool, _, _)| tool == name) {
-            let id = if kind == Kind::Step {
-                take(&mut args, "id", "a string")?
+            let target = if kind == Kind::Step {
+                TicketRef::new(kind, take(&mut args, "id", "a string")?)
             } else {
-                self.ticket(&mut args, "key", name, &[kind]).await?.id
+                self.ticket(&mut args, "key", name, &[kind]).await?
             };
-            return writes::update(pool, kind, &id, args).await;
+            return writes::update_ticket(pool, &target, args).await;
         }
         let id = || argument::<String>(&args, "id", "a string");
         match name {
@@ -620,7 +620,7 @@ impl Mcp {
                 if let Some(field) = args.as_object().and_then(|args| args.keys().next()) {
                     return Err(Error::invalid(format!("Unknown field {field}")));
                 }
-                writes::update(pool, ticket.kind, &ticket.id, json!({ "parent": parent })).await
+                writes::update_ticket(pool, &ticket, json!({ "parent": parent })).await
             }
             "add_step" => {
                 let task = self
@@ -652,7 +652,7 @@ impl Mcp {
                 let ticket = db::find_key(&mut conn, &key).await?;
                 let key = db::entity(&mut conn, ticket.kind, &ticket.id).await?["key"].clone();
                 drop(conn);
-                writes::delete(pool, ticket.kind, &ticket.id).await?;
+                writes::delete_ticket(pool, &ticket).await?;
                 Ok(json!({ "key": key, "deleted": true }))
             }
             "delete_step" | "delete_comment" => {

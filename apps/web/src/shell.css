@@ -110,3 +110,10 @@
   .side-layout[data-bp="lg"][data-collapsed="true"] .side-panel-clip { visibility: hidden; transition: visibility 0s 0.2s; }
 }
 @media (min-width: 1280px) { .focus-rail .panel-edge { display: block; } }
+
+/* A disabled control that explains itself on hover and keyboard focus (components/realms.tsx Locked). */
+.locked { position: relative; display: inline-flex; }
+.locked-control { border-radius: 4px; cursor: not-allowed; opacity: .55; }
+.locked-control:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.locked-hint { position: absolute; top: calc(100% + 6px); right: 0; z-index: 50; display: none; width: max-content; max-width: 250px; padding: 6px 9px; border-radius: 5px; background: var(--foreground); color: var(--background); font-size: 12px; font-weight: 400; line-height: 1.35; box-shadow: 0 4px 12px #0005; }
+.locked:hover .locked-hint, .locked:focus-within .locked-hint { display: block; }

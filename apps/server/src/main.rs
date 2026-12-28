@@ -85,23 +85,34 @@ fn query_field<T: FromStr>(
         .transpose()
 }
 
-/// The goal keys in `goals`, a comma-separated list such as `LIFE-1,HMLB-4`, uppercased.
-fn board_goals(value: &str) -> Result<BTreeSet<String>> {
+/// The goal keys in `goals`, a comma-separated list such as `LIFE-1,HMLB-4`, uppercased. Each
+/// must name a goal: an old, retired or unknown key is a 400, as a filter that silently
+/// matches nothing would hide the mistake.
+async fn board_goals(pool: &SqlitePool, value: &str) -> Result<BTreeSet<String>> {
+    let mut goals = BTreeSet::new();
     if value.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(goals);
     }
-    value
-        .split(',')
-        .map(|key| {
-            let (prefix, number) = db::parse_key(key.trim()).ok_or_else(|| {
-                Error::expected(
-                    "goals",
-                    "a comma-separated list of keys such as LIFE-1,HMLB-4",
-                )
-            })?;
-            Ok(format!("{prefix}-{number}"))
-        })
-        .collect()
+    let mut conn = pool.acquire().await?;
+    for key in value.split(',') {
+        let (prefix, number) = db::parse_key(key.trim()).ok_or_else(|| {
+            Error::expected(
+                "goals",
+                "a comma-separated list of keys such as LIFE-1,HMLB-4",
+            )
+        })?;
+        let key = format!("{prefix}-{number}");
+        match db::resolve(&mut conn, &key, "goals", &[Kind::Goal]).await {
+            Ok(_) => goals.insert(key),
+            Err(error) if error.0 == StatusCode::NOT_FOUND => {
+                return Err(Error::invalid(format!(
+                    "goals has an unknown key: {key} not found"
+                )));
+            }
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(goals)
 }
 
 /// The optional `realm` filter, a realm prefix; blank means every realm.
@@ -112,15 +123,42 @@ fn realm(params: &HashMap<String, String>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-#[test]
-fn board_goal_query_accepts_keys() {
-    assert!(board_goals("").unwrap().is_empty());
+#[tokio::test]
+async fn board_goal_query_takes_goal_keys_and_refuses_the_rest() {
+    use serde_json::json;
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    db::migrate(&pool).await.unwrap();
+    realms::create(&pool, json!({ "prefix": "HMLB", "name": "HomeLab" }))
+        .await
+        .unwrap();
+    for realm in ["LIFE", "HMLB"] {
+        writes::create(&pool, Kind::Goal, json!({ "name": "G", "realm": realm }))
+            .await
+            .unwrap();
+    }
+    writes::create(&pool, Kind::Task, json!({ "name": "T", "realm": "LIFE" }))
+        .await
+        .unwrap();
+    assert!(board_goals(&pool, "").await.unwrap().is_empty());
     assert_eq!(
-        board_goals("LIFE-4,life-1,LIFE-4,HMLB-1").unwrap(),
-        BTreeSet::from(["HMLB-1".into(), "LIFE-1".into(), "LIFE-4".into()])
+        board_goals(&pool, "LIFE-1,life-1,HMLB-1").await.unwrap(),
+        BTreeSet::from(["HMLB-1".into(), "LIFE-1".into()])
     );
-    for invalid in ["LIFE-1,", "LIFE-1,x", "4", "LIFE-", "LIFE-0"] {
-        assert!(board_goals(invalid).is_err());
+    realms::update(&pool, "HMLB", json!({ "prefix": "LAB" }))
+        .await
+        .unwrap();
+    // Malformed, old type prefix, retired prefix, unknown prefix, unknown number, not a goal.
+    for invalid in [
+        "LIFE-1,", "LIFE-1,x", "4", "LIFE-", "LIFE-0", "T-31", "HMLB-1", "XYZ-1", "LIFE-9",
+        "LIFE-2",
+    ] {
+        let error = board_goals(&pool, invalid).await.unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST, "{invalid}: {}", error.1);
     }
 }
 
@@ -153,7 +191,9 @@ async fn board_filter_matches_both_ancestor_goals() {
     .unwrap();
 
     for goal in [outer, inner] {
-        let goals = board_goals(goal["key"].as_str().unwrap()).unwrap();
+        let goals = board_goals(&pool, goal["key"].as_str().unwrap())
+            .await
+            .unwrap();
         let board = pages::board(&pool, false, &goals, None, None)
             .await
             .unwrap();
@@ -233,8 +273,11 @@ fn api() -> Router<SqlitePool> {
             get(async |State(pool): State<SqlitePool>, params: Params| {
                 let params = query(params)?;
                 let pinned = query_field(&params, "pinned", "a boolean")?.unwrap_or(true);
-                let goals =
-                    board_goals(params.get("goals").map(String::as_str).unwrap_or_default())?;
+                let goals = board_goals(
+                    &pool,
+                    params.get("goals").map(String::as_str).unwrap_or_default(),
+                )
+                .await?;
                 let space = params
                     .get("space")
                     .map(String::as_str)
@@ -362,7 +405,7 @@ fn api() -> Router<SqlitePool> {
             .patch(
                 async |State(pool): State<SqlitePool>, key: RoutePath<String>, data: Body| {
                     let ticket = ticket(&pool, &path(key)?).await?;
-                    writes::update(&pool, ticket.kind, &ticket.id, body(data)?)
+                    writes::update_ticket(&pool, &ticket, body(data)?)
                         .await
                         .map(Json)
                 },
@@ -370,7 +413,7 @@ fn api() -> Router<SqlitePool> {
             .delete(
                 async |State(pool): State<SqlitePool>, key: RoutePath<String>| -> Result<_> {
                     let ticket = ticket(&pool, &path(key)?).await?;
-                    writes::delete(&pool, ticket.kind, &ticket.id).await?;
+                    writes::delete_ticket(&pool, &ticket).await?;
                     Ok(StatusCode::NO_CONTENT)
                 },
             ),

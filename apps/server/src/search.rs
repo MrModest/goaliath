@@ -62,7 +62,7 @@ async fn comments(conn: &mut SqliteConnection) -> Result<HashMap<String, Comment
     Ok(rows
         .into_iter()
         .map(|(id, body, ticket, kind)| {
-            let owner = TicketRef { kind, id: ticket };
+            let owner = TicketRef::new(kind, ticket);
             (id, Comment { body, owner })
         })
         .collect())
@@ -160,10 +160,7 @@ impl<'a> View<'a> {
                 key: None,
                 name: &s.text,
                 status: &s.status,
-                parent: Some(TicketRef {
-                    kind: Kind::Task,
-                    id: s.ticket_id.clone(),
-                }),
+                parent: Some(TicketRef::new(Kind::Task, s.ticket_id.clone())),
                 labels: &[],
                 spaces: &[],
                 description: "",

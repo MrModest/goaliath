@@ -9,7 +9,7 @@ use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use crate::{
     db::{
         BacklogMember, Error, Kind, Result, TICKETS, TicketRef, backlog_members, entity, exists,
-        find_key, key_sql, new_id, realm_id, resolve,
+        find_key, key_sql, new_id, realm_id, recheck, resolve,
     },
     logic::{Calendar, DayTick, Schedule, today},
 };
@@ -782,19 +782,23 @@ async fn move_tree(
     realm: &str,
     timestamp: &str,
 ) -> Result<()> {
-    let tree: Vec<(String, String)> = sqlx::query_as(&format!(
+    let tree: Vec<(String, String, Kind)> = sqlx::query_as(&format!(
         "WITH RECURSIVE tree(id, depth) AS (
              SELECT ?, 0 UNION ALL
              SELECT t.id, tree.depth + 1 FROM tickets t JOIN tree ON t.parent_id = tree.id
          )
-         SELECT t.id, {} FROM tree JOIN tickets t ON t.id = tree.id
+         SELECT t.id, {}, t.type FROM tree JOIN tickets t ON t.id = tree.id
          ORDER BY tree.depth, t.position, t.number",
         key_sql("t")
     ))
     .bind(root)
     .fetch_all(&mut *conn)
     .await?;
-    for (id, old_key) in tree {
+    let tasks: Vec<String> = (tree.iter())
+        .filter(|(_, _, kind)| *kind == Kind::Task)
+        .map(|(id, _, _)| id.clone())
+        .collect();
+    for (id, old_key, _) in tree {
         sqlx::query("UPDATE key_sequences SET last_number = last_number + 1 WHERE realm = ?")
             .bind(realm)
             .execute(&mut *conn)
@@ -809,13 +813,6 @@ async fn move_tree(
         .bind(&id)
         .execute(&mut *conn)
         .await?;
-        sqlx::query(
-            "UPDATE backlog_entries SET list_id = NULL, position = NULL
-             WHERE ticket_id = ? AND list_id IS NOT NULL",
-        )
-        .bind(&id)
-        .execute(&mut *conn)
-        .await?;
         let (_, new_key) = ticket_realm(conn, &id).await?;
         sqlx::query(
             "INSERT INTO ticket_comments (id, ticket_id, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -825,6 +822,24 @@ async fn move_tree(
         .bind(format!("Migrated: {old_key} -> {new_key}"))
         .bind(timestamp)
         .bind(timestamp)
+        .execute(&mut *conn)
+        .await?;
+    }
+    // Moved tasks leave any named list (it belongs to the old realm) and go to the end of the
+    // general Backlog, after every row there, in tree order.
+    let general = backlog_members(conn)
+        .await?
+        .into_iter()
+        .filter(|item| item.list_id.is_none() && !tasks.contains(&item.id))
+        .collect::<Vec<_>>();
+    set_backlog_positions(conn, &general).await?;
+    for (offset, id) in tasks.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO backlog_entries (ticket_id, list_id, position) VALUES (?, NULL, ?)
+             ON CONFLICT (ticket_id) DO UPDATE SET list_id = NULL, position = excluded.position",
+        )
+        .bind(id)
+        .bind((general.len() + offset) as i64)
         .execute(&mut *conn)
         .await?;
     }
@@ -945,7 +960,14 @@ pub async fn insert(
 }
 
 pub async fn update(pool: &SqlitePool, kind: Kind, id: &str, data: Value) -> Result<Value> {
+    update_ticket(pool, &TicketRef::new(kind, id), data).await
+}
+
+/// `update` for a row found by key: the key is re-checked inside the transaction.
+pub async fn update_ticket(pool: &SqlitePool, target: &TicketRef, data: Value) -> Result<Value> {
+    let (kind, id) = (target.kind, target.id.as_str());
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    recheck(&mut tx, target).await?;
     exists(&mut tx, kind, id).await?;
     let timestamp = now();
     let (mut columns, relations) = columns(&mut tx, kind, Some(id), data, &timestamp).await?;
@@ -1055,6 +1077,7 @@ pub async fn update(pool: &SqlitePool, kind: Kind, id: &str, data: Value) -> Res
 
 pub async fn add_step(pool: &SqlitePool, task: &TicketRef, data: Value) -> Result<Value> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    recheck(&mut tx, task).await?;
     let (_, item) = insert(&mut tx, Kind::Step, data, Some(task)).await?;
     tx.commit().await?;
     Ok(item)
@@ -1066,6 +1089,7 @@ pub async fn add_steps(
     steps: Vec<Value>,
 ) -> Result<Vec<Value>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    recheck(&mut tx, task).await?;
     exists(&mut tx, Kind::Task, &task.id).await?;
     let mut items = Vec::with_capacity(steps.len());
     for step in steps {
@@ -1077,6 +1101,7 @@ pub async fn add_steps(
 
 pub async fn add_comment(pool: &SqlitePool, ticket: &TicketRef, data: Value) -> Result<Value> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    recheck(&mut tx, ticket).await?;
     let (_, item) = insert(&mut tx, Kind::Comment, data, Some(ticket)).await?;
     tx.commit().await?;
     Ok(item)
@@ -1085,7 +1110,14 @@ pub async fn add_comment(pool: &SqlitePool, ticket: &TicketRef, data: Value) -> 
 /// Deletes a row. Everything a ticket owns goes with it (foreign key cascades), but a ticket
 /// with children is refused with 409, whatever its type.
 pub async fn delete(pool: &SqlitePool, kind: Kind, id: &str) -> Result<()> {
+    delete_ticket(pool, &TicketRef::new(kind, id)).await
+}
+
+/// `delete` for a row found by key: the key is re-checked inside the transaction.
+pub async fn delete_ticket(pool: &SqlitePool, target: &TicketRef) -> Result<()> {
+    let (kind, id) = (target.kind, target.id.as_str());
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    recheck(&mut tx, target).await?;
     if kind.is_ticket() {
         exists(&mut tx, kind, id).await?;
         let counts: std::collections::HashMap<Kind, i64> =
@@ -1156,6 +1188,7 @@ pub async fn delete(pool: &SqlitePool, kind: Kind, id: &str) -> Result<()> {
 pub async fn reorder_steps(pool: &SqlitePool, task: &TicketRef, data: Value) -> Result<()> {
     let ids: Vec<String> = argument(&data, "step_ids", "an array of UUIDs")?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    recheck(&mut tx, task).await?;
     exists(&mut tx, Kind::Task, &task.id).await?;
     let existing: Vec<String> =
         sqlx::query_scalar("SELECT id FROM steps WHERE ticket_id = ? ORDER BY id")
@@ -1184,6 +1217,7 @@ pub async fn reorder_steps(pool: &SqlitePool, task: &TicketRef, data: Value) -> 
 pub async fn reorder_children(pool: &SqlitePool, parent: &TicketRef, data: &Value) -> Result<()> {
     let keys: Vec<String> = argument(data, "keys", "an array of keys")?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    recheck(&mut tx, parent).await?;
     let mut given = Vec::with_capacity(keys.len());
     let mut kinds = HashSet::new();
     for key in &keys {
@@ -1970,6 +2004,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_moved_tree_goes_to_the_end_of_the_destination_backlog() {
+        let pool = pool().await;
+        crate::realms::create(&pool, json!({ "prefix": "LAB", "name": "Lab" }))
+            .await
+            .unwrap();
+        // The moved tasks are older than the destination's rows, which have no stored position.
+        create(&pool, Kind::Task, json!({ "name": "Moved" }))
+            .await
+            .unwrap();
+        create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "Moved child", "parent": "LIFE-1" }),
+        )
+        .await
+        .unwrap();
+        for name in ["Lab one", "Lab two"] {
+            create(&pool, Kind::Task, json!({ "name": name, "realm": "LAB" }))
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE backlog_entries SET position = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let root = reference(&pool, "LIFE-1").await;
+        update(&pool, Kind::Task, &root.id, json!({ "realm": "LAB" }))
+            .await
+            .unwrap();
+        let page = crate::pages::backlog(&pool, None, Some("LAB"))
+            .await
+            .unwrap();
+        let names = (page["general"].as_array().unwrap().iter())
+            .map(|row| row["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            ["Lab one", "Lab two", "Moved"],
+            "the child is nested under its backlog parent"
+        );
+        crate::writes::update(&pool, Kind::Task, &root.id, json!({ "status": "todo" }))
+            .await
+            .unwrap();
+        let page = crate::pages::backlog(&pool, None, Some("LAB"))
+            .await
+            .unwrap();
+        let last = page["general"].as_array().unwrap().last().unwrap()["name"].clone();
+        assert_eq!(last, "Moved child");
+    }
+
+    #[tokio::test]
+    async fn a_write_by_key_rechecks_the_key_inside_its_transaction() {
+        let pool = pool().await;
+        crate::realms::create(&pool, json!({ "prefix": "LAB", "name": "Lab" }))
+            .await
+            .unwrap();
+        create(&pool, Kind::Goal, json!({ "name": "Root" }))
+            .await
+            .unwrap();
+        create(
+            &pool,
+            Kind::Task,
+            json!({ "name": "Child", "parent": "LIFE-1" }),
+        )
+        .await
+        .unwrap();
+        // Requests resolve LIFE-1 and LIFE-2, then a root move commits before their writes run.
+        let (root, child) = (
+            reference(&pool, "LIFE-1").await,
+            reference(&pool, "LIFE-2").await,
+        );
+        update(&pool, Kind::Goal, &root.id, json!({ "realm": "LAB" }))
+            .await
+            .unwrap();
+        let refused = |result: Result<()>| {
+            let error = result.unwrap_err();
+            (error.0.as_u16(), error.1)
+        };
+        let gone = (404, "LIFE-1 not found".to_owned());
+        assert_eq!(refused(delete_ticket(&pool, &root).await), gone);
+        assert_eq!(
+            refused(
+                update_ticket(&pool, &root, json!({ "name": "X" }))
+                    .await
+                    .map(drop)
+            ),
+            gone
+        );
+        assert_eq!(
+            refused(
+                add_comment(&pool, &root, json!({ "body": "Hi" }))
+                    .await
+                    .map(drop)
+            ),
+            gone
+        );
+        let keys = json!({ "keys": ["LAB-2"] });
+        assert_eq!(refused(reorder_children(&pool, &root, &keys).await), gone);
+        let gone = (404, "LIFE-2 not found".to_owned());
+        assert_eq!(
+            refused(
+                add_step(&pool, &child, json!({ "text": "S" }))
+                    .await
+                    .map(drop)
+            ),
+            gone
+        );
+        assert_eq!(
+            refused(
+                add_steps(&pool, &child, vec![json!({ "text": "S" })])
+                    .await
+                    .map(drop)
+            ),
+            gone
+        );
+        assert_eq!(
+            refused(reorder_steps(&pool, &child, json!({ "step_ids": [] })).await),
+            gone
+        );
+        // The moved tree is untouched, and its new keys still work.
+        let moved = reference(&pool, "LAB-1").await;
+        assert_eq!(moved.id, root.id);
+        let name = crate::db::entity(&mut pool.acquire().await.unwrap(), Kind::Goal, &root.id)
+            .await
+            .unwrap()["name"]
+            .clone();
+        assert_eq!(name, "Root");
+        delete_ticket(&pool, &reference(&pool, "LAB-2").await)
+            .await
+            .unwrap();
+        // A prefix change retires the old prefix; its keys are refused the same way.
+        let lab = reference(&pool, "LAB-1").await;
+        crate::realms::update(&pool, "LAB", json!({ "prefix": "HOME" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            refused(delete_ticket(&pool, &lab).await),
+            (404, "LAB-1 not found".to_owned())
+        );
+        delete_ticket(&pool, &reference(&pool, "HOME-1").await)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn moving_a_root_rekeys_its_whole_tree_and_comments_each_old_key() {
         let pool = pool().await;
         realm(&pool, "HMLB").await;
@@ -2108,8 +2287,8 @@ mod tests {
                 .unwrap();
         assert_eq!(
             entry,
-            (None, None),
-            "the leaf leaves Life's list for the general Backlog"
+            (None, Some(3)),
+            "the leaf leaves Life's list for the end of the general Backlog, after the other moved tasks"
         );
         let detail = crate::pages::detail(&pool, &leaf_ref).await.unwrap();
         assert_eq!(detail["steps"].as_array().unwrap().len(), 1);

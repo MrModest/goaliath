@@ -27,7 +27,7 @@ async fn new_ticket(conn: &mut SqliteConnection, kind: Kind, body: Value) -> Res
     let (id, entity) = insert(conn, kind, body, None).await?;
     Ok(Seeded {
         key: entity["key"].clone(),
-        ticket: TicketRef { kind, id },
+        ticket: TicketRef::new(kind, id),
     })
 }
 

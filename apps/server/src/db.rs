@@ -178,10 +178,53 @@ pub async fn realm_filter(
 }
 
 /// A ticket inside the server: its kind and UUID. The API names it by key instead.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Debug)]
 pub struct TicketRef {
     pub kind: Kind,
     pub id: String,
+    /// The key it was found by, when it was: a write re-checks it in its own transaction
+    /// (see `recheck`), since a realm move may give the ticket a new key in between.
+    pub key: Option<String>,
+}
+
+impl TicketRef {
+    pub fn new(kind: Kind, id: impl Into<String>) -> Self {
+        Self {
+            kind,
+            id: id.into(),
+            key: None,
+        }
+    }
+}
+
+impl PartialEq for TicketRef {
+    fn eq(&self, other: &Self) -> bool {
+        (self.kind, &self.id) == (other.kind, &other.id)
+    }
+}
+
+impl Eq for TicketRef {}
+
+impl std::hash::Hash for TicketRef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (self.kind, &self.id).hash(state)
+    }
+}
+
+/// Checks, inside a write's transaction, that the key `ticket` was found by still names it.
+/// Keys are resolved before the transaction starts, so a realm move or prefix change can
+/// commit in between; the old key then finds nothing and the write is refused with 404,
+/// rather than landing on the moved ticket under its new key.
+pub async fn recheck(conn: &mut SqliteConnection, ticket: &TicketRef) -> Result<()> {
+    let Some(key) = &ticket.key else {
+        return Ok(());
+    };
+    match find_key(conn, key).await {
+        Ok(found) if found.id == ticket.id => Ok(()),
+        Ok(_) => Err(Error::missing(key)),
+        Err(error) if error.0 == StatusCode::BAD_REQUEST => Err(Error::missing(key)),
+        Err(error) => Err(error),
+    }
 }
 
 /// The ticket a key such as `life-3` names: its realm prefix (any case) and number together.
@@ -208,7 +251,8 @@ pub async fn find_key(conn: &mut SqliteConnection, key: &str) -> Result<TicketRe
     .fetch_optional(&mut *conn)
     .await?;
     if let Some((kind, id)) = found {
-        return Ok(TicketRef { kind, id });
+        let key = Some(format!("{prefix}-{number}"));
+        return Ok(TicketRef { kind, id, key });
     }
     let realm: Option<i64> = sqlx::query_scalar("SELECT 1 FROM realms WHERE prefix = ?")
         .bind(&prefix)
@@ -268,10 +312,7 @@ pub struct Parent {
 
 impl Parent {
     pub fn get(&self) -> Option<TicketRef> {
-        Some(TicketRef {
-            kind: self.parent_kind?,
-            id: self.parent_id.clone()?,
-        })
+        Some(TicketRef::new(self.parent_kind?, self.parent_id.clone()?))
     }
 }
 
@@ -315,10 +356,7 @@ pub struct Ticket {
 
 impl Ticket {
     pub fn reference(&self) -> TicketRef {
-        TicketRef {
-            kind: self.kind,
-            id: self.id.clone(),
-        }
+        TicketRef::new(self.kind, &self.id)
     }
 }
 
@@ -1692,15 +1730,9 @@ mod tests {
             );
         }
         drop(conn);
-        let beds = crate::pages::detail(
-            &pool,
-            &TicketRef {
-                kind: Kind::Task,
-                id: "task-beds".into(),
-            },
-        )
-        .await
-        .unwrap();
+        let beds = crate::pages::detail(&pool, &TicketRef::new(Kind::Task, "task-beds"))
+            .await
+            .unwrap();
         assert_eq!(
             (&beds["key"], &beds["realm"], &beds["parent"]["key"]),
             (&json!("LIFE-3"), &json!("LIFE"), &json!("LIFE-2"))

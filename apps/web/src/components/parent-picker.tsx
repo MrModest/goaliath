@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useId, useMemo, useState } from "react"
 import { useDebouncedValue } from "@tanstack/react-pacer"
 import {
   Combobox,
@@ -85,6 +85,8 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
   const targets = useLinkTargets(query, open && linkTargets)
   const results = linkTargets ? targets : parents
   const names = kindList(kinds)
+  const noteId = useId()
+  const otherRealms = Boolean(realm && results.data?.items.some((item) => item.realm !== realm))
 
   const groups = useMemo(() => {
     const items = results.data?.items ?? []
@@ -146,6 +148,11 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
       </ComboboxTrigger>
       <ComboboxContent className="w-[min(22rem,var(--available-width))]" aria-label={label}>
         <ComboboxSearch placeholder={`Search ${names}, or a key like LIFE-2…`} aria-label={`Search ${names}`} />
+        {otherRealms && (
+          <p id={noteId} className="px-2 pt-1 pb-0.5 text-xs text-muted-foreground">
+            {crossRealmParent}
+          </p>
+        )}
         <ComboboxEmpty>
           {results.isFetching || search.trim() !== query
             ? "Searching…"
@@ -166,6 +173,7 @@ export function ParentPicker<K extends TicketKind = "goal" | "task">({
                     value={item}
                     disabled={elsewhere}
                     title={elsewhere ? crossRealmParent : undefined}
+                    aria-describedby={elsewhere ? noteId : undefined}
                     className={elsewhere ? "opacity-45" : undefined}
                   >
                     {item.kind === "none" ? (
