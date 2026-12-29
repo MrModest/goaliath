@@ -4,12 +4,19 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use ureq::ResponseExt;
 
+// The first release planned to include this command.
+const FIRST_SELF_UPDATE: &str = "0.24.0";
 const RELEASES: &str = "https://github.com/MrModest/goaliath/releases";
 
 pub(crate) fn command() -> Command {
     Command::new("self-update")
         .about("Update goaliath-cli from GitHub Releases")
-        .arg(Arg::new("version").long("version").value_name("X.Y.Z"))
+        .arg(
+            Arg::new("version")
+                .long("version")
+                .value_name("X.Y.Z")
+                .help("Choose a release, including an older version"),
+        )
         .arg(
             Arg::new("check")
                 .long("check")
@@ -78,7 +85,8 @@ fn is_current(current: &str, requested: &str) -> bool {
 pub(crate) fn run(args: &ArgMatches) -> Result<()> {
     let agent = ureq::Agent::config_builder()
         .https_only(true)
-        .timeout_global(Some(Duration::from_secs(60)))
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(600)))
         .build()
         .new_agent();
     let latest;
@@ -87,7 +95,8 @@ pub(crate) fn run(args: &ArgMatches) -> Result<()> {
     } else {
         latest = agent
             .head(format!("{RELEASES}/latest"))
-            .call()?
+            .call()
+            .map_err(|error| format!("Could not find the latest Goaliath release: {error}"))?
             .get_uri()
             .to_string();
         redirect_version(&latest)?
@@ -98,28 +107,60 @@ pub(crate) fn run(args: &ArgMatches) -> Result<()> {
     }
 
     let asset = asset_name(requested, std::env::consts::ARCH, std::env::consts::OS)?;
-    if args.get_flag("check") {
+    let base = format!("{RELEASES}/download/v{requested}");
+    let check = args.get_flag("check");
+    let fetch = |name| {
+        let url = format!("{base}/{name}");
+        let request = if check {
+            agent.head(url)
+        } else {
+            agent.get(url)
+        };
+        request.call().map_err(|error| match error {
+            ureq::Error::StatusCode(404) => format!(
+                "Release v{requested} has no {name} (if this release just appeared, try again in a few minutes)"
+            ),
+            _ => format!("Could not fetch {name} for release v{requested}: {error}"),
+        })
+    };
+    let mut binary = fetch(asset.as_str())?;
+    let mut checksums = fetch("SHA256SUMS")?;
+    if check {
         println!("Would install goaliath-cli {requested} (running {VERSION})");
         return Ok(());
     }
 
-    let base = format!("{RELEASES}/download/v{requested}");
-    let sums = agent
-        .get(format!("{base}/SHA256SUMS"))
-        .call()?
+    let sums = checksums
         .body_mut()
-        .read_to_string()?;
-    let bytes = agent
-        .get(format!("{base}/{asset}"))
-        .call()?
+        .read_to_string()
+        .map_err(|error| format!("Could not read SHA256SUMS for release v{requested}: {error}"))?;
+    let bytes = binary
         .body_mut()
-        .read_to_vec()?;
-    let path = std::env::current_exe()?.canonicalize()?;
+        .with_config()
+        .limit(64 << 20)
+        .read_to_vec()
+        .map_err(|error| format!("Could not read {asset} for release v{requested}: {error}"))?;
+    let path = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|error| format!("Could not locate the running goaliath-cli binary: {error}"))?;
     verify_checksum(&sums, &asset, &bytes)?;
     replace_binary(&path, &bytes)
         .map_err(|error| format!("Could not replace {}: {error}", path.display()))?;
     println!("Updated goaliath-cli {VERSION} -> {requested}");
+    if predates_self_update(requested) {
+        println!("This release predates self-update. Run the install.sh script to upgrade again.");
+    }
     Ok(())
+}
+
+fn predates_self_update(requested: &str) -> bool {
+    let components = |version: &str| {
+        let mut numbers = version
+            .split('.')
+            .map(|part| part.parse::<u64>().unwrap_or(u64::MAX));
+        [numbers.next(), numbers.next(), numbers.next()]
+    };
+    components(requested) < components(FIRST_SELF_UPDATE)
 }
 
 #[cfg(unix)]
@@ -179,6 +220,14 @@ mod tests {
         assert!(verify_checksum(&sums, "asset", b"hello").is_ok());
         assert!(verify_checksum(&sums, "asset", b"changed").is_err());
         assert!(verify_checksum(&sums, "missing", b"hello").is_err());
+    }
+
+    #[test]
+    fn detects_releases_without_self_update() {
+        assert!(predates_self_update("0.23.9"));
+        assert!(!predates_self_update(FIRST_SELF_UPDATE));
+        assert!(!predates_self_update("0.100.0"));
+        assert!(!predates_self_update("1.0.0"));
     }
 
     #[test]

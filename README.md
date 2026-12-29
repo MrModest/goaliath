@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/MrModest/goaliath/refs/heads/main/a
 
 The script picks the binary for your OS and CPU, checks it against `SHA256SUMS`, and installs it as `goaliath-cli`. Set `GOALIATH_VERSION=0.9.1` to pin a version, or `GOALIATH_INSTALL_DIR` to install elsewhere. To install by hand, download `goaliath-cli-<version>-<target>` from [GitHub Releases](https://github.com/MrModest/goaliath/releases) and put it on your PATH.
 
-Run `goaliath-cli self-update` to update the installed binary. Add `--check` to see what would be installed, or `--version X.Y.Z` to choose a release.
+Run `goaliath-cli self-update` to update the installed binary. Add `--check` to see what would be installed, or `--version X.Y.Z` to choose a release. Releases before 0.24.0 lack `self-update`. If you downgrade to one, use the install script above to upgrade again.
 
 You can also install from source with `cargo install --locked --git https://github.com/MrModest/goaliath goaliath-cli` or `cargo install --locked --path apps/cli` from this checkout.
 
