@@ -1,4 +1,5 @@
 mod config;
+mod self_update;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser, ValueParser};
 use clap::{Arg, ArgAction, Command};
@@ -190,13 +191,16 @@ fn bootstrap(argv: &[OsString]) -> (Vec<OsString>, bool) {
             subcommand = Some(arg);
         }
     }
-    // config and --version run without fetching tools from the server.
-    (url_args, subcommand.map_or(version, |name| name == "config"))
+    // Local commands run without fetching tools from the server.
+    (
+        url_args,
+        subcommand.map_or(version, |name| name == "config" || name == "self-update"),
+    )
 }
 
 fn run() -> Result<ExitCode> {
     let argv: Vec<_> = std::env::args_os().collect();
-    let (url_args, local_config) = bootstrap(&argv);
+    let (url_args, local_command) = bootstrap(&argv);
     let mut command = Command::new(NAME)
         .version(VERSION)
         .about("Run Goaliath MCP tools")
@@ -211,14 +215,16 @@ fn run() -> Result<ExitCode> {
                 .help("Print the text exactly as received"),
         )
         .subcommand(Command::new("tools").about("List tools and their annotations"))
-        .subcommand(config::command());
-    if local_config {
+        .subcommand(config::command())
+        .subcommand(self_update::command());
+    if local_command {
         let matches = command.get_matches_from(argv);
-        config::run(
-            matches
-                .subcommand_matches("config")
-                .expect("config command"),
-        )?;
+        let (name, args) = matches.subcommand().expect("local subcommand");
+        match name {
+            "config" => config::run(args)?,
+            "self-update" => self_update::run(args)?,
+            _ => unreachable!("unknown local command"),
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let bootstrap = Command::new(NAME).arg(url_arg()).get_matches_from(url_args);
@@ -230,7 +236,9 @@ fn run() -> Result<ExitCode> {
         .new_agent();
     let tools = list_tools(&agent, &endpoint)?;
     for (name, tool) in &tools {
-        command = command.subcommand(tool_command(name, tool));
+        if name != "self-update" {
+            command = command.subcommand(tool_command(name, tool));
+        }
     }
     let matches = command.get_matches_from(argv);
     let (name, args) = matches.subcommand().expect("subcommand is required");
