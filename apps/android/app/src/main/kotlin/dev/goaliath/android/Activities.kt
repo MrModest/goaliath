@@ -191,7 +191,7 @@ class SettingsActivity : ComponentActivity() {
     }
 }
 
-/** Sheet for choosing the environment filter of one widget instance. */
+/** Sheet for choosing the filters of one widget instance. */
 class EnvironmentActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -205,18 +205,26 @@ class EnvironmentActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         var environments by remember { mutableStateOf<List<Environment>>(emptyList()) }
         var selected by remember { mutableStateOf<String?>(null) }
+        var realm by remember { mutableStateOf<String?>(null) }
+        var realms by remember { mutableStateOf(emptyList<RealmOption>()) }
+        var realmUnavailable by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
             val id = runCatching { GlanceAppWidgetManager(this@EnvironmentActivity).getGlanceIdBy(appWidgetId) }.getOrNull()
                 ?: return@LaunchedEffect finish()
             val state = getAppWidgetState(this@EnvironmentActivity, PreferencesGlanceStateDefinition, id)
             selected = state[WidgetKeys.env]
+            realm = state[WidgetKeys.realm]
+            realmUnavailable = state[WidgetKeys.realmUnavailable] == true
+            realms = decodeWidgetCache<List<RealmOption>>(state[WidgetKeys.realms]).orEmpty()
             environments = decodeWidgetCache<List<Environment>>(state[WidgetKeys.environments]).orEmpty()
         }
 
-        fun choose(env: String?) = scope.launch {
+        fun choose(env: String?, prefix: String?) = scope.launch {
             val id = GlanceAppWidgetManager(this@EnvironmentActivity).getGlanceIdBy(appWidgetId)
             updateAppWidgetState(this@EnvironmentActivity, id) {
                 if (env == null) it.remove(WidgetKeys.env) else it[WidgetKeys.env] = env
+                it.setWidgetRealm(prefix)
+                it.remove(WidgetKeys.realmUnavailable)
                 it.remove(WidgetKeys.focus)
             }
             FocusWidget().update(applicationContext, id)
@@ -225,15 +233,25 @@ class EnvironmentActivity : ComponentActivity() {
         }
 
         Sheet(onClose = ::finish) {
-            Text(
-                "SHOW STEPS FOR",
-                color = MutedColor,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-            )
-            PickerRow("Anywhere", null, selected == null) { choose(null) }
-            environments.forEach { env ->
-                PickerRow(env.name, envIcon(env.icon), selected == env.id, env.iconTint(MutedColor)) { choose(env.id) }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "SHOW STEPS FOR",
+                    color = MutedColor,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+                PickerRow("Anywhere", null, selected == null) { choose(null, realm) }
+                environments.forEach { env ->
+                    PickerRow(env.name, envIcon(env.icon), selected == env.id, env.iconTint(MutedColor)) { choose(env.id, realm) }
+                }
+                Text("REALM", color = MutedColor, fontSize = 11.sp, modifier = Modifier.padding(4.dp))
+                if (realmUnavailable) Text("The previous realm is unavailable. Showing all realms.", color = MutedColor)
+                PickerRow("All realms", null, realm == null) { choose(selected, null) }
+                realms.forEach { option ->
+                    PickerRow("${option.prefix} · ${option.name}", null, realm == option.prefix) {
+                        choose(selected, option.prefix)
+                    }
+                }
             }
         }
     }

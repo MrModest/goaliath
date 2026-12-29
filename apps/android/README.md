@@ -49,11 +49,13 @@ The app allows plain HTTP because the server usually runs on a home network with
 
 ## Widget
 
-- The header shows the server's date and the number of open Due and Pinned steps. The environment chip (**Anywhere ▾**) picks one environment for this widget instance; each widget keeps its own. The round button refreshes now.
+Each widget saves its own environment and realm. Tap the filter button in the header to choose them. The realm limits Focus and task search. Choose **All realms** to see tasks from every realm. If the selected realm is deleted or its prefix changes, the widget switches to All realms and shows a notice.
+
+- The header shows the realm prefix, the server's date and the number of open Due and Pinned steps. The round button refreshes now.
 - The list scrolls between the fixed header and footer: **Due**, **Routines today** and **Pinned**, with the same rules as Focus in the web app.
 - Tap a step's circle to cycle todo → wip → done → skip, as in the web app. Tap the rest of the row to open the step sheet. Tap a task header to open the task in the browser.
 - Routines show an empty circle when open. Tap it to mark today done, or × to mark it failed. A ticked routine shows a filled check and "08:15 · undo"; undo clears the tick.
-- **+ Step** opens a native quick-add sheet. Choose a task, set environments, a due date or a Focus pin, and send. The sheet stays open for the next step and remembers the last task used.
+- **+ Add** opens Quick Add. For a step, choose a task and optionally set environments, a due date or a Focus pin. The sheet remembers the last task used. For a new top-level task, select **New task**. A scoped widget supplies the realm. With **All realms**, choose a realm before sending.
 - Changes show at once, then go to the server, then the widget refreshes. It also refreshes every 30 minutes. When the server can't be reached, the widget keeps the last data and the footer says "Offline · updated 09:41".
 
 ## Step sheet
