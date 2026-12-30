@@ -920,8 +920,8 @@ mod tests {
         let warming = Arc::new(Index::default());
         warming.set(State::Indexing(0, 9));
         for index in [Arc::<Index>::default(), warming] {
-            // Keys match in any case; a word that only looks like a key, or an old type key,
-            // is free text.
+            // Keys match in any case; a word that only looks like a key, or a key with a prefix no
+            // realm has, is free text.
             let hits = index
                 .search(
                     &pool,
