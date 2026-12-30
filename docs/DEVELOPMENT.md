@@ -1,7 +1,7 @@
 # Development
 
 - Read the [prototype spec and post-prototype direction](SPEC.md) for product decisions and the [API reference](API.md) for the REST and MCP contracts.
-- Follow the [frozen migration policy](SPEC.md#decisions-2026-12-08). If a new migration rebuilds `tickets`, keep each ticket's `id` and `number`, and leave `key_sequences` alone so numbers are never reused. Give new rows ids from Rust (`Uuid::now_v7()`); the schema has no id defaults. Before [migration 0011](../apps/server/migrations/0011_tickets.sql), Rust fills a temporary map with UUIDv7 ids that preserve the order of the old ids. Its test in `db.rs` loads a fixture into the 0010 schema and checks every row and relationship after the migration; a migration that moves data needs the same kind of test. Migration [0013](../apps/server/migrations/0013_realms.sql) works the same way: Rust puts the new Life realm's UUIDv7 in a temporary table first, and its fixture test starts from the 0012 schema. Keep each ticket's realm and number, each realm's sequence high-water mark, and `retired_prefixes`, so no key is ever handed out twice.
+- Follow the [frozen migration policy](SPEC.md#decisions-2026-12-08): [`0001_init.sql`](../apps/server/migrations/0001_init.sql) is the baseline, and every schema change is a new numbered file. If a new migration rebuilds `tickets`, keep each ticket's `id`, `realm_id` and `number`, and leave `key_sequences` and `retired_prefixes` alone, so no key is ever handed out twice. Give new rows ids from Rust (`Uuid::now_v7()`); the schema has no id defaults. A migration that moves data needs a test in `db.rs` that loads rows into the previous schema and checks every row and relationship after the migration.
 
 ## Run locally
 

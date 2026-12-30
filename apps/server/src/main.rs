@@ -592,7 +592,10 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 .synchronous(SqliteSynchronous::Normal),
         )
         .await?;
-    db::migrate(&pool).await?;
+    if let Err(error) = db::migrate(&pool).await {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
     if env::args().skip(1).any(|arg| arg == "--seed-demo") {
         seed::demo(&pool)
             .await
