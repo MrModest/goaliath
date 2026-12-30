@@ -103,7 +103,7 @@ fn tool(name: &'static str, description: &str, schema: Value) -> Tool {
     )
 }
 
-const KEY: &str = "A ticket key: its realm's prefix and number, such as LIFE-3 (any case). Old G-, T-, R- and P- keys and retired realm prefixes no longer resolve.";
+const KEY: &str = "A ticket key: its realm's prefix and number, such as LIFE-3 (any case). Keys with a retired realm prefix don't resolve.";
 const UUID: &str = "The id (a UUID) that the server returned.";
 
 /// `schema` plus a required string `field` described by `description`.
@@ -200,7 +200,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "create_realm",
-            "Create a realm with a key prefix (1 to 10 letters A to Z; G, T, R and P are reserved, and a prefix a realm used before can't be reused) and a name. Its tickets are numbered PREFIX-1, PREFIX-2 and so on. color defaults to the next unused palette colour.",
+            "Create a realm with a key prefix (1 to 10 letters A to Z; a prefix a realm used before can't be reused) and a name. Its tickets are numbered PREFIX-1, PREFIX-2 and so on. color defaults to the next unused palette colour.",
             object_schema(
                 json!({ "prefix": prefix, "name": { "type": "string" }, "color": realm_fields["color"] }),
                 &["prefix", "name"],

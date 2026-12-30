@@ -23,7 +23,7 @@ export type ParentKind = 'goal' | 'task';
 /** A ticket's key: its realm's prefix and a number from that realm's sequence, such as "LIFE-31" or "HMLB-5". The API names tickets by key (see Ticket keys). */
 export type ItemKey = string;
 
-/** A realm's key prefix: 1 to 10 capital letters, never G, T, R or P. */
+/** A realm's key prefix: 1 to 10 capital letters. */
 export type RealmPrefix = string;
 export type RealmColor = 'lavender' | 'blue' | 'green' | 'amber' | 'red' | 'teal' | 'pink' | 'slate';
 /** GET /api/realms lists them by `position`. A ticket's realm is its prefix. */

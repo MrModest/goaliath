@@ -14,11 +14,11 @@ CREATE TABLE meta (
     value TEXT NOT NULL
 );
 
--- Prefixes are 1 to 10 capital letters. G, T, R and P are reserved.
+-- Prefixes are 1 to 10 capital letters.
 CREATE TABLE realms (
     id         TEXT PRIMARY KEY NOT NULL,
     prefix     TEXT NOT NULL UNIQUE CHECK (
-        length(prefix) BETWEEN 1 AND 10 AND prefix NOT GLOB '*[^A-Z]*' AND prefix NOT IN ('G', 'T', 'R', 'P')),
+        length(prefix) BETWEEN 1 AND 10 AND prefix NOT GLOB '*[^A-Z]*'),
     name       TEXT NOT NULL,
     color      TEXT NOT NULL,
     position   INTEGER NOT NULL DEFAULT 0,

@@ -1,4 +1,4 @@
-//! Links between tickets (`ticket_links`), such as "T-3 blocks P-2".
+//! Links between tickets (`ticket_links`), such as "LIFE-3 blocks LIFE-2".
 
 use serde_json::{Value, json};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};

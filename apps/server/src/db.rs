@@ -135,10 +135,6 @@ pub fn key_sql(t: &str) -> String {
     format!("((SELECT prefix FROM realms WHERE id = {t}.realm_id) || '-' || {t}.number)")
 }
 
-/// The type prefixes of keys before realms. They can never be a realm prefix, so an old key
-/// such as `T-31` always fails.
-pub const RETIRED_TYPE_PREFIXES: &[&str] = &["G", "T", "R", "P"];
-
 /// Whether `prefix` has the shape of a realm prefix: 1 to 10 letters A to Z.
 pub fn prefix_shape(prefix: &str) -> bool {
     (1..=10).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_uppercase())
@@ -228,8 +224,7 @@ pub async fn recheck(conn: &mut SqliteConnection, ticket: &TicketRef) -> Result<
 }
 
 /// The ticket a key such as `life-3` names: its realm prefix (any case) and number together.
-/// A malformed key, an old type prefix (G, T, R, P) or a prefix no realm has now is a 400; a
-/// realm's unused number is a 404.
+/// A malformed key or a prefix no realm has now is a 400; a realm's unused number is a 404.
 pub async fn find_key(conn: &mut SqliteConnection, key: &str) -> Result<TicketRef> {
     let key = key.trim();
     let (prefix, number) = parse_key(key).ok_or_else(|| {
@@ -237,11 +232,6 @@ pub async fn find_key(conn: &mut SqliteConnection, key: &str) -> Result<TicketRe
             "Invalid key '{key}'; expected a realm prefix and a number such as LIFE-12"
         ))
     })?;
-    if RETIRED_TYPE_PREFIXES.contains(&prefix.as_str()) {
-        return Err(Error::invalid(format!(
-            "Invalid key '{key}': keys start with a realm prefix such as LIFE-{number}; G-, T-, R- and P- keys are retired"
-        )));
-    }
     let found = sqlx::query_as::<_, (Kind, String)>(
         "SELECT t.type, t.id FROM tickets t JOIN realms r ON r.id = t.realm_id
          WHERE r.prefix = ? AND t.number = ?",
@@ -493,18 +483,8 @@ pub struct Comment {
     updated_at: String,
 }
 
-/// Applies the migrations with foreign keys off, so a migration that rebuilds a table doesn't
-/// cascade deletes: SQLite ignores the pragma inside the transaction sqlx wraps each migration in.
 pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), MigrateError> {
-    let mut conn = pool.acquire().await?;
-    sqlx::query("PRAGMA foreign_keys = OFF")
-        .execute(&mut *conn)
-        .await?;
-    let result = sqlx::migrate!().run(&mut *conn).await;
-    sqlx::query("PRAGMA foreign_keys = ON")
-        .execute(&mut *conn)
-        .await?;
-    result
+    sqlx::migrate!().run(pool).await
 }
 
 pub async fn exists(conn: &mut SqliteConnection, kind: Kind, id: &str) -> Result<()> {
@@ -832,13 +812,6 @@ mod tests {
         pool
     }
 
-    async fn foreign_keys(pool: &SqlitePool) -> bool {
-        sqlx::query_scalar("PRAGMA foreign_keys")
-            .fetch_one(pool)
-            .await
-            .unwrap()
-    }
-
     async fn run(pool: &SqlitePool, statements: &[&str]) {
         for sql in statements {
             sqlx::query(sql).execute(pool).await.unwrap();
@@ -874,11 +847,6 @@ mod tests {
             (error.0, error.1.as_str()),
             (StatusCode::NOT_FOUND, "LIFE-7 not found")
         );
-        for retired in ["G-1", "t-2", "R-2", "P-1"] {
-            let error = find(retired).await.unwrap_err();
-            assert_eq!(error.0, StatusCode::BAD_REQUEST, "{retired}");
-            assert!(error.1.contains("retired"), "{}", error.1);
-        }
         for invalid in [
             "LIFE7",
             "LIFE-0",
@@ -897,14 +865,16 @@ mod tests {
                 )
             );
         }
-        let error = find("XYZ-1").await.unwrap_err();
-        assert_eq!(
-            (error.0, error.1.as_str()),
-            (
-                StatusCode::BAD_REQUEST,
-                "Invalid key 'XYZ-1': no realm has the prefix XYZ"
-            )
-        );
+        for (key, prefix) in [("XYZ-1", "XYZ"), ("t-31", "T")] {
+            let error = find(key).await.unwrap_err();
+            assert_eq!(
+                (error.0, error.1),
+                (
+                    StatusCode::BAD_REQUEST,
+                    format!("Invalid key '{key}': no realm has the prefix {prefix}")
+                )
+            );
+        }
         assert_eq!(
             resolve(&mut conn, "LIFE-2", "update_task", &[Kind::Task])
                 .await
@@ -912,6 +882,16 @@ mod tests {
                 .1,
             "LIFE-2 is a routine, but update_task needs a task"
         );
+        drop(conn);
+
+        // A one-letter prefix is like any other.
+        crate::realms::create(&pool, json!({ "prefix": "t", "name": "Tea" }))
+            .await
+            .unwrap();
+        let tea = create(Kind::Task, json!({ "name": "Brew", "realm": "T" })).await;
+        assert_eq!(tea["key"], "T-1");
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(find_key(&mut conn, "t-1").await.unwrap().kind, Kind::Task);
     }
 
     #[tokio::test]
@@ -964,7 +944,7 @@ mod tests {
                 .execute(&pool)
                 .await
         };
-        for bad in ["T", "G", "life", "TOOLONGPREFIX", "", "A1", "LIFE"] {
+        for bad in ["life", "TOOLONGPREFIX", "", "A1", "LIFE"] {
             assert!(insert(bad).await.is_err(), "{bad}");
         }
         insert("WORK").await.unwrap();
@@ -1095,18 +1075,5 @@ mod tests {
         ] {
             assert!(sqlx::query(sql).execute(&pool).await.is_err(), "{sql}");
         }
-    }
-
-    #[tokio::test]
-    async fn foreign_keys_are_on_again_after_migrate_succeeds_or_fails() {
-        let pool = fresh().await;
-        assert!(foreign_keys(&pool).await);
-        run(&pool, &["INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
-             VALUES (999, 'unknown', 1, x'00', 0)"]).await;
-        assert!(matches!(
-            migrate(&pool).await,
-            Err(MigrateError::VersionMissing(999))
-        ));
-        assert!(foreign_keys(&pool).await);
     }
 }

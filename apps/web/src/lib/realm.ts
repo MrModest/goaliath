@@ -49,8 +49,6 @@ export const realmColors: Record<RealmColor, string> = {
   slate: "oklch(0.7 0.02 260)",
 }
 
-export const reservedPrefixes = ["G", "T", "R", "P"]
-
 /** A prefix from a realm name: its letters when 4 or fewer, else the first letter and the consonants after it, up to 4. */
 export function suggestPrefix(name: string) {
   const word = name.toUpperCase().replace(/[^A-Z]/g, "")
