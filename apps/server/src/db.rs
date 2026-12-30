@@ -1104,18 +1104,23 @@ mod tests {
             0
         );
 
-        // The deleted LIFE-2 is never handed out again, and an insert must name a realm.
+        // The deleted LIFE-2 is never handed out again. An insert must name a realm, and
+        // project is no longer a ticket type.
         let next = create(Kind::Task, json!({ "name": "Next", "realm": "LIFE" })).await;
         assert_eq!(next["key"], "LIFE-5");
-        assert!(
-            sqlx::query(
-                "INSERT INTO tickets (id, type, name, status) VALUES ('x', 'task', 'x', 'todo')"
-            )
-            .execute(&pool)
-            .await
-            .is_err(),
-            "the '' default names no realm"
-        );
+        for sql in [
+            "INSERT INTO tickets (id, type, name, status) VALUES ('x', 'task', 'x', 'todo')",
+            "INSERT INTO backlog_lists (id, name) VALUES ('x', 'x')",
+        ] {
+            assert!(sqlx::query(sql).execute(&pool).await.is_err(), "{sql}");
+        }
+        let project = sqlx::query(
+            "INSERT INTO tickets (id, realm_id, type, name, status) VALUES ('x', ?, 'project', 'x', 'todo')",
+        )
+        .bind(&realm)
+        .execute(&pool)
+        .await;
+        assert!(project.is_err(), "project is not a ticket type");
     }
 
     #[tokio::test]

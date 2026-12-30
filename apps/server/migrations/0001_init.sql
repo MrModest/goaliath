@@ -53,12 +53,11 @@ CREATE TABLE key_sequences (
     last_number INTEGER NOT NULL CHECK (last_number >= 0)
 );
 
--- Goals, tasks and routines. realm_id's '' default names no realm, so an insert without realm_id
--- fails the foreign key.
+-- Goals, tasks and routines.
 CREATE TABLE tickets (
     id          TEXT PRIMARY KEY NOT NULL,
-    realm_id    TEXT NOT NULL DEFAULT '' REFERENCES realms (id),
-    type        TEXT NOT NULL CHECK (type IN ('goal', 'project', 'task', 'routine')),
+    realm_id    TEXT NOT NULL REFERENCES realms (id),
+    type        TEXT NOT NULL CHECK (type IN ('goal', 'task', 'routine')),
     number      INTEGER,
     name        TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
@@ -175,10 +174,9 @@ CREATE TABLE ticket_links (
 CREATE INDEX ticket_links_from ON ticket_links (from_id);
 CREATE INDEX ticket_links_to ON ticket_links (to_id);
 
--- realm_id's '' default names no realm, so an insert without realm_id fails the foreign key.
 CREATE TABLE backlog_lists (
     id         TEXT PRIMARY KEY NOT NULL,
-    realm_id   TEXT NOT NULL DEFAULT '' REFERENCES realms (id) ON DELETE CASCADE,
+    realm_id   TEXT NOT NULL REFERENCES realms (id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
     position   INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
