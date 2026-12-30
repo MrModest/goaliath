@@ -1,7 +1,7 @@
 # Development
 
 - Read the [prototype spec and post-prototype direction](SPEC.md) for product decisions and the [API reference](API.md) for the REST and MCP contracts.
-- Follow the [frozen migration policy](SPEC.md#decisions-2026-12-08): [`0001_init.sql`](../apps/server/migrations/0001_init.sql) is the baseline, and every schema change is a new numbered file. If a new migration rebuilds `tickets`, keep each ticket's `id`, `realm_id` and `number`, and leave `key_sequences` and `retired_prefixes` alone, so no key is ever handed out twice. Give new rows ids from Rust (`Uuid::now_v7()`); the schema has no id defaults. `db::migrate` runs migrations with foreign keys off, so rebuilding a table doesn't cascade deletes; a migration must leave `PRAGMA foreign_key_check` clean. A migration that moves data needs a test in `db.rs` that loads rows into the previous schema and checks every row and relationship after the migration.
+- Follow the [frozen migration policy](SPEC.md#decisions-2026-12-08): every schema change is a new numbered file in [`apps/server/migrations`](../apps/server/migrations). If a new migration rebuilds `tickets`, keep each ticket's `id`, `realm_id` and `number`, and leave `key_sequences` and `retired_prefixes` alone, so no key is ever handed out twice. Give new rows ids from Rust (`Uuid::now_v7()`); the schema has no id defaults. `db::migrate` runs migrations with foreign keys off, so rebuilding a table doesn't cascade deletes; a migration must leave `PRAGMA foreign_key_check` clean. A migration that moves data needs a test in `db.rs` that loads rows into the previous schema and checks every row and relationship after the migration.
 
 ## Run locally
 

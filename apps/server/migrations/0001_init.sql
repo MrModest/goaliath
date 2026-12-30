@@ -14,8 +14,7 @@ CREATE TABLE meta (
     value TEXT NOT NULL
 );
 
--- Prefixes are 1 to 10 capital letters. G, T, R and P are the retired type prefixes, so an old key
--- such as T-31 can never name a ticket again.
+-- Prefixes are 1 to 10 capital letters. G, T, R and P are reserved.
 CREATE TABLE realms (
     id         TEXT PRIMARY KEY NOT NULL,
     prefix     TEXT NOT NULL UNIQUE CHECK (
