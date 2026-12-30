@@ -493,19 +493,36 @@ pub struct Comment {
     updated_at: String,
 }
 
-/// Applies the schema. A database whose applied migrations don't match this binary's, such as one
-/// created by v0.24.0 or earlier before the migrations were squashed, is refused before anything is
-/// written to it.
+/// sqlx's checksum of migration 0001 as v0.24.0 and earlier shipped it, before the squash.
+const LEGACY_INIT_CHECKSUM: &str = "518a906b3ac84340b5446e44868238e27dd6a2c7dfb81dd0dd0f6b9e20dbc18ec7530f6452879ab6bd6d9bfe225688df";
+
+/// Applies the schema with foreign keys off, so a migration that rebuilds a table doesn't cascade
+/// deletes: SQLite ignores the pragma inside the transaction sqlx wraps each migration in. A
+/// database from before the squash (v0.24.0 or earlier) is refused before any migration runs.
 pub async fn migrate(pool: &SqlitePool) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    match sqlx::migrate!().run(pool).await {
-        Err(MigrateError::VersionMissing(_) | MigrateError::VersionMismatch(_)) => Err(
-            "This database was created by Goaliath v0.24.0 or earlier. This version starts from a \
-             new schema and cannot open it, and the database was left unchanged. Keep running \
-             v0.24.0 on this database, or point GOALIATH_DB at a new file to start fresh."
-                .into(),
-        ),
-        result => Ok(result?),
+    let mut conn = pool.acquire().await?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
+        .await?;
+    let result = sqlx::migrate!().run(&mut *conn).await;
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await?;
+    if let Err(MigrateError::VersionMissing(_) | MigrateError::VersionMismatch(_)) = result {
+        let legacy: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = 1 AND lower(hex(checksum)) = ?)",
+        )
+        .bind(LEGACY_INIT_CHECKSUM)
+        .fetch_one(&mut *conn)
+        .await?;
+        if legacy {
+            return Err("This database was created by Goaliath v0.24.0 or earlier. This version \
+                 starts from a new schema and cannot open it; your data was not changed. Keep \
+                 running v0.24.0 on this database, or point GOALIATH_DB at a new file to start fresh."
+                .into());
+        }
     }
+    Ok(result?)
 }
 
 pub async fn exists(conn: &mut SqliteConnection, kind: Kind, id: &str) -> Result<()> {
@@ -833,9 +850,16 @@ mod tests {
         pool
     }
 
-    async fn run(pool: &SqlitePool, statements: &[&str]) {
+    async fn foreign_keys(pool: &SqlitePool) -> bool {
+        sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn run<S: AsRef<str>>(pool: &SqlitePool, statements: &[S]) {
         for sql in statements {
-            sqlx::query(sql).execute(pool).await.unwrap();
+            sqlx::query(sql.as_ref()).execute(pool).await.unwrap();
         }
     }
 
@@ -1095,7 +1119,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_database_from_the_old_migrations_is_refused_and_left_unchanged() {
+    async fn a_database_from_the_old_migrations_is_refused_and_its_data_kept() {
         let dir = std::env::temp_dir().join(format!("goaliath-old-{}", new_id()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("old.db");
@@ -1104,7 +1128,7 @@ mod tests {
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
-        // What v0.24.0 leaves: thirteen applied migrations, the first with another checksum.
+        // What v0.24.0 leaves: thirteen applied migrations, the first with the old 0001's checksum.
         let pool = SqlitePoolOptions::new()
             .connect_with(options.clone())
             .await
@@ -1116,6 +1140,7 @@ mod tests {
             "WITH RECURSIVE v (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM v WHERE n < 13)
              INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
              SELECT n, 'old', 1, x'00', 0 FROM v",
+            &format!("UPDATE _sqlx_migrations SET checksum = x'{LEGACY_INIT_CHECKSUM}' WHERE version = 1"),
             "CREATE TABLE tickets (id TEXT PRIMARY KEY)",
             // A cleanly stopped server leaves everything in the main file.
             "PRAGMA wal_checkpoint(TRUNCATE)",
@@ -1129,18 +1154,33 @@ mod tests {
         assert!(before.1.is_empty());
 
         let pool = SqlitePoolOptions::new()
+            .max_connections(1)
             .connect_with(options)
             .await
             .unwrap();
         let error = migrate(&pool).await.unwrap_err().to_string();
+        assert!(foreign_keys(&pool).await);
         pool.close().await;
         assert!(
             error.contains("created by Goaliath v0.24.0 or earlier"),
             "{error}"
         );
-        assert!(error.contains("left unchanged"), "{error}");
+        assert!(error.contains("your data was not changed"), "{error}");
         assert!(error.contains("Keep running v0.24.0"), "{error}");
         assert!(files() == before, "the database files changed");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_newer_database_gets_sqlxs_error_and_foreign_keys_stay_on() {
+        let pool = fresh().await;
+        assert!(foreign_keys(&pool).await);
+        // As after a downgrade from a release with a second migration.
+        run(&pool, &["INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+             VALUES (2, 'future', 1, x'00', 0)"]).await;
+        let error = migrate(&pool).await.unwrap_err().to_string();
+        assert!(!error.contains("v0.24.0"), "{error}");
+        assert!(error.contains("migration 2"), "{error}");
+        assert!(foreign_keys(&pool).await);
     }
 }
