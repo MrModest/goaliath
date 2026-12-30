@@ -78,7 +78,6 @@ private fun color(c: Color): ColorProvider = ColorProvider(day = c, night = c)
 private fun style(c: Color, size: TextUnit, bold: Boolean = false) =
     TextStyle(color = color(c), fontSize = size, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
 
-// Not the old Long keys ("step", "routine"): actions still on screen from an older version are ignored.
 private val StepKey = ActionParameters.Key<String>("step_id")
 private val StatusKey = ActionParameters.Key<String>("status")
 private val RoutineKey = ActionParameters.Key<String>("routine_key")

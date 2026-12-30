@@ -86,7 +86,7 @@ fn query_field<T: FromStr>(
 }
 
 /// The goal keys in `goals`, a comma-separated list such as `LIFE-1,HMLB-4`, uppercased. Each
-/// must name a goal: an old, retired or unknown key is a 400, as a filter that silently
+/// must name a goal: a malformed, retired or unknown key is a 400, as a filter that silently
 /// matches nothing would hide the mistake.
 async fn board_goals(pool: &SqlitePool, value: &str) -> Result<BTreeSet<String>> {
     let mut goals = BTreeSet::new();
@@ -152,7 +152,7 @@ async fn board_goal_query_takes_goal_keys_and_refuses_the_rest() {
     realms::update(&pool, "HMLB", json!({ "prefix": "LAB" }))
         .await
         .unwrap();
-    // Malformed, old type prefix, retired prefix, unknown prefix, unknown number, not a goal.
+    // Malformed, retired prefix, unknown prefixes, unknown number, not a goal.
     for invalid in [
         "LIFE-1,", "LIFE-1,x", "4", "LIFE-", "LIFE-0", "T-31", "HMLB-1", "XYZ-1", "LIFE-9",
         "LIFE-2",

@@ -13,7 +13,7 @@ The source of truth for the server (`apps/server`) and the web app (`apps/web`).
 - **Pinning**: send `pinned: true|false`. The server sets `pinned_at = now` when the value goes from false to true and sets it to `null` when it goes to false. Clients never send `pinned_at`. Pinning a task whose status is `backlog` also sets its status to `todo`; unpinning leaves the status alone.
 - `updated_at` is bumped by the server on every PATCH of that row.
 - **Parent** is written as the parent's key (`"parent": "LIFE-2"`) and read as `ParentRef = {kind: "goal" | "task", key}`. `null` means no parent. A goal's parent is a goal. A task's parent is a goal or a task. A routine's parent is a goal or a task, and routines need one on create. Tasks nest to any depth, and a ticket can't become its own ancestor (`400`), directly or through its descendants. A parent and its child are always in the same realm (`409` otherwise; see Realms). Goals may have a parent in the API, but the web app doesn't offer one.
-- **Errors** use the HTTP status code (`400` for validation, `404` for unknown keys or ids, `409` for refused deletes and cross-realm moves, `500` for server failures) and the body `{"error": "human readable message"}`. Missing or mistyped inputs report the field, for example `name is required` or `parent must be a key such as LIFE-2`. Invalid enum values include the allowed values for that ticket kind. An unknown key reports the key, for example `LIFE-99 not found`. A ticket path with something other than a key, such as the old `/api/tickets/42`, returns `400` with `Invalid key '42'; expected a realm prefix and a number such as LIFE-12`. An unknown step, comment or other row reports its kind and id, for example `step 01a2… not found`.
+- **Errors** use the HTTP status code (`400` for validation, `404` for unknown keys or ids, `409` for refused deletes and cross-realm moves, `500` for server failures) and the body `{"error": "human readable message"}`. Missing or mistyped inputs report the field, for example `name is required` or `parent must be a key such as LIFE-2`. Invalid enum values include the allowed values for that ticket kind. An unknown key reports the key, for example `LIFE-99 not found`. A ticket path that isn't a key, such as `/api/tickets/42`, returns `400` with `Invalid key '42'; expected a realm prefix and a number such as LIFE-12`. An unknown step, comment or other row reports its kind and id, for example `step 01a2… not found`.
 - **Names, step text and comment bodies** are trimmed on write. Empty values return `name must not be empty`, `text must not be empty` or `body must not be empty`.
 - **Parsing** of `@env` and `today` / `tomorrow` / weekday names in step input happens only in the frontend. The API takes structured fields.
 
@@ -47,7 +47,7 @@ export type ParentKind = 'goal' | 'task';
 /** A ticket's key: its realm's prefix and a number from that realm's sequence, such as "LIFE-31" or "HMLB-5". The API names tickets by key (see Ticket keys). */
 export type ItemKey = string;
 
-/** A realm's key prefix: 1 to 10 capital letters, never G, T, R or P. */
+/** A realm's key prefix: 1 to 10 capital letters. */
 export type RealmPrefix = string;
 export type RealmColor = 'lavender' | 'blue' | 'green' | 'amber' | 'red' | 'teal' | 'pink' | 'slate';
 /** GET /api/realms lists them by `position`. A ticket's realm is its prefix. */
@@ -367,20 +367,19 @@ Data is small. The simplest correct implementation loads the relevant rows, such
 ### Realms
 
 - A realm is a separate area such as Life or HomeLab, with its own key prefix, name, colour and place in the list (`realms`). Every goal, task, routine and backlog list belongs to exactly one realm; steps, comments and links belong to their ticket. Labels, spaces and environments are shared by every realm.
-- **Prefix rules.** 1 to 10 letters A–Z, unique, sent in any case and stored upper-case. `G`, `T`, `R` and `P` are reserved, since they were the type prefixes of old keys (`400`). A prefix that was ever renamed away or deleted is retired for good (`retired_prefixes`): it can never be used again and its keys never resolve (`409`).
+- **Prefix rules.** 1 to 10 letters A–Z, unique, sent in any case and stored upper-case. Any other shape is `400`. A prefix that was ever renamed away or deleted is retired for good (`retired_prefixes`): it can never be used again and its keys never resolve (`409`).
 - **Colour** is one of `lavender`, `blue`, `green`, `amber`, `red`, `teal`, `pink`, `slate`. Omitted on create, the server picks the least-used colour in that order.
 - **Create** appends the realm (`position = max + 1`) with a sequence starting at 1. **Update** renames it, changes the colour, moves it to index `position` (the others close up), or changes the prefix. A new prefix gives every ticket in the realm a new key with the same number and retires the old prefix. **Delete** is refused (`409`) while the realm has tickets, or when it is the only realm; its prefix is retired.
 - **Trees never cross realms.** A child always takes its parent's realm. Attaching a ticket under a parent in another realm is `409` (`HMLB-1 is in HomeLab, but LIFE-4 is in Life: a parent and its child must be in the same realm`), and so is a backlog list of another realm.
 - **Moving a tree.** PATCH a top-level goal or task with another `realm` to move it with its whole subtree, in one transaction. Each ticket takes the next number of the destination realm, root first and then by depth and manual order, so it gets a new key; the old key stops resolving. Each moved ticket gets an ordinary comment `Migrated: LIFE-123 -> HMLB-5`. Every moved task goes to the end of the general Backlog, after the rows already there, in that same order; a named list belongs to the old realm, so its tasks leave it. Changing the realm of a child is `400` (`LIFE-5 belongs to its parent's realm; move the top-level ticket to move the whole tree`), and so is changing `realm` and `parent` in one request.
 - **Order across realms.** Lists that order tickets by key number compare numbers within a realm; in All realms, where numbers repeat, they fall back to creation order.
 - **Keys are re-checked in the write.** A write addressed by key resolves the key again inside its transaction, so a realm move or prefix change that commits first makes the old key a `404` instead of letting the write land on the moved ticket.
-- Migration `0013` created the realm Life (`LIFE`) and moved every ticket and list into it with its number unchanged, so `T-31` became `LIFE-31`.
 
 ### Ticket keys
 
 - Every ticket has a human-readable `key`: its realm's prefix, `-`, and a number, such as `LIFE-31` or `HMLB-5`. The API names tickets only by key: routes, request bodies, responses and MCP tool arguments. The primary key is a UUIDv7 that the API doesn't expose for tickets.
-- Each realm has its own number sequence (`key_sequences`), shared by all kinds, so a number is unique within its realm. A new ticket takes its realm's next number. A number is never reused, even after its ticket is deleted or moved away. Older migrations gave routines numbers after the existing tickets (`0011`) and turned every project into a task with a new number (`0012`); those old numbers stay retired.
-- **Lookup** goes by prefix and number: a key is a realm prefix in any case, `-`, then a positive number, so `life-3` finds `LIFE-3`. Old type-prefixed keys such as `T-31`, `G-1`, `R-3` or `P-2` are rejected with `400` and no alias, and so is a prefix no realm has now, retired ones included. Where a kind matters, such as a parent or a tick, the found ticket's kind is checked.
+- Each realm has its own number sequence (`key_sequences`), shared by all kinds, so a number is unique within its realm. A new ticket takes its realm's next number. A number is never reused, even after its ticket is deleted or moved away.
+- **Lookup** goes by prefix and number: a key is a realm prefix in any case, `-`, then a positive number, so `life-3` finds `LIFE-3`. A prefix no realm has now, retired ones included, is `400`. Where a kind matters, such as a parent or a tick, the found ticket's kind is checked.
 
 ### Labels
 
@@ -475,7 +474,7 @@ Before applying the env filter, drop steps whose task is `done` or `cancelled`.
 ### Board
 
 - `pinned=true` (the default) includes only pinned tasks. `pinned=false` includes all tasks subject to the column and goal rules.
-- `goals` is a comma-separated list of goal keys, such as `LIFE-1,HMLB-4`; it matches whole keys, so `LIFE-1` and `HMLB-1` are different goals. Each key must name a goal: a malformed key, an old type-prefixed key such as `G-1`, a retired or unknown prefix, a missing number or another kind of ticket is `400`. With a nonempty list, include tasks whose goal is in the list, including tasks nested under any number of tasks. Omit `goals` or pass an empty value to include all goals and tasks without a goal.
+- `goals` is a comma-separated list of goal keys, such as `LIFE-1,HMLB-4`; it matches whole keys, so `LIFE-1` and `HMLB-1` are different goals. Each key must name a goal: a malformed key, a retired or unknown prefix, a missing number or another kind of ticket is `400`. With a nonempty list, include tasks whose goal is in the list, including tasks nested under any number of tasks. Omit `goals` or pass an empty value to include all goals and tasks without a goal.
 - Columns: `todo` ← backlog + todo (a pinned task is normally past backlog), `in_progress` ← in_progress, `paused_blocked` ← paused + blocked, and `done_cancelled` ← done + cancelled with `local_date(updated_at) >= today − 6` (the last 7 days, today included).
 - Every matching task is its own `task` item with its breadcrumb, whether or not its parent is a task.
 - Ordering: tasks by `pinned_at` ascending (null first), then by key number.
@@ -544,7 +543,7 @@ Tools declare read-only, additive, in-place modification, or destructive annotat
 
 On update, send fields directly alongside `key` or `id`. Each create and update tool advertises its own status enum in `tools/list`. Omit a field to retain its value. Use `null` to clear nullable fields. `parent` is a goal's or task's key, or `null` for a parentless ticket. `realm` is a realm prefix in any case; the list and search tools take it as a filter and cover every realm without it. Use YYYY-MM-DD for dates. Sending `environment_ids`, `labels` or `spaces` replaces the whole set. Send `[]` to clear it. Every create and update tool accepts `labels` and `spaces` with the REST normalization, and `deadline`, since tickets share those columns.
 
-**Keys in tool arguments.** Every argument that names a ticket takes its key (see Ticket keys). The found ticket's kind must fit, or the tool errors, e.g. `LIFE-1 is a goal, but update_task needs a task` or `LIFE-2 is a routine, but parent needs a goal or task`. An unknown key errors with `LIFE-99 not found`, and an old type-prefixed key such as `T-31` with an invalid-key error. The CLI mirrors the arguments as `--key`, `--task-key`, `--parent-key`, `--keys`, `--from` and `--to`.
+**Keys in tool arguments.** Every argument that names a ticket takes its key (see Ticket keys). The found ticket's kind must fit, or the tool errors, e.g. `LIFE-1 is a goal, but update_task needs a task` or `LIFE-2 is a routine, but parent needs a goal or task`. An unknown number errors with `LIFE-99 not found`, and a prefix no realm has with an invalid-key error. The CLI mirrors the arguments as `--key`, `--task-key`, `--parent-key`, `--keys`, `--from` and `--to`.
 
 MCP and CLI environment objects contain only `id` and `name`.
 

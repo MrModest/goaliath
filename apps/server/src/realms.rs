@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use serde_json::{Map, Value};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
-use crate::db::{Error, RETIRED_TYPE_PREFIXES, Result, new_id, prefix_shape, realm_id};
+use crate::db::{Error, Result, new_id, prefix_shape, realm_id};
 
 /// The palette a realm's colour comes from, in the order new realms take them.
 pub const COLORS: &[&str] = &[
@@ -47,11 +47,6 @@ async fn new_prefix(conn: &mut SqliteConnection, value: &Value) -> Result<String
         .to_ascii_uppercase();
     if !prefix_shape(&prefix) {
         return Err(Error::expected("prefix", "1 to 10 letters A to Z"));
-    }
-    if RETIRED_TYPE_PREFIXES.contains(&prefix.as_str()) {
-        return Err(Error::invalid(format!(
-            "Prefix {prefix} is reserved: G, T, R and P were the type prefixes of old keys"
-        )));
     }
     let used: Option<String> = sqlx::query_scalar("SELECT name FROM realms WHERE prefix = ?")
         .bind(&prefix)
@@ -282,11 +277,6 @@ mod tests {
     async fn prefixes_are_validated_unique_and_never_reused() {
         let pool = pool().await;
         for (body, status, message) in [
-            (
-                json!({ "prefix": "t", "name": "X" }),
-                400,
-                "Prefix T is reserved: G, T, R and P were the type prefixes of old keys",
-            ),
             (
                 json!({ "prefix": "A1", "name": "X" }),
                 400,

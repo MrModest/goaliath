@@ -42,8 +42,6 @@ suspend fun saveBaseUrl(context: Context, url: String) {
     context.settings.edit { it[BaseUrlKey] = url }
 }
 
-// New names: DataStore throws when a key is read as another type, so the old Long keys
-// ("quick_task_id", "env") are left unread.
 private val QuickTaskKey = stringPreferencesKey("quick_task_key")
 private val QuickTaskServer = stringPreferencesKey("quick_task_server")
 
@@ -208,7 +206,7 @@ suspend fun refreshAll(context: Context) {
 /** Applies [change] to the stored Focus and redraws, before the server call confirms it. */
 suspend fun optimistic(context: Context, id: GlanceId, change: (Focus) -> Focus) {
     updateAppWidgetState(context, id) { prefs ->
-        // A Focus cached by an older version may not parse; the refresh after the action replaces it.
+        // A cached Focus that doesn't parse is skipped; the refresh after the action replaces it.
         val focus = decodeWidgetCache<Focus>(prefs[WidgetKeys.focus]) ?: return@updateAppWidgetState
         prefs[WidgetKeys.focus] = json.encodeToString(Focus.serializer(), change(focus))
     }

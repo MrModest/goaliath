@@ -29,7 +29,6 @@ import {
 import type { Realm, RealmColor } from "@/lib/api-types"
 import {
   realmColors,
-  reservedPrefixes,
   setRealm,
   suggestPrefix,
   useRealm,
@@ -268,8 +267,6 @@ function Swatches({
 /** Why a prefix can't be used, from what the client knows; retired prefixes come back from the server. */
 function prefixProblem(prefix: string, realms: Realm[], own?: string) {
   if (!prefix) return undefined
-  if (reservedPrefixes.includes(prefix))
-    return `Prefix ${prefix} is reserved: G, T, R and P were the type prefixes of old keys.`
   const clash = realms.find((r) => r.prefix === prefix && r.prefix !== own)
   return clash && `Prefix ${prefix} is already used by ${clash.name}.`
 }

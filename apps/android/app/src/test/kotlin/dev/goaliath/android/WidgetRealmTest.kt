@@ -43,7 +43,7 @@ class WidgetRealmTest {
 
     @Test
     fun onlyErrorsAboutTheRequestedKeyInvalidateIt() {
-        assertTrue(ApiException("", 400, "Invalid key 'T-12': keys start with a realm prefix such as LIFE-12; G-, T-, R- and P- keys are retired").unresolvedKey("T-12"))
+        assertTrue(ApiException("", 400, "Invalid key 'X-12': no realm has the prefix X").unresolvedKey("X-12"))
         assertTrue(ApiException("", 400, "Invalid key '12'; expected a realm prefix and a number such as LIFE-12").unresolvedKey("12"))
         assertTrue(ApiException("", 404, "LIFE-12 not found").unresolvedKey("LIFE-12"))
         assertFalse(ApiException("", 404, "environment 0195 not found").unresolvedKey("LIFE-12"))
