@@ -122,7 +122,6 @@ function TaskCard({
     listeners,
     setNodeRef,
     setActivatorNodeRef,
-    transform,
     isDragging,
   } = useDraggable({ id: task.key, data: { name: task.name } })
   const parent = crumbs?.at(-1)
@@ -142,11 +141,7 @@ function TaskCard({
           listeners?.onMouseDown?.(event)
         }
       }}
-      style={
-        transform
-          ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` }
-          : undefined
-      }
+      style={isDragging ? { opacity: 0.4 } : undefined}
       className={`group relative space-y-2 rounded-lg border border-border bg-card px-2.5 py-2.5 text-card-foreground md:cursor-grab md:active:cursor-grabbing ${isDragging ? "z-20 shadow-lg" : ""} ${hidden ? "invisible" : ""}`}
     >
       <div className="space-y-1">
