@@ -8,8 +8,6 @@
 }
 
 .focus-main,
-.focus-card-meta,
-.focus-card-title,
 .focus-routine-copy {
   min-width: 0;
 }
@@ -20,8 +18,6 @@
 .focus-filters,
 .focus-section-heading,
 .focus-card-header,
-.focus-card-title,
-.focus-card-meta,
 .focus-step-meta {
   display: flex;
   align-items: center;
@@ -154,33 +150,22 @@
 }
 
 .focus-card-header {
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 12px;
+  align-items: flex-start;
+  gap: 12px;
   padding: 10px 8px 4px;
 }
 
-.focus-card-title {
-  gap: 7px;
-}
-
-.focus-card-title h3 {
+.focus-card-header h3 {
+  flex: 1;
+  min-width: 0;
   font-weight: 650;
   overflow-wrap: anywhere;
 }
 
-.focus-card-meta {
-  flex-wrap: wrap;
-  gap: 5px 12px;
-}
-
-.focus-card-meta .progress {
-  min-width: 58px;
-  font-variant-numeric: tabular-nums;
-}
-
-.focus-card-meta .progress progress {
-  width: 34px;
+.focus-card-header .status-badge {
+  flex: none;
+  width: 104px;
+  justify-content: center;
 }
 
 .focus-row {
@@ -203,8 +188,7 @@
 
 .focus-step-text,
 .focus-routine-copy,
-.focus-upcoming a,
-.focus-card .breadcrumb a {
+.focus-upcoming a {
   overflow-wrap: anywhere;
 }
 
@@ -458,22 +442,14 @@
   .focus-filters a {
     padding-block: 7px;
   }
-  .focus-card-header {
-    display: grid;
-    gap: 4px;
-  }
-  .focus-card-meta {
-    padding-left: 22px;
-  }
   .focus-step {
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 2px 7px;
-    padding: 7px 10px;
+    grid-template-columns: auto minmax(0, 1fr) fit-content(70%);
+    gap: 7px;
+    min-height: 40px;
+    padding: 7px 8px 7px 10px;
   }
   .focus-step-meta {
-    grid-column: 1 / -1;
-    justify-content: flex-start;
-    min-height: 24px;
+    flex-wrap: wrap;
   }
   .focus-routine {
     gap: 7px;

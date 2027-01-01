@@ -3,13 +3,10 @@ import { Link } from "@tanstack/react-router"
 import { Check, X } from "lucide-react"
 import { toast } from "sonner"
 import {
-  Breadcrumb,
   TicketLink,
   DueChip,
   EnvChip,
-  KindIcon,
   PinButton,
-  ProgressBar,
   StatusBadge,
   StepCircle,
 } from "@/components"
@@ -158,7 +155,7 @@ export function FocusTaskCard({
   showPinAge?: boolean
   onError: ErrorHandler
 }) {
-  const { task, breadcrumb } = group
+  const { task } = group
   const [list] = useListMotion()
   const steps = group.steps.filter(
     (step) => showDone || step.status === "todo" || step.status === "wip"
@@ -168,19 +165,12 @@ export function FocusTaskCard({
   return (
     <article className="focus-card">
       <header className="focus-card-header">
-        <div className="focus-card-title">
-          <KindIcon kind="task" />
-          <h3>
-            <Link to="/tasks/$taskId" params={{ taskId: task.key }}>
-              {task.name}
-            </Link>
-          </h3>
-          <StatusBadge status={task.status} />
-        </div>
-        <div className="focus-card-meta">
-          <Breadcrumb items={breadcrumb} />
-          <ProgressBar progress={task.progress} />
-        </div>
+        <h3>
+          <Link to="/tasks/$taskId" params={{ taskId: task.key }}>
+            {task.name}
+          </Link>
+        </h3>
+        <StatusBadge status={task.status} />
       </header>
       <ul ref={list}>
         {steps.map((step) => (
@@ -347,15 +337,11 @@ export function FocusRoutineCard({
   return (
     <article className="focus-card">
       <header className="focus-card-header">
-        <div className="focus-card-title">
-          <KindIcon kind={parent?.kind ?? "routine"} />
-          <h3>
-            {/* A routine whose parent was removed outside the API has none. */}
-            {parent ? <TicketLink ticket={parent}>{parent.name}</TicketLink> : "No parent"}
-          </h3>
-          {parent && <StatusBadge status={parent.status} />}
-        </div>
-        <Breadcrumb items={group.breadcrumb} />
+        <h3>
+          {/* A routine whose parent was removed outside the API has none. */}
+          {parent ? <TicketLink ticket={parent}>{parent.name}</TicketLink> : "No parent"}
+        </h3>
+        {parent && <StatusBadge status={parent.status} />}
       </header>
       <ul ref={list}>
         {routines.map((routine) => (

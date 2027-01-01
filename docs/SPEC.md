@@ -58,7 +58,7 @@ Cards, not tables. A header with the date and counts. Environment filter chips (
 - **Due**: open steps (todo or wip) whose `due <= today`, grouped under their task card. An overdue date shows as a red chip, today as a green "today".
 - **Routines today**: routines with status `building`, `pinned`, and scheduled today, grouped under their parent goal or task. A check button marks the day done, with an "undo" link and the tick time. A "fail" button marks it failed. Each row shows the schedule text and the streak.
 - **Pinned**: open pinned steps not already in Due, grouped by task. Each shows its pin age ("3d"). A pin older than 10 days turns red.
-- Each task card shows the task's status, a breadcrumb (goal › parent tasks) and step progress (e.g. 1/3).
+- Each card header shows the task or routine parent name on the left and a status badge on the right. Long names wrap beneath their first line. Status badges have the same width. A routine group without a parent is titled "No parent" and has no badge.
 - Each step row has a circle (click to cycle todo → wip → done; the menu also offers skip), its text, an environment icon, a due chip, and pin/unpin on hover. The `P` shortcut pins the hovered step.
 - The right rail (desktop, wide screens only): "Pinned routines this week" (a 7-day mini grid) and "Steps coming up" (steps due in the next 30 days).
 
