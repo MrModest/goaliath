@@ -69,6 +69,8 @@ Each card starts with a linked title. Done and cancelled titles are muted and st
 
 Drag a card between columns to change its status. The drag handle appears in the top-right corner on hover or keyboard focus. Dropping a card in Waiting or Resolved sets it to the column's first status. The inline status dropdown lets you choose between statuses in those columns. On mobile, every card has a dropdown with all task statuses.
 
+On desktop, each column is at least 200 px wide, and the columns scroll horizontally when they do not fit.
+
 ### Goals (`/goals`)
 A table grouped by status (In progress, Formalized, Backlog, Paused, Blocked, then a collapsed Done / Cancelled). Columns: name, progress (see Progress below, as a bar), contents ("4 tasks · 2 routines"), last activity, and pin. A "No goal" group below the open goals lists top-level tasks that have child tasks (name, progress, status, pin), only when there are any. A "+ Goal" button.
 

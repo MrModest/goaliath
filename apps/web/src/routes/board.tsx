@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import {
   DndContext,
+  DragOverlay,
   KeyboardSensor,
   MouseSensor,
   closestCenter,
   pointerWithin,
+  useDndContext,
   useSensor,
   useSensors,
 } from "@dnd-kit/core"
@@ -24,6 +27,23 @@ import type { BoardColumnId } from "@/lib/api-types"
 import { reducedMotion } from "@/lib/motion"
 
 const desktopQuery = "(min-width: 48rem)"
+
+function BoardDragPreview() {
+  const { active } = useDndContext()
+  return createPortal(
+    <DragOverlay dropAnimation={null} style={{ pointerEvents: "none" }} zIndex={50}>
+      {active && (
+        <div
+          className="box-border h-full rounded-lg border border-border bg-card px-2.5 py-2.5 text-sm font-medium wrap-anywhere text-card-foreground shadow-lg"
+          aria-hidden="true"
+        >
+          {active.data.current?.name}
+        </div>
+      )}
+    </DragOverlay>,
+    document.body
+  )
+}
 
 /** Goal keys from the `goals` search param, such as "LIFE-1,HMLB-4". Anything that isn't a key is dropped. */
 function goalKeys(value: unknown) {
@@ -117,6 +137,7 @@ function BoardPage() {
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, {
+      scrollBehavior: "instant",
       coordinateGetter: (event, { context, currentCoordinates }) => {
         const offset =
           event.code === "ArrowRight" ? 1 : event.code === "ArrowLeft" ? -1 : 0
@@ -147,7 +168,7 @@ function BoardPage() {
             {space && ` · ${space}`}
           </p>
         </div>
-        <div className="flex w-full items-center gap-2 md:w-auto">
+        <div className="flex w-full items-center gap-2 md:w-auto md:max-w-full md:flex-wrap">
           <Button
             type="button"
             size="lg"
@@ -243,11 +264,18 @@ function BoardPage() {
           </div>
           <DndContext
             sensors={sensors}
-            collisionDetection={(args) =>
-              args.pointerCoordinates
-                ? pointerWithin(args)
-                : closestCenter(args)
-            }
+            collisionDetection={(args) => {
+              const pointer = args.pointerCoordinates
+              if (!pointer) return closestCenter(args)
+              const track = scroller.current
+              if (!track) return []
+              const { left, top } = track.getBoundingClientRect()
+              if (
+                pointer.x < left || pointer.x >= left + track.clientWidth ||
+                pointer.y < top || pointer.y >= top + track.clientHeight
+              ) return []
+              return pointerWithin(args)
+            }}
             onDragEnd={({ active, over }) => {
               const target = columns.find(({ id }) => id === over?.id)
               if (!target) return
@@ -263,9 +291,9 @@ function BoardPage() {
           >
             <div
               ref={scroller}
-              className="flex items-start max-md:snap-x max-md:snap-mandatory max-md:overflow-x-auto max-md:overscroll-x-contain max-md:[scrollbar-width:none] md:grid md:grid-cols-4 md:items-stretch md:gap-2"
+              className="flex items-start overflow-x-auto overscroll-x-contain max-md:snap-x max-md:snap-mandatory max-md:[scrollbar-width:none] md:grid md:grid-cols-[repeat(4,minmax(12.5rem,1fr))] md:items-stretch md:gap-2 md:overflow-y-hidden md:p-0.5"
               onScrollEnd={({ currentTarget }) => {
-                if (desktop) return
+                if (desktop || matchMedia(desktopQuery).matches) return
                 const index = Math.round(
                   currentTarget.scrollLeft / currentTarget.clientWidth
                 )
@@ -294,6 +322,7 @@ function BoardPage() {
                 />
               ))}
             </div>
+            <BoardDragPreview />
           </DndContext>
         </>
       )}
