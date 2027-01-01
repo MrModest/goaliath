@@ -1,32 +1,43 @@
 import type { ReactNode } from "react"
 import { toast } from "sonner"
+import { cn } from "@workspace/ui/lib/utils"
 import { Breadcrumb, ItemKey, KindIcon, LabelChips, PinButton, SpaceChips, StatusSelect, TicketLink } from "@/components"
 import { useUpdateTask } from "@/lib/api"
 import type { BacklogItem } from "@/lib/api-types"
 
-export function ItemRowContent({ item, disabled, leading, hideBreadcrumb }: {
+export function ItemRowContent({ item, disabled, leading, hideBreadcrumb, hideChips }: {
   item: BacklogItem
   disabled?: boolean
   leading?: ReactNode
   hideBreadcrumb?: boolean
+  hideChips?: boolean
 }) {
   const task = useUpdateTask(item.key)
   const name = (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <KindIcon kind={item.kind} className="shrink-0" />
+    <div className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap md:items-start md:[&>.item-key]:leading-5">
+      <KindIcon kind={item.kind} className="md:mt-[2.5px]" />
       <ItemKey value={item.key} />
-      <TicketLink ticket={item} className="wrap-anywhere hover:underline">
-        {item.name}
-      </TicketLink>
-      <SpaceChips spaces={item.effective_spaces} />
-      <LabelChips labels={item.labels} max={2} />
+      <div className="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-x-2 md:gap-y-1">
+        <TicketLink ticket={item} className={cn("wrap-anywhere hover:underline", hideChips && "max-md:basis-full")}>
+          {item.name}
+        </TicketLink>
+        {!hideChips && (
+          <>
+            <SpaceChips spaces={item.effective_spaces} />
+            <LabelChips labels={item.labels} max={2} />
+          </>
+        )}
+      </div>
     </div>
   )
 
   return (
     <>
-      {leading ? <div className="flex min-w-0 items-center gap-1.5">{leading}{name}</div> : name}
-      {hideBreadcrumb ? <div className="hidden md:block" /> : (
+      <div className={cn("min-w-0", leading && "flex items-start gap-1", hideBreadcrumb && "md:col-span-2")}>
+        {leading}
+        {name}
+      </div>
+      {!hideBreadcrumb && (
         <div className="col-span-3 row-start-2 min-w-0 wrap-anywhere md:col-span-1 md:row-auto">
           {item.breadcrumb.length ? (
             <Breadcrumb items={item.breadcrumb} />

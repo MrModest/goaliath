@@ -112,7 +112,7 @@ function FilterSelect({ label, all, value, options, onChange }: {
   )
 }
 
-const rowClass = "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 border-t border-border px-3 py-2 text-sm md:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_7rem_2rem] md:gap-x-3 md:py-1"
+const rowClass = "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 border-t border-border py-2 pr-3 text-sm md:grid-cols-[minmax(0,5fr)_minmax(0,3fr)_7rem_2.75rem] md:gap-x-3 md:py-1 md:[&>:last-child]:justify-self-end"
 
 function ItemTreeRow({ node, depth }: { node: ItemNode; depth: number }) {
   const [open, setOpen] = useState(true)
@@ -125,6 +125,7 @@ function ItemTreeRow({ node, depth }: { node: ItemNode; depth: number }) {
         <ItemRowContent
           item={item}
           hideBreadcrumb={depth > 0}
+          hideChips
           leading={(
             <>
               {!node.matches && <span className="sr-only">Parent of a matching task</span>}
@@ -247,8 +248,8 @@ function AllItemsPage() {
           {tree ? buildItemsTree(items, rows).map((node) => (
             <ItemTreeRow key={node.item.key} node={node} depth={0} />
           )) : rows.map((item) => (
-            <li key={item.key} className={rowClass}>
-              <ItemRowContent item={item} />
+            <li key={item.key} className={`${rowClass} pl-3`}>
+              <ItemRowContent item={item} hideChips />
             </li>
           ))}
         </ul>
