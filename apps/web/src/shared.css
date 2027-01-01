@@ -247,6 +247,13 @@
   min-width: 50px;
   gap: 2px;
 }
+.board-card-footer > .step-segments {
+  flex: 1;
+  min-width: 16px;
+  max-width: 50px;
+  gap: 2%;
+  overflow: hidden;
+}
 .step-segments span {
   height: 5px;
   flex: 1;
