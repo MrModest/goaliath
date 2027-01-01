@@ -76,7 +76,7 @@ Tasks in `backlog` status, from all goals and with no parent. A task whose paren
 
 ### All items (`/items`)
 
-All tasks appear here, including done and cancelled ones. The sidebar and the mobile More menu link to the page. Rows show the item key, name, breadcrumb, status, labels and effective spaces. Change the status inline or pin a task from its row.
+All tasks appear here, including done and cancelled ones. The sidebar and the mobile More menu link to the page. Each row shows the item icon, key, name, status and pin. The flat list and top-level tree rows also show a breadcrumb. Change the status inline or pin a task from its row.
 
 The filters are one or more statuses (backlog through cancelled), goal, immediate parent task, effective space, label and pin state. Filters are stored in the URL so the view can be shared. The page counts matching tasks in both views.
 
