@@ -1,4 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router"
+import { ChevronDown, ChevronRight } from "lucide-react"
+import { useState } from "react"
+import { Button } from "@workspace/ui/components/button"
 import {
   Select,
   SelectContent,
@@ -11,6 +14,8 @@ import { OptionSelect, type Option } from "@/components/pickers"
 import { StatusBadge, statusLabels, statuses } from "@/components/status"
 import { useAllItems } from "@/lib/api"
 import type { BacklogItem } from "@/lib/api-types"
+import { buildItemsTree, type ItemNode } from "@/lib/items-tree"
+import { usePersistedFlag } from "@/lib/persisted-flag"
 
 const itemStatuses = statuses.task
 type ItemStatus = (typeof itemStatuses)[number]
@@ -107,10 +112,52 @@ function FilterSelect({ label, all, value, options, onChange }: {
   )
 }
 
+const rowClass = "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 border-t border-border px-3 py-2 text-sm md:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_7rem_2rem] md:gap-x-3 md:py-1"
+
+function ItemTreeRow({ node, depth }: { node: ItemNode; depth: number }) {
+  const [open, setOpen] = useState(true)
+  const { item, children } = node
+  const hasChildren = children.length > 0
+  const indent = { marginInlineStart: `min(${depth * 22}px, 20vw)` }
+  return (
+    <li>
+      <div className={node.matches ? rowClass : `${rowClass} text-muted-foreground`}>
+        <ItemRowContent
+          item={item}
+          hideBreadcrumb={depth > 0}
+          leading={(
+            <>
+              {!node.matches && <span className="sr-only">Parent of a matching task</span>}
+              {hasChildren ? (
+                <button
+                  type="button"
+                  className="tree-toggle"
+                  style={indent}
+                  aria-expanded={open}
+                  aria-label={`${open ? "Collapse" : "Expand"} ${item.name}`}
+                  onClick={() => setOpen(!open)}
+                >
+                  {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                </button>
+              ) : <span className="w-5 shrink-0" style={indent} />}
+            </>
+          )}
+        />
+      </div>
+      {hasChildren && (
+        <ul role="list" hidden={!open}>
+          {children.map((child) => <ItemTreeRow key={child.item.key} node={child} depth={depth + 1} />)}
+        </ul>
+      )}
+    </li>
+  )
+}
+
 function AllItemsPage() {
   const filters = Route.useSearch()
   const navigate = Route.useNavigate()
   const query = useAllItems()
+  const [tree, setTree] = usePersistedFlag("goaliath.items-tree")
   const items = query.data ?? []
   const rows = items.filter((item) => matches(item, filters))
   const labels = [...new Set(items.flatMap((item) => item.labels))].sort((a, b) => a.localeCompare(b))
@@ -131,13 +178,25 @@ function AllItemsPage() {
 
   return (
     <div className="space-y-4">
-      <header>
-        <h1>All items</h1>
-        {query.data && (
-          <p role="status" className="text-sm text-muted-foreground">
-            {rows.length} {rows.length === 1 ? "item" : "items"}
-          </p>
-        )}
+      <header className="flex items-start justify-between gap-2">
+        <div>
+          <h1>All items</h1>
+          {query.data && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {rows.length} {rows.length === 1 ? "item" : "items"}
+            </p>
+          )}
+        </div>
+        <Button
+          type="button"
+          size="lg"
+          variant="outline"
+          className="aria-pressed:border-primary/40 aria-pressed:text-primary"
+          aria-pressed={tree}
+          onClick={() => setTree(!tree)}
+        >
+          Tree view
+        </Button>
       </header>
       <div
         role="group"
@@ -184,12 +243,11 @@ function AllItemsPage() {
       {query.isPending && <p role="status">Loading items…</p>}
       {query.error && <p role="alert">{query.error.message}</p>}
       {query.data && (rows.length ? (
-        <ul className="border-b border-border">
-          {rows.map((item) => (
-            <li
-              key={item.key}
-              className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 border-t border-border px-3 py-2 text-sm md:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_7rem_2rem] md:gap-x-3 md:py-1"
-            >
+        <ul role={tree ? "list" : undefined} className="border-b border-border">
+          {tree ? buildItemsTree(items, rows).map((node) => (
+            <ItemTreeRow key={node.item.key} node={node} depth={0} />
+          )) : rows.map((item) => (
+            <li key={item.key} className={rowClass}>
               <ItemRowContent item={item} />
             </li>
           ))}

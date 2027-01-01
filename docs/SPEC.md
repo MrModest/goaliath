@@ -78,7 +78,9 @@ Tasks in `backlog` status, from all goals and with no parent. A task whose paren
 
 All tasks appear here, including done and cancelled ones. The sidebar and the mobile More menu link to the page. Rows show the item key, name, breadcrumb, status, labels and effective spaces. Change the status inline or pin a task from its row.
 
-The filters are one or more statuses (backlog through cancelled), goal, immediate parent task, effective space, label and pin state. Filters are stored in the URL so the view can be shared. The page shows the number of matching items and orders them by most recently updated.
+The filters are one or more statuses (backlog through cancelled), goal, immediate parent task, effective space, label and pin state. Filters are stored in the URL so the view can be shared. The page counts matching tasks in both views.
+
+The flat list is the default and shows the most recently updated tasks first. Turn on Tree view to nest child tasks under their parents. Branches start expanded and can be collapsed individually. Filters apply at every level, with muted ancestor rows providing context for matching descendants. Each branch is ordered by its most recently updated match. The browser remembers the view choice.
 
 ### Detail pages
 The shared layout: a breadcrumb, an icon and an editable title, a status dropdown, a pin button, a Markdown description (click to edit), the main content, a Comments tab, and a right panel with properties. Mobile stacks everything in a single column.
