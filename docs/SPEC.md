@@ -63,7 +63,11 @@ Cards, not tables. A header with the date and counts. Environment filter chips (
 - The right rail (desktop, wide screens only): "Pinned routines this week" (a 7-day mini grid) and "Steps coming up" (steps due in the next 30 days).
 
 ### Board (`/board`)
-Only pinned tasks. Columns: **To do | In progress | Paused / Blocked | Done / Cancelled** (the last column shows only items updated in the last 7 days). Every pinned task is its own card, child tasks included. A task card shows its breadcrumb (goal › parent tasks, or "No parent"), name, a step-progress segment bar (colored by step status), a comment count, a deadline chip and a count of its pinned steps. Drag a card between columns to change its status. Dropping it on "Paused / Blocked" or "Done / Cancelled" defaults to the first status, and an inline status dropdown on the card allows changing it. A filter: "Any goal". On mobile, the columns become tabs.
+The Board shows one card per pinned task, including child tasks. The columns are **To Do**, **WIP**, **Waiting**, and **Resolved**. Resolved shows only tasks updated in the last seven days. The goal filter defaults to "Any goal". On mobile, the columns appear as tabs.
+
+Each card starts with a linked title. Done and cancelled titles are muted and struck through. The line below shows the direct parent as a link with a kind icon, or "No parent" for a top-level task. Long parent names are truncated, and hovering over the parent shows the full path. The next row shows the status dropdown where available, followed by any space and label chips. The footer shows the task key, step progress, and any deadline. Comment and pinned-step counts appear when greater than zero, with the pinned-step count aligned to the right.
+
+Drag a card between columns to change its status. The drag handle appears in the top-right corner on hover or keyboard focus. Dropping a card in Waiting or Resolved sets it to the column's first status. The inline status dropdown lets you choose between statuses in those columns. On mobile, every card has a dropdown with all task statuses.
 
 ### Goals (`/goals`)
 A table grouped by status (In progress, Formalized, Backlog, Paused, Blocked, then a collapsed Done / Cancelled). Columns: name, progress (see Progress below, as a bar), contents ("4 tasks · 2 routines"), last activity, and pin. A "No goal" group below the open goals lists top-level tasks that have child tasks (name, progress, status, pin), only when there are any. A "+ Goal" button.

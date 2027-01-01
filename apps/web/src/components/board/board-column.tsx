@@ -3,7 +3,6 @@ import { useDraggable, useDroppable } from "@dnd-kit/core"
 import { Link } from "@tanstack/react-router"
 import { GripVertical, MessageSquare, Pin } from "lucide-react"
 import {
-  Breadcrumb,
   DueChip,
   ItemKey,
   KindIcon,
@@ -11,6 +10,7 @@ import {
   SpaceChips,
   StatusSelect,
   StepSegments,
+  TicketLink,
 } from "@/components"
 import { useListMotion } from "@/lib/motion"
 import type {
@@ -125,6 +125,9 @@ function TaskCard({
     transform,
     isDragging,
   } = useDraggable({ id: task.key, data: { name: task.name } })
+  const parent = crumbs?.at(-1)
+  const showDesktopStatus = statuses.length > 1
+  const hasChips = task.effective_spaces.length > 0 || task.labels.length > 0
   return (
     <article
       ref={setNodeRef}
@@ -144,44 +147,43 @@ function TaskCard({
           ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` }
           : undefined
       }
-      className={`relative space-y-2 rounded-lg border border-border bg-card px-2.5 py-2.5 text-card-foreground md:cursor-grab md:active:cursor-grabbing ${isDragging ? "z-20 shadow-lg" : ""} ${hidden ? "invisible" : ""}`}
+      className={`group relative space-y-2 rounded-lg border border-border bg-card px-2.5 py-2.5 text-card-foreground md:cursor-grab md:active:cursor-grabbing ${isDragging ? "z-20 shadow-lg" : ""} ${hidden ? "invisible" : ""}`}
     >
-      {crumbs &&
-        (crumbs.length ? (
-          <Breadcrumb items={crumbs} />
-        ) : (
-          <p className="text-xs text-muted-foreground">No parent</p>
-        ))}
-      <div className="flex items-start gap-1.5">
-        <KindIcon kind="task" className="mt-0.5 shrink-0" />
+      <div className="space-y-1">
         <Link
           to="/tasks/$taskId"
           params={{ taskId: task.key }}
           draggable={false}
-          className={`min-w-0 flex-1 cursor-pointer text-sm font-medium wrap-anywhere hover:underline ${task.status === "done" || task.status === "cancelled" ? "text-muted-foreground line-through" : ""}`}
+          className={`block w-fit max-w-full cursor-pointer text-sm font-medium wrap-anywhere hover:underline ${task.status === "done" || task.status === "cancelled" ? "text-muted-foreground line-through" : ""}`}
         >
           {task.name}
         </Link>
-        <button
-          type="button"
-          ref={setActivatorNodeRef}
-          {...attributes}
-          onKeyDown={(event) => listeners?.onKeyDown?.(event)}
-          aria-label={`Move ${task.name}`}
-          className="hidden shrink-0 cursor-grab text-muted-foreground md:block"
-        >
-          <GripVertical size={14} aria-hidden="true" />
-        </button>
+        {parent ? (
+          <div className="w-fit max-w-full" title={crumbs?.map((crumb) => crumb.name).join(" › ")}>
+            <TicketLink
+              ticket={parent}
+              className="flex items-center gap-1 text-xs text-muted-foreground hover:underline"
+            >
+              <KindIcon kind={parent.kind} size={13} className="shrink-0" />
+              <span className="truncate">{parent.name}</span>
+            </TicketLink>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">No parent</p>
+        )}
       </div>
-      {(task.effective_spaces.length > 0 || task.labels.length > 0) && (
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-5">
-          <SpaceChips spaces={task.effective_spaces} />
-          <LabelChips labels={task.labels} />
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-        <ItemKey value={task.key} />
-        {statuses.length > 1 && (
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        {...attributes}
+        onKeyDown={(event) => listeners?.onKeyDown?.(event)}
+        aria-label={`Move ${task.name}`}
+        className="pointer-events-none absolute top-0 right-2 hidden -translate-y-1/2 cursor-grab rounded border border-border bg-card p-px text-muted-foreground opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus:pointer-events-auto focus:opacity-100 focus-visible:outline-2 focus-visible:outline-primary md:block"
+      >
+        <GripVertical size={14} aria-hidden="true" />
+      </button>
+      <div className={`flex min-w-0 flex-wrap items-center gap-1.5 ${showDesktopStatus || hasChips ? "" : "md:hidden"}`}>
+        {showDesktopStatus && (
           <span className="max-md:hidden">
             <StatusSelect
               kind="task"
@@ -199,24 +201,33 @@ function TaskCard({
             onChange={(status) => changeStatus(status, task.key)}
           />
         </span>
+        <SpaceChips spaces={task.effective_spaces} />
+        <LabelChips labels={task.labels} />
+      </div>
+      <div className="board-card-footer flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs whitespace-nowrap text-muted-foreground">
+        <ItemKey value={task.key} />
         <StepSegments statuses={task.step_statuses} />
         <span title="Steps and subtasks complete">
           {task.progress.done}/{task.progress.total}
         </span>
-        <span className="inline-flex items-center gap-0.5" title="Comments">
-          <MessageSquare size={12} aria-hidden="true" />{" "}
-          <span className="sr-only">Comments: </span>
-          {task.comment_count}
-        </span>
         <DueChip due={task.deadline} today={today} />
-        <span
-          className="ml-auto inline-flex items-center gap-0.5 text-primary"
-          title="Pinned steps"
-        >
-          <Pin size={12} aria-hidden="true" />{" "}
-          <span className="sr-only">Pinned steps: </span>
-          {task.pinned_step_count}
-        </span>
+        {task.comment_count > 0 && (
+          <span className="inline-flex items-center gap-0.5" title="Comments">
+            <MessageSquare size={12} aria-hidden="true" />{" "}
+            <span className="sr-only">Comments: </span>
+            {task.comment_count}
+          </span>
+        )}
+        {task.pinned_step_count > 0 && (
+          <span
+            className="ml-auto inline-flex items-center gap-0.5 text-primary"
+            title="Pinned steps"
+          >
+            <Pin size={12} aria-hidden="true" />{" "}
+            <span className="sr-only">Pinned steps: </span>
+            {task.pinned_step_count}
+          </span>
+        )}
       </div>
     </article>
   )
