@@ -6,8 +6,6 @@ import {
   DueChip,
   ItemKey,
   KindIcon,
-  LabelChips,
-  SpaceChips,
   StatusSelect,
   StepSegments,
   TicketLink,
@@ -126,7 +124,6 @@ function TaskCard({
   } = useDraggable({ id: task.key, data: { name: task.name } })
   const parent = crumbs?.at(-1)
   const showDesktopStatus = statuses.length > 1
-  const hasChips = task.effective_spaces.length > 0 || task.labels.length > 0
   return (
     <article
       ref={setNodeRef}
@@ -177,7 +174,7 @@ function TaskCard({
       >
         <GripVertical size={14} aria-hidden="true" />
       </button>
-      <div className={`flex min-w-0 flex-wrap items-center gap-1.5 ${showDesktopStatus || hasChips ? "" : "md:hidden"}`}>
+      <div className={`flex min-w-0 flex-wrap items-center gap-1.5 ${showDesktopStatus ? "" : "md:hidden"}`}>
         {showDesktopStatus && (
           <span className="max-md:hidden">
             <StatusSelect
@@ -196,8 +193,6 @@ function TaskCard({
             onChange={(status) => changeStatus(status, task.key)}
           />
         </span>
-        <SpaceChips spaces={task.effective_spaces} />
-        <LabelChips labels={task.labels} />
       </div>
       <div className="board-card-footer flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs whitespace-nowrap text-muted-foreground">
         <ItemKey value={task.key} />
